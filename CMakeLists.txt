@@ -1,45 +1,106 @@
 cmake_minimum_required(VERSION 3.22)
-project(ExyNova VERSION 0.1.0 LANGUAGES CXX)
+project(ExyNova VERSION 0.2.0 LANGUAGES C CXX)
 
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# ---------- Host tools (runs on dev machine, no GPU needed) ----------
-option(EXYNOVA_BUILD_HOST_TOOLS "Build host-side tests" ON)
+# ---------- Core Static Libraries (Host & Android) ----------
+
+add_library(exynova_cpu STATIC
+    runtime/src/cpu_ref.cpp
+)
+target_include_directories(exynova_cpu PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/runtime/include
+)
+
+add_library(exynova_compiler STATIC
+    compiler/src/ir.cpp
+    compiler/src/partitioner.cpp
+    compiler/src/artifact.cpp
+)
+target_include_directories(exynova_compiler PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/compiler/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/runtime/include
+)
+
+add_library(exynova_sdk STATIC
+    sdk/src/exynova_sdk.cpp
+)
+target_include_directories(exynova_sdk PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/sdk/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/compiler/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/runtime/include
+)
+target_link_libraries(exynova_sdk PUBLIC
+    exynova_compiler
+    exynova_cpu
+)
+
+# ---------- Host tools & unit tests ----------
+option(EXYNOVA_BUILD_HOST_TOOLS "Build host-side tests and CLI" ON)
 
 if(EXYNOVA_BUILD_HOST_TOOLS)
     enable_testing()
 
-    # ---- Vulkan probe tests --------------------------------------------------
+    add_library(exynova_host_runtime STATIC
+        runtime/src/vulkan_probe.cpp
+        runtime/src/runtime_executors.cpp
+        backends/vulkan/src/vulkan_backend.cpp
+        backends/npu_enn/src/enn_backend.cpp
+    )
+    target_include_directories(exynova_host_runtime PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/runtime/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/backends/vulkan/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/backends/npu_enn/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/sdk/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/compiler/include
+    )
+    target_link_libraries(exynova_host_runtime PUBLIC
+        exynova_sdk
+    )
+
     add_executable(test_vulkan_probe
         tests/test_vulkan_probe.cpp
     )
     target_include_directories(test_vulkan_probe PRIVATE
-        ${CMAKE_SOURCE_DIR}/runtime/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/runtime/include
     )
     add_test(NAME test_vulkan_probe COMMAND test_vulkan_probe)
 
-    # ---- CPU reference backend tests -----------------------------------------
     add_executable(test_cpu_ref
-        runtime/src/cpu_ref.cpp
         tests/test_cpu_ref.cpp
     )
-    target_include_directories(test_cpu_ref PRIVATE
-        ${CMAKE_SOURCE_DIR}/runtime/include
-    )
+    target_link_libraries(test_cpu_ref PRIVATE exynova_cpu)
     add_test(NAME test_cpu_ref COMMAND test_cpu_ref)
+
+    add_executable(test_compiler_ir
+        tests/test_compiler_ir.cpp
+    )
+    target_link_libraries(test_compiler_ir PRIVATE exynova_compiler)
+    add_test(NAME test_compiler_ir COMMAND test_compiler_ir)
+
+    add_executable(test_sdk_e2e
+        tests/test_sdk_e2e.cpp
+    )
+    target_link_libraries(test_sdk_e2e PRIVATE exynova_sdk)
+    add_test(NAME test_sdk_e2e COMMAND test_sdk_e2e)
+
+    add_executable(exynova_cli
+        tools/exynova_cli.cpp
+    )
+    target_link_libraries(exynova_cli PRIVATE exynova_host_runtime)
 endif()
 
-# ---------- Android native library (ARM64 only) ----------
-option(EXYNOVA_BUILD_ANDROID "Build Android shared/static libraries" ON)
+# ---------- Android native libraries & device binaries (ARM64) ----------
+option(EXYNOVA_BUILD_ANDROID "Build Android shared/static libraries and device binaries" ON)
 
 if(EXYNOVA_BUILD_ANDROID AND NOT DEFINED CMAKE_TOOLCHAIN_FILE)
     message(WARNING
         "EXYNOVA_BUILD_ANDROID=ON but CMAKE_TOOLCHAIN_FILE not set.\n"
-        "Set it before configuring:\n"
-        "  cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=$env:ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake\n"
-        "or export ANDROID_NDK_HOME first."
+        "Set -DCMAKE_TOOLCHAIN_FILE=<NDK>/build/cmake/android.toolchain.cmake"
     )
 endif()
 
@@ -47,45 +108,48 @@ if(EXYNOVA_BUILD_ANDROID AND DEFINED CMAKE_TOOLCHAIN_FILE)
     add_library(exynova_runtime STATIC
         runtime/src/vulkan_probe.cpp
         runtime/src/cpu_ref.cpp
+        runtime/src/runtime_executors.cpp
+        backends/vulkan/src/vulkan_backend.cpp
+        backends/npu_enn/src/enn_backend.cpp
     )
     set_target_properties(exynova_runtime PROPERTIES
-        CXX_STANDARD 17
-        CXX_STANDARD_REQUIRED ON
         POSITION_INDEPENDENT_CODE ON
     )
     target_include_directories(exynova_runtime PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/runtime/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/backends/vulkan/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/backends/npu_enn/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/sdk/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/compiler/include
     )
-    target_compile_definitions(exynova_runtime PRIVATE
+    target_compile_definitions(exynova_runtime PUBLIC
         EXYNOVA_ANDROID
         VK_USE_PLATFORM_ANDROID_KHR
     )
-    target_link_libraries(exynova_runtime PRIVATE
+    target_link_libraries(exynova_runtime PUBLIC
+        exynova_sdk
         vulkan
+        dl
+        log
+        android
     )
 
-    # ---- Minimal Vulkan compute test (device executable) -----------------------
+    # Vulkan compute device integration test (6 validated kernels + Xclipse probe)
     add_executable(test_vulkan_compute
         tests/test_vulkan_compute.cpp
     )
-    target_include_directories(test_vulkan_compute PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/runtime/include
+    target_link_libraries(test_vulkan_compute PRIVATE exynova_runtime)
+
+    # ENN + NNAPI NPU probe & real .nnc execution verifier
+    add_executable(exynova_npu_probe
+        tests/test_npu_enn_probe.cpp
     )
-    target_compile_definitions(test_vulkan_compute PRIVATE
-        EXYNOVA_ANDROID
-        VK_USE_PLATFORM_ANDROID_KHR
+    target_link_libraries(exynova_npu_probe PRIVATE exynova_runtime)
+
+    # Unified ExyNova CLI (ARM64 Android device executable)
+    add_executable(exynova_cli_android
+        tools/exynova_cli.cpp
     )
-    target_link_libraries(test_vulkan_compute PRIVATE
-        vulkan
-        log
-        android
-        c++_shared
-    )
-    # Required for Vulkan on Android: link against libandroid for ANativeWindow
-    set_target_properties(test_vulkan_compute PROPERTIES
-        CXX_STANDARD 17
-        CXX_STANDARD_REQUIRED ON
-        POSITION_INDEPENDENT_CODE ON
-        ANDROID_EXECUTABLE TRUE
-    )
+    set_target_properties(exynova_cli_android PROPERTIES OUTPUT_NAME "exynova_cli")
+    target_link_libraries(exynova_cli_android PRIVATE exynova_runtime)
 endif()

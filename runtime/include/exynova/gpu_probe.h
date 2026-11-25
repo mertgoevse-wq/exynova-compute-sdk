@@ -52,11 +52,21 @@ struct ExtensionDesc {
 struct PhysicalDeviceCaps {
     std::string                        device_name;
     std::string                        driver_version;
+    std::string                        driver_info;
     uint32_t                           api_version      = 0;
     uint32_t                           hardware_version  = 0;
     uint32_t                           vendor_id         = 0;
     uint32_t                           device_id         = 0;
     uint32_t                           pipeline_cache_uuid[4] = {};
+    uint32_t                           max_workgroup_count[3] = {};
+    uint32_t                           max_workgroup_size[3]  = {};
+    uint32_t                           max_workgroup_invocations = 0;
+    uint32_t                           max_shared_memory_size    = 0;
+    uint32_t                           max_storage_buffer_range  = 0;
+    uint32_t                           subgroup_size             = 0;
+    float                              timestamp_period_ns       = 0.0f;
+    uint64_t                           device_local_memory_bytes = 0;
+    uint64_t                           host_visible_memory_bytes = 0;
     std::vector<QueueFamilyInfo>       queue_families;
     std::vector<ExtensionDesc>         extensions;
     bool                               supports_float16_int8 = false;

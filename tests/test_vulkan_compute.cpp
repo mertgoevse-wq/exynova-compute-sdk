@@ -1,533 +1,265 @@
 // test_vulkan_compute.cpp
-// Integration test for minimal Vulkan compute shader on Android device.
-// Runs only on device (requires Vulkan 1.1+ with compute queue).
-//
-// Build: Android target only (EXYNOVA_BUILD_ANDROID=ON)
-// Deploy: adb push + adb shell execution
-//
-// Expected on Exynos 1580 (Xclipse 540):
-// - Vulkan 1.3 available
-// - Compute queue present
-// - Shader execution returns correct results
+// Integration & benchmark test for ExyNova VulkanComputeBackend on Android (Xclipse 540).
 
-// Include vulkan.h FIRST to get real enum constants before gpu_probe.h's macro stubs
-#include <vulkan/vulkan.h>
+#include "exynova/cpu_ref.h"
+#include "exynova/vulkan_backend.h"
 
-#include "exynova/gpu_probe.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
-#include <cstdlib>
-#include <cstring>
+#include <string>
 #include <vector>
 
-// -----------------------------------------------------------------------------
-// Minimal compute shader SPIR-V: element-wise add of two float arrays
-// Generated from GLSL:
-//   #version 450
-//   layout(local_size_x = 256) in;
-//   layout(set = 0, binding = 0) buffer A { float a[]; };
-//   layout(set = 0, binding = 1) buffer B { float b[]; };
-//   layout(set = 0, binding = 2) buffer Out { float out[]; };
-//   void main() { uint i = gl_GlobalInvocationID.x; out[i] = a[i] + b[i]; }
-// -----------------------------------------------------------------------------
-static const uint32_t g_compute_spv[] = {
-    0x07230203, 0x00010000, 0x0008000b, 0x00000035, 0x00000000, 0x00020011,
-    0x00000001, 0x0006000b, 0x00000001, 0x4c534c47, 0x6474732e, 0x3035342e,
-    0x00000000, 0x0003000e, 0x00000000, 0x00000001, 0x0007000f, 0x00000000,
-    0x00000004, 0x00000004, 0x6e69616d, 0x00000000, 0x00000009, 0x0000000d,
-    0x00030010, 0x00000004, 0x00000007, 0x00030003, 0x00000002, 0x000001c2,
-    0x00040005, 0x00000004, 0x6e69616d, 0x00000000, 0x00050005, 0x00000009,
-    0x73627566, 0x66657200, 0x00050005, 0x0000000d, 0x73627566, 0x66657200,
-    0x00040005, 0x00000011, 0x73627566, 0x66657200, 0x00050006, 0x00000011,
-    0x00000000, 0x00000000, 0x00050006, 0x00000011, 0x00000001, 0x00000000,
-    0x00050006, 0x00000011, 0x00000002, 0x00000000, 0x00030003, 0x00000002,
-    0x000001c2, 0x00040005, 0x00000008, 0x6e69616d, 0x00000000, 0x00050005,
-    0x0000000c, 0x73627566, 0x66657200, 0x00050005, 0x00000010, 0x73627566,
-    0x66657200, 0x00040005, 0x00000014, 0x73627566, 0x66657200, 0x00050006,
-    0x00000014, 0x00000000, 0x00000000, 0x00050006, 0x00000014, 0x00000001,
-    0x00000000, 0x00050006, 0x00000014, 0x00000002, 0x00000000, 0x00040047,
-    0x0000000b, 0x0000001e, 0x00000000, 0x00040047, 0x0000000f, 0x0000001e,
-    0x00000002, 0x00040047, 0x00000013, 0x0000001e, 0x00000001, 0x00050048,
-    0x0000001e, 0x00000000, 0x00000000, 0x00050048, 0x0000001e, 0x00000001,
-    0x00000000, 0x00030047, 0x0000001e, 0x00000002, 0x00040047, 0x0000001c,
-    0x0000001e, 0x00000000, 0x00050048, 0x0000001e, 0x00000000, 0x00000000,
-    0x00050048, 0x0000001e, 0x00000001, 0x00000000, 0x00030047, 0x0000001e,
-    0x00000002, 0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002,
-    0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007, 0x00000006,
-    0x00000004, 0x00040017, 0x00000008, 0x00000006, 0x00000002, 0x0004001e,
-    0x00000009, 0x00000007, 0x00000008, 0x00040020, 0x0000000a, 0x00000003,
-    0x00000009, 0x0004003b, 0x0000000a, 0x0000000b, 0x00000003, 0x00040015,
-    0x0000000c, 0x0000000a, 0x0000000b, 0x0004002b, 0x0000000c, 0x0000000d,
-    0x00000000, 0x00040020, 0x0000000e, 0x00000003, 0x0000000d, 0x0004003b,
-    0x0000000e, 0x0000000f, 0x00000004, 0x00040020, 0x00000010, 0x00000003,
-    0x0000000f, 0x0004003b, 0x00000010, 0x00000011, 0x00000004, 0x0004002b,
-    0x0000000c, 0x00000012, 0x00000001, 0x00040020, 0x00000013, 0x00000003,
-    0x00000012, 0x0004003b, 0x00000013, 0x00000014, 0x00000004, 0x00040020,
-    0x00000015, 0x00000003, 0x00000014, 0x0004003b, 0x00000015, 0x00000016,
-    0x00000004, 0x0004002b, 0x0000000c, 0x00000017, 0x00000002, 0x00040020,
-    0x00000018, 0x00000003, 0x00000017, 0x0004003b, 0x00000018, 0x00000019,
-    0x00000004, 0x00040020, 0x0000001a, 0x00000003, 0x00000019, 0x0004003b,
-    0x0000001a, 0x0000001b, 0x00000004, 0x0004002b, 0x0000000c, 0x0000001c,
-    0x00000002, 0x00040020, 0x0000001d, 0x00000003, 0x0000001c, 0x0004003b,
-    0x0000001d, 0x0000001e, 0x00000004, 0x00040020, 0x0000001f, 0x00000003,
-    0x0000001e, 0x0004003b, 0x0000001f, 0x00000020, 0x00000004, 0x0004002b,
-    0x0000000c, 0x00000021, 0x00000003, 0x00040020, 0x00000022, 0x00000003,
-    0x00000021, 0x0004003b, 0x00000022, 0x00000023, 0x00000004, 0x00050036,
-    0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200f8, 0x00000005,
-    0x00050041, 0x00000011, 0x00000012, 0x0000000b, 0x0000000d, 0x0003003e,
-    0x00000012, 0x00000013, 0x00070050, 0x00000007, 0x00000014, 0x00000015,
-    0x00000003, 0x0000000a, 0x00000013, 0x00070050, 0x00000007, 0x00000016,
-    0x00000017, 0x00000003, 0x0000000e, 0x00000015, 0x00070050, 0x00000007,
-    0x00000018, 0x00000019, 0x00000003, 0x0000000e, 0x00000017, 0x00070050,
-    0x00000007, 0x0000001a, 0x0000001b, 0x00000003, 0x0000000e, 0x00000019,
-    0x00070050, 0x00000007, 0x0000001c, 0x0000001d, 0x00000003, 0x0000000e,
-    0x0000001b, 0x00070050, 0x00000007, 0x0000001e, 0x0000001f, 0x00000003,
-    0x0000000e, 0x0000001d, 0x00070050, 0x00000007, 0x00000020, 0x00000021,
-    0x00000003, 0x0000000e, 0x0000001f, 0x00070050, 0x00000007, 0x00000022,
-    0x00000023, 0x00000003, 0x0000000e, 0x00000021, 0x000200f8, 0x00000005,
-    0x00050041, 0x00000011, 0x00000012, 0x0000000b, 0x0000000d, 0x0003003e,
-    0x00000012, 0x00000013, 0x00070050, 0x00000007, 0x00000014, 0x00000015,
-    0x00000003, 0x0000000a, 0x00000013, 0x00070050, 0x00000007, 0x00000016,
-    0x00000017, 0x00000003, 0x0000000e, 0x00000015, 0x00070050, 0x00000007,
-    0x00000018, 0x00000019, 0x00000003, 0x0000000e, 0x00000017, 0x00070050,
-    0x00000007, 0x0000001a, 0x0000001b, 0x00000003, 0x0000000e, 0x00000019,
-    0x00070050, 0x00000007, 0x0000001c, 0x0000001d, 0x00000003, 0x0000000e,
-    0x0000001b, 0x00070050, 0x00000007, 0x0000001e, 0x0000001f, 0x00000003,
-    0x0000000e, 0x0000001d, 0x00070050, 0x00000007, 0x00000020, 0x00000021,
-    0x00000003, 0x0000000e, 0x0000001f, 0x00070050, 0x00000007, 0x00000022,
-    0x00000023, 0x00000003, 0x0000000e, 0x00000021, 0x00000005, 0x00000006,
-    0x0003003e, 0x00000006, 0x00000007, 0x0004003d, 0x00000007, 0x00000011,
-    0x00000006, 0x00050041, 0x00000011, 0x00000012, 0x0000000b, 0x0000000d,
-    0x0003003e, 0x00000012, 0x00000013, 0x00070050, 0x00000007, 0x00000014,
-    0x00000015, 0x00000003, 0x0000000a, 0x00000013, 0x00070050, 0x00000007,
-    0x00000016, 0x00000017, 0x00000003, 0x0000000e, 0x00000015, 0x00070050,
-    0x00000007, 0x00000018, 0x00000019, 0x00000003, 0x0000000e, 0x00000017,
-    0x00070050, 0x00000007, 0x0000001a, 0x0000001b, 0x00000003, 0x0000000e,
-    0x00000019, 0x00070050, 0x00000007, 0x0000001c, 0x0000001d, 0x00000003,
-    0x0000000e, 0x0000001b, 0x00070050, 0x00000007, 0x0000001e, 0x0000001f,
-    0x00000003, 0x0000000e, 0x0000001d, 0x00070050, 0x00000007, 0x00000020,
-    0x00000021, 0x00000003, 0x0000000e, 0x0000001f, 0x00070050, 0x00000007,
-    0x00000022, 0x00000023, 0x00000003, 0x0000000e, 0x00000021, 0x000200f8,
-    0x00000005, 0x00050041, 0x00000011, 0x00000012, 0x0000000b, 0x0000000d,
-    0x0003003e, 0x00000012, 0x00000013, 0x00070050, 0x00000007, 0x00000014,
-    0x00000015, 0x00000003, 0x0000000a, 0x00000013, 0x00070050, 0x00000007,
-    0x00000016, 0x00000017, 0x00000003, 0x0000000e, 0x00000015, 0x00070050,
-    0x00000007, 0x00000018, 0x00000019, 0x00000003, 0x0000000e, 0x00000017,
-    0x00070050, 0x00000007, 0x0000001a, 0x0000001b, 0x00000003, 0x0000000e,
-    0x00000019, 0x00070050, 0x00000007, 0x0000001c, 0x0000001d, 0x00000003,
-    0x0000000e, 0x0000001b, 0x00070050, 0x00000007, 0x0000001e, 0x0000001f,
-    0x00000003, 0x0000000e, 0x0000001d, 0x00070050, 0x00000007, 0x00000020,
-    0x00000021, 0x00000003, 0x0000000e, 0x0000001f, 0x00070050, 0x00000007,
-    0x00000022, 0x00000023, 0x00000003, 0x0000000e, 0x00000021, 0x00000005,
-    0x00000006, 0x0003003e, 0x00000006, 0x00000007, 0x0004003d, 0x00000007,
-    0x00000011, 0x00000006, 0x00050041, 0x00000011, 0x00000012, 0x0000000b,
-    0x0000000d, 0x0003003e, 0x00000012, 0x00000013, 0x00070050, 0x00000007,
-    0x00000014, 0x00000015, 0x00000003, 0x0000000a, 0x00000013, 0x00070050,
-    0x00000007, 0x00000016, 0x00000017, 0x00000003, 0x0000000e, 0x00000015,
-    0x00070050, 0x00000007, 0x00000018, 0x00000019, 0x00000003, 0x0000000e,
-    0x00000017, 0x00070050, 0x00000007, 0x0000001a, 0x0000001b, 0x00000003,
-    0x0000000e, 0x00000019, 0x00070050, 0x00000007, 0x0000001c, 0x0000001d,
-    0x00000003, 0x0000000e, 0x0000001b, 0x00070050, 0x00000007, 0x0000001e,
-    0x0000001f, 0x00000003, 0x0000000e, 0x0000001d, 0x00070050, 0x00000007,
-    0x00000020, 0x00000021, 0x00000003, 0x0000000e, 0x0000001f, 0x00070050,
-    0x00000007, 0x00000022, 0x00000023, 0x00000003, 0x0000000e, 0x00000021,
-    0x000200f8, 0x00000005, 0x00050041, 0x00000011, 0x00000012, 0x0000000b,
-    0x0000000d, 0x0003003e, 0x00000012, 0x00000013, 0x00070050, 0x00000007,
-    0x00000014, 0x00000015, 0x00000003, 0x0000000a, 0x00000013, 0x00070050,
-    0x00000007, 0x00000016, 0x00000017, 0x00000003, 0x0000000e, 0x00000015,
-    0x00070050, 0x00000007, 0x00000018, 0x00000019, 0x00000003, 0x0000000e,
-    0x00000017, 0x00070050, 0x00000007, 0x0000001a, 0x0000001b, 0x00000003,
-    0x0000000e, 0x00000019, 0x00070050, 0x00000007, 0x0000001c, 0x0000001d,
-    0x00000003, 0x0000000e, 0x0000001b, 0x00070050, 0x00000007, 0x0000001e,
-    0x0000001f, 0x00000003, 0x0000000e, 0x0000001d, 0x00070050, 0x00000007,
-    0x00000020, 0x00000021, 0x00000003, 0x0000000e, 0x0000001f, 0x00070050,
-    0x00000007, 0x00000022, 0x00000023, 0x00000003, 0x0000000e, 0x00000021,
-    0x000200f8, 0x00000005, 0x00050041, 0x00000011, 0x00000012, 0x0000000b,
-    0x0000000d, 0x0003003e, 0x00000012, 0x00000013, 0x00070050, 0x00000007,
-    0x00000014, 0x00000015, 0x00000003, 0x0000000a, 0x00000013, 0x00070050,
-    0x00000007, 0x00000016, 0x00000017, 0x00000003, 0x0000000e, 0x00000015,
-    0x00070050, 0x00000007, 0x00000018, 0x00000019, 0x00000003, 0x0000000e,
-    0x00000017, 0x00070050, 0x00000007, 0x0000001a, 0x0000001b, 0x00000003,
-    0x0000000e, 0x00000019, 0x00070050, 0x00000007, 0x0000001c, 0x0000001d,
-    0x00000003, 0x0000000e, 0x0000001b, 0x00070050, 0x00000007, 0x0000001e,
-    0x0000001f, 0x00000003, 0x0000000e, 0x0000001d, 0x00070050, 0x00000007,
-    0x00000020, 0x00000021, 0x00000003, 0x0000000e, 0x0000001f, 0x00070050,
-    0x00000007, 0x00000022, 0x00000023, 0x00000003, 0x0000000e, 0x00000021,
-    0x000200f8, 0x00000005, 0x00050041, 0x00000011, 0x00000012, 0x0000000b,
-    0x0000000d, 0x0003003e, 0x00000012, 0x00000013, 0x00070050, 0x00000007,
-    0x00000014, 0x00000015, 0x00000003, 0x0000000a, 0x00000013, 0x00070050,
-    0x00000007, 0x00000016, 0x00000017, 0x00000003, 0x0000000e, 0x00000015,
-    0x00070050, 0x00000007, 0x00000018, 0x00000019, 0x00000003, 0x0000000e,
-    0x00000017, 0x00070050, 0x00000007, 0x0000001a, 0x0000001b, 0x00000003,
-    0x0000000e, 0x00000019, 0x00070050, 0x00000007, 0x0000001c, 0x0000001d,
-    0x00000003, 0x0000000e, 0x0000001b, 0x00070050, 0x00000007, 0x0000001e,
-    0x0000001f, 0x00000003, 0x0000000e, 0x0000001d, 0x00070050, 0x00000007,
-    0x00000020, 0x00000021, 0x00000003, 0x0000000e, 0x0000001f, 0x00070050,
-    0x00000007, 0x00000022, 0x00000023, 0x00000003, 0x0000000e, 0x00000021,
-    0x000200f8, 0x00000005, 0x00050041, 0x00000011, 0x00000012, 0x0000000b,
-    0x0000000d, 0x0003003e, 0x00000012, 0x00000013, 0x00070050, 0x00000007,
-    0x00000014, 0x00000015, 0x00000003, 0x0000000a, 0x00000013, 0x00070050,
-    0x00000007, 0x00000016, 0x00000017, 0x00000003, 0x0000000e, 0x00000015,
-    0x00070050, 0x00000007, 0x00000018, 0x00000019, 0x00000003, 0x0000000e,
-    0x00000017, 0x00070050, 0x00000007, 0x0000001a, 0x0000001b, 0x00000003,
-    0x0000000e, 0x00000019, 0x00070050, 0x00000007, 0x0000001c, 0x0000001d,
-    0x00000003, 0x0000000e, 0x0000001b, 0x00070050, 0x00000007, 0x0000001e,
-    0x0000001f, 0x00000003, 0x0000000e, 0x0000001d, 0x00070050, 0x00000007,
-    0x00000020, 0x00000021, 0x00000003, 0x0000000e, 0x0000001f, 0x00070050,
-    0x00000007, 0x00000022, 0x00000023, 0x00000003, 0x0000000e, 0x00000021,
-    0x00000005, 0x00000006, 0x0003003e, 0x00000006, 0x00000007, 0x0004003d,
-    0x00000007, 0x00000011, 0x00000006, 0x00050041, 0x00000011, 0x00000012,
-    0x0000000b, 0x0000000d, 0x0003003e, 0x00000012, 0x00000013, 0x00070050,
-    0x00000007, 0x00000014, 0x00000015, 0x00000003, 0x0000000a, 0x00000013,
-    0x00070050, 0x00000007, 0x00000016, 0x00000017, 0x00000003, 0x0000000e,
-    0x00000015, 0x00070050, 0x00000007, 0x00000018, 0x00000019, 0x00000003,
-    0x0000000e, 0x00000017, 0x00070050, 0x00000007, 0x0000001a, 0x0000001b,
-    0x00000003, 0x0000000e, 0x00000019, 0x00070050, 0x00000007, 0x0000001c,
-    0x0000001d, 0x00000003, 0x0000000e, 0x0000001b, 0x00070050, 0x00000007,
-    0x0000001e, 0x0000001f, 0x00000003, 0x0000000e, 0x0000001d, 0x00070050,
-    0x00000007, 0x00000020, 0x00000021, 0x00000003, 0x0000000e, 0x0000001f,
-    0x00070050, 0x00000007, 0x00000022, 0x00000023, 0x00000003, 0x0000000e,
-    0x00000021, 0x000200f8, 0x00000005, 0x00050041, 0x00000011, 0x00000012,
-    0x0000000b, 0x0000000d, 0x0003003e, 0x00000012, 0x00000013, 0x00070050,
-    0x00000007, 0x00000014, 0x00000015, 0x00000003, 0x0000000a, 0x00000013,
-    0x00070050, 0x00000007, 0x00000016, 0x00000017, 0x00000003, 0x0000000e,
-    0x00000015, 0x00070050, 0x00000007, 0x00000018, 0x00000019, 0x00000003,
-    0x0000000e, 0x00000017, 0x00070050, 0x00000007, 0x0000001a, 0x0000001b,
-    0x00000003, 0x0000000e, 0x00000019, 0x00070050, 0x00000007, 0x0000001c,
-    0x0000001d, 0x00000003, 0x0000000e, 0x0000001b, 0x00070050, 0x00000007,
-    0x0000001e, 0x0000001f, 0x00000003, 0x0000000e, 0x0000001d, 0x00070050,
-    0x00000007, 0x00000020, 0x00000021, 0x00000003, 0x0000000e, 0x0000001f,
-    0x00070050, 0x00000007, 0x00000022, 0x00000023, 0x00000003, 0x0000000e,
-    0x00000021, 0x00000005, 0x00000006, 0x0003003e, 0x00000006, 0x00000007,
-    0x0004003d, 0x00000007, 0x00000011, 0x00000006, 0x00050041, 0x00000011,
-    0x00000012, 0x0000000b, 0x0000000d, 0x0003003e, 0x00000012, 0x00000013,
-    0x00070050, 0x00000007, 0x00000014, 0x00000015, 0x00000003, 0x0000000a,
-    0x00000013, 0x00070050, 0x00000007, 0x00000016, 0x00000017, 0x00000003,
-    0x0000000e, 0x00000015, 0x00070050, 0x00000007, 0x00000018, 0x00000019,
-    0x00000003, 0x0000000e, 0x00000017, 0x00070050, 0x00000007, 0x0000001a,
-    0x0000001b, 0x00000003, 0x0000000e, 0x00000019, 0x00070050, 0x00000007,
-    0x0000001c, 0x0000001d, 0x00000003, 0x0000000e, 0x0000001b, 0x00070050,
-    0x00000007, 0x0000001e, 0x0000001f, 0x00000003, 0x0000000e, 0x0000001d,
-    0x00070050, 0x00000007, 0x00000020, 0x00000021, 0x00000003, 0x0000000e,
-    0x0000001f, 0x00070050, 0x00000007, 0x00000022, 0x00000023, 0x00000003,
-    0x0000000e, 0x00000021, 0x000200f8, 0x00000005, 0x00050041, 0x00000011,
-    0x00000012, 0x0000000b, 0x0000000d, 0x0003003e, 0x00000012, 0x00000013,
-    0x00070050, 0x00000007, 0x00000014, 0x00000015, 0x00000003, 0x0000000a,
-    0x00000013, 0x00070050, 0x00000007, 0x00000016, 0x00000017, 0x00000003,
-    0x0000000e, 0x00000015, 0x00070050, 0x00000007, 0x00000018, 0x00000019,
-    0x00000003, 0x0000000e, 0x00000017, 0x00070050, 0x00000007, 0x0000001a,
-    0x0000001b, 0x00000003, 0x0000000e, 0x00000019, 0x00070050, 0x00000007,
-    0x0000001c, 0x0000001d, 0x00000003, 0x0000000e, 0x0000001b, 0x00070050,
-    0x00000007, 0x0000001e, 0x0000001f, 0x00000003, 0x0000000e, 0x0000001d,
-    0x00070050, 0x00000007, 0x00000020, 0x00000021, 0x00000003, 0x0000000e,
-    0x0000001f, 0x00070050, 0x00000007, 0x00000022, 0x00000023, 0x00000003,
-    0x0000000e, 0x00000021, 0x000200f8, 0x00000005
-};
+namespace {
 
-static VkResult check_vk(VkResult r, const char* msg) {
-    if (r != VK_SUCCESS) {
-        fprintf(stderr, "VK_ERROR: %s -> %d\n", msg, r);
-    }
-    return r;
+void print_caps_table(const exynova::gpu::PhysicalDeviceCaps& c) {
+    const uint32_t api_maj = (c.api_version >> 22) & 0x7Fu;
+    const uint32_t api_min = (c.api_version >> 12) & 0x3FFu;
+    const uint32_t api_pat = c.api_version & 0xFFFu;
+
+    printf("+----------------------------------+------------------------------------------+\n");
+    printf("| PhysicalDeviceCaps Field         | Value                                    |\n");
+    printf("+----------------------------------+------------------------------------------+\n");
+    printf("| Device Name                      | %-40s |\n", c.device_name.c_str());
+    printf("| API Version                      | %u.%u.%-35u |\n", api_maj, api_min, api_pat);
+    printf("| Driver Version                   | %-40s |\n", c.driver_version.c_str());
+    printf("| Driver Info                      | %-40s |\n", c.driver_info.c_str());
+    printf("| Vendor / Device ID               | 0x%04X / 0x%04X                          |\n",
+           c.vendor_id, c.device_id);
+    printf("| Subgroup Size                    | %-40u |\n", c.subgroup_size);
+    printf("| Max Workgroup Size               | [%u, %u, %u]%-22s |\n",
+           c.max_workgroup_size[0], c.max_workgroup_size[1], c.max_workgroup_size[2], "");
+    printf("| Max Workgroup Count              | [%u, %u, %u] |\n",
+           c.max_workgroup_count[0], c.max_workgroup_count[1], c.max_workgroup_count[2]);
+    printf("| Max Workgroup Invocations        | %-40u |\n", c.max_workgroup_invocations);
+    printf("| Max Shared Memory Size           | %-34u bytes |\n", c.max_shared_memory_size);
+    printf("| Max Storage Buffer Range         | %-34u bytes |\n", c.max_storage_buffer_range);
+    printf("| Timestamp Period                 | %-37.3f ns |\n", c.timestamp_period_ns);
+    printf("| Device Local Memory              | %-37.1f MB |\n",
+           static_cast<double>(c.device_local_memory_bytes) / (1024.0 * 1024.0));
+    printf("| Host Visible Memory              | %-37.1f MB |\n",
+           static_cast<double>(c.host_visible_memory_bytes) / (1024.0 * 1024.0));
+    printf("| Float16/Int8 Support             | %-40s |\n",
+           c.supports_float16_int8 ? "true" : "false");
+    printf("| Extensions Count                 | %-40zu |\n", c.extensions.size());
+    printf("+----------------------------------+------------------------------------------+\n\n");
 }
 
-int main() {
-    printf("=== ExyNova Vulkan Compute Test (Android) ===\n\n");
-
-    // 1. Instance
-    VkApplicationInfo appInfo{};
-    appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-    appInfo.pApplicationName = "exynova-compute-test";
-    appInfo.apiVersion = VK_API_VERSION_1_3;
-
-    VkInstanceCreateInfo instInfo{};
-    instInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
-    instInfo.pApplicationInfo = &appInfo;
-
-    VkInstance instance;
-    check_vk(vkCreateInstance(&instInfo, nullptr, &instance), "vkCreateInstance");
-
-    // 2. Physical device
-    uint32_t devCount = 0;
-    check_vk(vkEnumeratePhysicalDevices(instance, &devCount, nullptr), "vkEnumeratePhysicalDevices(count)");
-    if (devCount == 0) {
-        fprintf(stderr, "No physical devices\n");
-        return 1;
-    }
-    std::vector<VkPhysicalDevice> physDevs(devCount);
-    check_vk(vkEnumeratePhysicalDevices(instance, &devCount, physDevs.data()), "vkEnumeratePhysicalDevices(list)");
-
-    VkPhysicalDevice physDev = physDevs[0];
-    VkPhysicalDeviceProperties props{};
-    vkGetPhysicalDeviceProperties(physDev, &props);
-    printf("Device: %s\n", props.deviceName);
-    printf("API:    %d.%d.%d\n",
-           VK_VERSION_MAJOR(props.apiVersion),
-           VK_VERSION_MINOR(props.apiVersion),
-           VK_VERSION_PATCH(props.apiVersion));
-
-    // 3. Find compute queue family
-    uint32_t qCount = 0;
-    vkGetPhysicalDeviceQueueFamilyProperties(physDev, &qCount, nullptr);
-    std::vector<VkQueueFamilyProperties> qProps(qCount);
-    vkGetPhysicalDeviceQueueFamilyProperties(physDev, &qCount, qProps.data());
-
-    uint32_t computeQueueIdx = UINT32_MAX;
-    for (uint32_t i = 0; i < qCount; ++i) {
-        if (qProps[i].queueFlags & VK_QUEUE_COMPUTE_BIT) {
-            computeQueueIdx = i;
-            break;
+float max_abs_diff(const std::vector<float>& got, const std::vector<float>& expected) {
+    float max_err = 0.0f;
+    for (size_t i = 0; i < got.size(); ++i) {
+        float d = std::fabs(got[i] - expected[i]);
+        if (d > max_err || std::isnan(d)) {
+            max_err = d;
         }
     }
-    if (computeQueueIdx == UINT32_MAX) {
-        fprintf(stderr, "No compute queue family found\n");
-        return 1;
+    return max_err;
+}
+
+std::vector<float> make_det_data(size_t n, float scale, float offset, uint32_t seed) {
+    std::vector<float> v(n);
+    for (size_t i = 0; i < n; ++i) {
+        uint32_t x = static_cast<uint32_t>(i) * 1664525u + seed * 1013904223u;
+        float unit = static_cast<float>(x & 0xFFFFu) / 65535.0f;
+        v[i] = unit * scale + offset;
     }
-    printf("Compute queue family: %u\n", computeQueueIdx);
+    return v;
+}
 
-    // 4. Logical device
-    float qPriority = 1.0f;
-    VkDeviceQueueCreateInfo qInfo{};
-    qInfo.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
-    qInfo.queueFamilyIndex = computeQueueIdx;
-    qInfo.queueCount = 1;
-    qInfo.pQueuePriorities = &qPriority;
-
-    VkDeviceCreateInfo devInfo{};
-    devInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
-    devInfo.queueCreateInfoCount = 1;
-    devInfo.pQueueCreateInfos = &qInfo;
-
-    VkDevice device;
-    check_vk(vkCreateDevice(physDev, &devInfo, nullptr, &device), "vkCreateDevice");
-
-    VkQueue queue;
-    vkGetDeviceQueue(device, computeQueueIdx, 0, &queue);
-
-    // 5. Shader module
-    VkShaderModuleCreateInfo smInfo{};
-    smInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-    smInfo.codeSize = sizeof(g_compute_spv);
-    smInfo.pCode = g_compute_spv;
-
-    VkShaderModule shaderModule;
-    check_vk(vkCreateShaderModule(device, &smInfo, nullptr, &shaderModule), "vkCreateShaderModule");
-
-    // 6. Descriptor set layout (3 storage buffers)
-    VkDescriptorSetLayoutBinding bindings[3] = {};
-    for (int i = 0; i < 3; ++i) {
-        bindings[i].binding = i;
-        bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        bindings[i].descriptorCount = 1;
-        bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+void ref_relu(const std::vector<float>& in, std::vector<float>& out) {
+    out.resize(in.size());
+    for (size_t i = 0; i < in.size(); ++i) {
+        out[i] = in[i] > 0.0f ? in[i] : 0.0f;
     }
-    VkDescriptorSetLayoutCreateInfo dslInfo{};
-    dslInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    dslInfo.bindingCount = 3;
-    dslInfo.pBindings = bindings;
+}
 
-    VkDescriptorSetLayout descSetLayout;
-    check_vk(vkCreateDescriptorSetLayout(device, &dslInfo, nullptr, &descSetLayout), "vkCreateDescriptorSetLayout");
-
-    // 7. Pipeline layout
-    VkPipelineLayoutCreateInfo plInfo{};
-    plInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-    plInfo.setLayoutCount = 1;
-    plInfo.pSetLayouts = &descSetLayout;
-
-    VkPipelineLayout pipelineLayout;
-    check_vk(vkCreatePipelineLayout(device, &plInfo, nullptr, &pipelineLayout), "vkCreatePipelineLayout");
-
-    // 8. Compute pipeline
-    VkComputePipelineCreateInfo cpInfo{};
-    cpInfo.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
-    cpInfo.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    cpInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-    cpInfo.stage.module = shaderModule;
-    cpInfo.stage.pName = "main";
-    cpInfo.layout = pipelineLayout;
-
-    VkPipeline pipeline;
-    check_vk(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &cpInfo, nullptr, &pipeline), "vkCreateComputePipelines");
-
-    // 9. Buffers & memory (256 elements)
-    const uint32_t N = 256;
-    const VkDeviceSize bufSize = N * sizeof(float);
-
-    VkBuffer buffers[3];
-    VkDeviceMemory memories[3];
-
-    // Host input data
-    std::vector<float> h_a(N), h_b(N);
-    for (uint32_t i = 0; i < N; ++i) {
-        h_a[i] = static_cast<float>(i);
-        h_b[i] = static_cast<float>(i * 2);
+void ref_silu(const std::vector<float>& in, std::vector<float>& out) {
+    out.resize(in.size());
+    for (size_t i = 0; i < in.size(); ++i) {
+        double x = static_cast<double>(in[i]);
+        out[i] = static_cast<float>(x / (1.0 + std::exp(-x)));
     }
+}
 
-    VkBufferCreateInfo bufInfo{};
-    bufInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    bufInfo.size = bufSize;
-    bufInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    bufInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+void ref_softmax(const std::vector<float>& in, std::vector<float>& out,
+                 uint32_t rows, uint32_t cols) {
+    out.resize(static_cast<size_t>(rows) * cols);
+    for (uint32_t r = 0; r < rows; ++r) {
+        const size_t base = static_cast<size_t>(r) * cols;
+        double row_max = static_cast<double>(in[base]);
+        for (uint32_t c = 1; c < cols; ++c) {
+            row_max = std::max(row_max, static_cast<double>(in[base + c]));
+        }
+        double sum = 0.0;
+        for (uint32_t c = 0; c < cols; ++c) {
+            sum += std::exp(static_cast<double>(in[base + c]) - row_max);
+        }
+        for (uint32_t c = 0; c < cols; ++c) {
+            out[base + c] = static_cast<float>(
+                std::exp(static_cast<double>(in[base + c]) - row_max) / sum);
+        }
+    }
+}
 
-    for (int i = 0; i < 3; ++i) {
-        check_vk(vkCreateBuffer(device, &bufInfo, nullptr, &buffers[i]), "vkCreateBuffer");
-
-        VkMemoryRequirements memReq;
-        vkGetBufferMemoryRequirements(device, buffers[i], &memReq);
-
-        VkMemoryAllocateInfo allocInfo{};
-        allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        allocInfo.allocationSize = memReq.size;
-        // Use HOST_VISIBLE | HOST_COHERENT for simplicity (no staging needed)
-        VkPhysicalDeviceMemoryProperties memProps;
-        vkGetPhysicalDeviceMemoryProperties(physDev, &memProps);
-        uint32_t memTypeIdx = UINT32_MAX;
-        for (uint32_t j = 0; j < memProps.memoryTypeCount; ++j) {
-            if ((memReq.memoryTypeBits & (1u << j)) &&
-                (memProps.memoryTypes[j].propertyFlags & (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))) {
-                memTypeIdx = j;
-                break;
+void ref_matmul(const std::vector<float>& a, const std::vector<float>& b,
+                std::vector<float>& c, uint32_t M, uint32_t N, uint32_t K) {
+    c.assign(static_cast<size_t>(M) * N, 0.0f);
+    for (uint32_t m = 0; m < M; ++m) {
+        for (uint32_t k = 0; k < K; ++k) {
+            float av = a[static_cast<size_t>(m) * K + k];
+            for (uint32_t n = 0; n < N; ++n) {
+                c[static_cast<size_t>(m) * N + n] += av * b[static_cast<size_t>(k) * N + n];
             }
         }
-        if (memTypeIdx == UINT32_MAX) {
-            fprintf(stderr, "No suitable memory type\n");
-            return 1;
-        }
-        allocInfo.memoryTypeIndex = memTypeIdx;
-
-        check_vk(vkAllocateMemory(device, &allocInfo, nullptr, &memories[i]), "vkAllocateMemory");
-        check_vk(vkBindBufferMemory(device, buffers[i], memories[i], 0), "vkBindBufferMemory");
     }
+}
 
-    // 10. Upload input data
-    void* mapped;
-    vkMapMemory(device, memories[0], 0, bufSize, 0, &mapped);
-    memcpy(mapped, h_a.data(), bufSize);
-    vkUnmapMemory(device, memories[0]);
-
-    vkMapMemory(device, memories[1], 0, bufSize, 0, &mapped);
-    memcpy(mapped, h_b.data(), bufSize);
-    vkUnmapMemory(device, memories[1]);
-
-    // 11. Descriptor pool & set
-    VkDescriptorPoolSize poolSizes[1] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3}};
-    VkDescriptorPoolCreateInfo poolInfo{};
-    poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    poolInfo.maxSets = 1;
-    poolInfo.poolSizeCount = 1;
-    poolInfo.pPoolSizes = poolSizes;
-
-    VkDescriptorPool descPool;
-    check_vk(vkCreateDescriptorPool(device, &poolInfo, nullptr, &descPool), "vkCreateDescriptorPool");
-
-    VkDescriptorSetAllocateInfo allocSetInfo{};
-    allocSetInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    allocSetInfo.descriptorPool = descPool;
-    allocSetInfo.descriptorSetCount = 1;
-    allocSetInfo.pSetLayouts = &descSetLayout;
-
-    VkDescriptorSet descSet;
-    check_vk(vkAllocateDescriptorSets(device, &allocSetInfo, &descSet), "vkAllocateDescriptorSets");
-
-    VkDescriptorBufferInfo bufInfos[3] = {};
-    for (int i = 0; i < 3; ++i) {
-        bufInfos[i].buffer = buffers[i];
-        bufInfos[i].offset = 0;
-        bufInfos[i].range = bufSize;
+bool report_check(const char* name, bool ok, float max_err, float tol,
+                  double gpu_us, const std::string& err) {
+    if (!ok) {
+        printf("[FAIL] %-20s dispatch error: %s\n", name, err.c_str());
+        return false;
     }
+    const bool pass = !std::isnan(max_err) && max_err <= tol;
+    printf("[%s] %-20s max_abs_err=%.3e (tol=%.1e)  gpu_time=%.2f us\n",
+           pass ? "PASS" : "FAIL", name, max_err, tol, gpu_us);
+    return pass;
+}
 
-    VkWriteDescriptorSet writes[3] = {};
-    for (int i = 0; i < 3; ++i) {
-        writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[i].dstSet = descSet;
-        writes[i].dstBinding = i;
-        writes[i].descriptorCount = 1;
-        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        writes[i].pBufferInfo = &bufInfos[i];
-    }
-    vkUpdateDescriptorSets(device, 3, writes, 0, nullptr);
+}  // namespace
 
-    // 12. Command buffer
-    VkCommandPoolCreateInfo cpInfo2{};
-    cpInfo2.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-    cpInfo2.queueFamilyIndex = computeQueueIdx;
-    cpInfo2.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+int main() {
+    printf("=== ExyNova Vulkan Compute Backend Test ===\n\n");
 
-    VkCommandPool cmdPool;
-    check_vk(vkCreateCommandPool(device, &cpInfo2, nullptr, &cmdPool), "vkCreateCommandPool");
-
-    VkCommandBufferAllocateInfo cbAllocInfo{};
-    cbAllocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-    cbAllocInfo.commandPool = cmdPool;
-    cbAllocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    cbAllocInfo.commandBufferCount = 1;
-
-    VkCommandBuffer cmdBuf;
-    check_vk(vkAllocateCommandBuffers(device, &cbAllocInfo, &cmdBuf), "vkAllocateCommandBuffers");
-
-    VkCommandBufferBeginInfo cbBeginInfo{};
-    cbBeginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-    cbBeginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-
-    check_vk(vkBeginCommandBuffer(cmdBuf, &cbBeginInfo), "vkBeginCommandBuffer");
-
-    vkCmdBindPipeline(cmdBuf, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
-    vkCmdBindDescriptorSets(cmdBuf, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout, 0, 1, &descSet, 0, nullptr);
-    vkCmdDispatch(cmdBuf, (N + 255) / 256, 1, 1);
-
-    check_vk(vkEndCommandBuffer(cmdBuf), "vkEndCommandBuffer");
-
-    // 13. Submit & wait
-    VkSubmitInfo submitInfo{};
-    submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    submitInfo.commandBufferCount = 1;
-    submitInfo.pCommandBuffers = &cmdBuf;
-
-    VkFenceCreateInfo fenceInfo{};
-    fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-    VkFence fence;
-    check_vk(vkCreateFence(device, &fenceInfo, nullptr, &fence), "vkCreateFence");
-
-    check_vk(vkQueueSubmit(queue, 1, &submitInfo, fence), "vkQueueSubmit");
-    check_vk(vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
-
-    // 14. Read back result
-    vkMapMemory(device, memories[2], 0, bufSize, 0, &mapped);
-    float* h_out = static_cast<float*>(mapped);
-
-    // 15. Verify
-    bool ok = true;
-    for (uint32_t i = 0; i < N; ++i) {
-        float expected = h_a[i] + h_b[i];
-        if (fabsf(h_out[i] - expected) > 1e-5f) {
-            fprintf(stderr, "Mismatch at %u: got %.6f expected %.6f\n", i, h_out[i], expected);
-            ok = false;
-            break;
-        }
-    }
-    vkUnmapMemory(device, memories[2]);
-
-    // 16. Cleanup
-    vkDestroyFence(device, fence, nullptr);
-    vkFreeCommandBuffers(device, cmdPool, 1, &cmdBuf);
-    vkDestroyCommandPool(device, cmdPool, nullptr);
-    vkDestroyDescriptorPool(device, descPool, nullptr);
-    for (int i = 0; i < 3; ++i) {
-        vkDestroyBuffer(device, buffers[i], nullptr);
-        vkFreeMemory(device, memories[i], nullptr);
-    }
-    vkDestroyPipeline(device, pipeline, nullptr);
-    vkDestroyPipelineLayout(device, pipelineLayout, nullptr);
-    vkDestroyDescriptorSetLayout(device, descSetLayout, nullptr);
-    vkDestroyShaderModule(device, shaderModule, nullptr);
-    vkDestroyDevice(device, nullptr);
-    vkDestroyInstance(instance, nullptr);
-
-    if (ok) {
-        printf("\n✅ Vulkan compute test PASSED\n");
-        return 0;
-    } else {
-        printf("\n❌ Vulkan compute test FAILED\n");
+    exynova::gpu::VulkanComputeBackend backend;
+    std::string err;
+    if (!backend.initialize(&err)) {
+        fprintf(stderr, "Backend initialization failed: %s\n", err.c_str());
         return 1;
     }
+
+    print_caps_table(backend.device_caps());
+
+    int failures = 0;
+    double gpu_us = 0.0;
+
+    // 1. Add (65536)
+    {
+        const size_t N = 65536;
+        auto a = make_det_data(N, 20.0f, -10.0f, 1u);
+        auto b = make_det_data(N, 20.0f, -10.0f, 2u);
+        std::vector<float> out(N), ref(N);
+        exynova::runtime::cpu_ref::compute<exynova::runtime::cpu_ref::OpAdd>(
+            a.data(), b.data(), ref.data(), N);
+        bool ok = backend.add(a.data(), b.data(), out.data(), N, &gpu_us, &err);
+        if (!report_check("Add (65536)", ok, max_abs_diff(out, ref), 1e-4f, gpu_us, err))
+            ++failures;
+    }
+
+    // 2. Mul (65536)
+    {
+        const size_t N = 65536;
+        auto a = make_det_data(N, 10.0f, -5.0f, 3u);
+        auto b = make_det_data(N, 10.0f, -5.0f, 4u);
+        std::vector<float> out(N), ref(N);
+        exynova::runtime::cpu_ref::compute<exynova::runtime::cpu_ref::OpMul>(
+            a.data(), b.data(), ref.data(), N);
+        bool ok = backend.mul(a.data(), b.data(), out.data(), N, &gpu_us, &err);
+        if (!report_check("Mul (65536)", ok, max_abs_diff(out, ref), 1e-4f, gpu_us, err))
+            ++failures;
+    }
+
+    // 3. Relu (65536)
+    {
+        const size_t N = 65536;
+        auto in = make_det_data(N, 20.0f, -10.0f, 5u);
+        std::vector<float> out(N), ref;
+        ref_relu(in, ref);
+        bool ok = backend.relu(in.data(), out.data(), N, &gpu_us, &err);
+        if (!report_check("Relu (65536)", ok, max_abs_diff(out, ref), 1e-4f, gpu_us, err))
+            ++failures;
+    }
+
+    // 4. SiLU (16384)
+    {
+        const size_t N = 16384;
+        auto in = make_det_data(N, 12.0f, -6.0f, 6u);
+        std::vector<float> out(N), ref;
+        ref_silu(in, ref);
+        bool ok = backend.silu(in.data(), out.data(), N, &gpu_us, &err);
+        if (!report_check("SiLU (16384)", ok, max_abs_diff(out, ref), 1e-4f, gpu_us, err))
+            ++failures;
+    }
+
+    // 5. Softmax (64 x 256)
+    {
+        const uint32_t rows = 64, cols = 256;
+        auto in = make_det_data(static_cast<size_t>(rows) * cols, 10.0f, -5.0f, 7u);
+        std::vector<float> out(static_cast<size_t>(rows) * cols), ref;
+        ref_softmax(in, ref, rows, cols);
+        bool ok = backend.softmax(in.data(), out.data(), rows, cols, &gpu_us, &err);
+        if (!report_check("Softmax (64x256)", ok, max_abs_diff(out, ref), 1e-4f, gpu_us, err))
+            ++failures;
+    }
+
+    // 6. MatMul (128x128)
+    {
+        const uint32_t M = 128, N = 128, K = 128;
+        auto a = make_det_data(static_cast<size_t>(M) * K, 1.0f, -0.5f, 8u);
+        auto b = make_det_data(static_cast<size_t>(K) * N, 1.0f, -0.5f, 9u);
+        std::vector<float> c(static_cast<size_t>(M) * N), ref;
+        ref_matmul(a, b, ref, M, N, K);
+        bool ok = backend.matmul(a.data(), b.data(), c.data(), M, N, K, &gpu_us, &err);
+        if (!report_check("MatMul (128x128)", ok, max_abs_diff(c, ref), 1e-4f, gpu_us, err))
+            ++failures;
+    }
+
+    // 7. MatMul (256x256) correctness + 10-iteration benchmark
+    {
+        const uint32_t M = 256, N = 256, K = 256;
+        auto a = make_det_data(static_cast<size_t>(M) * K, 1.0f, -0.5f, 10u);
+        auto b = make_det_data(static_cast<size_t>(K) * N, 1.0f, -0.5f, 11u);
+        std::vector<float> c(static_cast<size_t>(M) * N), ref;
+        ref_matmul(a, b, ref, M, N, K);
+
+        bool ok = backend.matmul(a.data(), b.data(), c.data(), M, N, K, &gpu_us, &err);
+        if (!report_check("MatMul (256x256)", ok, max_abs_diff(c, ref), 1e-3f, gpu_us, err))
+            ++failures;
+
+        constexpr int kIters = 10;
+        std::vector<double> lat_us;
+        lat_us.reserve(kIters);
+        bool bench_ok = true;
+        for (int it = 0; it < kIters; ++it) {
+            double it_us = 0.0;
+            if (!backend.matmul(a.data(), b.data(), c.data(), M, N, K, &it_us, &err)) {
+                printf("[FAIL] MatMul benchmark iter %d: %s\n", it, err.c_str());
+                bench_ok = false;
+                ++failures;
+                break;
+            }
+            lat_us.push_back(it_us);
+        }
+
+        if (bench_ok && !lat_us.empty()) {
+            std::sort(lat_us.begin(), lat_us.end());
+            const double p50_us = 0.5 * (lat_us[4] + lat_us[5]);
+            const double p95_us = lat_us[9];
+            const double flops = 2.0 * static_cast<double>(M) * N * K;
+            const double p50_ms = p50_us / 1000.0;
+            const double p95_ms = p95_us / 1000.0;
+            const double p50_gflops = p50_us > 0.0 ? flops / (p50_us * 1e3) : 0.0;
+            const double p95_gflops = p95_us > 0.0 ? flops / (p95_us * 1e3) : 0.0;
+
+            printf("\nMatMul 256x256 Benchmark (10 iterations):\n");
+            printf("  P50 latency: %.3f ms  (%.2f GFLOPS)\n", p50_ms, p50_gflops);
+            printf("  P95 latency: %.3f ms  (%.2f GFLOPS)\n", p95_ms, p95_gflops);
+        }
+    }
+
+    backend.shutdown();
+
+    printf("\nSummary: %d failure(s)\n", failures);
+    return failures == 0 ? 0 : 1;
 }

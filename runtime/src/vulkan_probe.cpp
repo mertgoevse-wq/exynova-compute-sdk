@@ -23,14 +23,22 @@ constexpr uint32_t kMinApiVersion = VK_MAKE_VERSION(1, 2, 0);
 // ----------------------------------------------------------------------------
 // probe_first_compute_device
 // ----------------------------------------------------------------------------
-ProbeResult probe_first_compute_device(void* /*instance*/, void* physical_device_handle) {
+ProbeResult probe_first_compute_device(void* instance, void* physical_device_handle) {
     ProbeResult result;
 #ifndef EXYNOVA_ANDROID
     // Host mode: no GPU available — return error
+    (void)instance;
+    (void)physical_device_handle;
     result.status = ProbeResult::Status::NO_DEVICE;
     result.error_msg = "probe_first_compute_device not available on host (EXYNOVA_ANDROID not defined)";
     return result;
 #else
+    if (!physical_device_handle) {
+        result.status = ProbeResult::Status::NO_DEVICE;
+        result.error_msg = "Null physical device handle";
+        return result;
+    }
+
     VkPhysicalDevice phys_dev = reinterpret_cast<VkPhysicalDevice>(physical_device_handle);
 
     // Query basic properties
@@ -43,6 +51,79 @@ ProbeResult probe_first_compute_device(void* /*instance*/, void* physical_device
     result.caps.hardware_version = props.driverVersion;
     std::memcpy(result.caps.pipeline_cache_uuid, props.pipelineCacheUUID,
                 sizeof(props.pipelineCacheUUID));
+
+    for (uint32_t i = 0; i < 3; ++i) {
+        result.caps.max_workgroup_count[i] = props.limits.maxComputeWorkGroupCount[i];
+        result.caps.max_workgroup_size[i]  = props.limits.maxComputeWorkGroupSize[i];
+    }
+    result.caps.max_workgroup_invocations = props.limits.maxComputeWorkGroupInvocations;
+    result.caps.max_shared_memory_size    = props.limits.maxComputeSharedMemorySize;
+    result.caps.max_storage_buffer_range  = props.limits.maxStorageBufferRange;
+    result.caps.timestamp_period_ns       = props.limits.timestampPeriod;
+
+    // Query extended properties (Vulkan 1.1 subgroup + Vulkan 1.2 driver info)
+    PFN_vkGetPhysicalDeviceProperties2 pfn_props2 = nullptr;
+    if (instance) {
+        pfn_props2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
+            vkGetInstanceProcAddr(reinterpret_cast<VkInstance>(instance),
+                                  "vkGetPhysicalDeviceProperties2"));
+    }
+#if defined(__ANDROID_API__) && __ANDROID_API__ >= 29
+    if (!pfn_props2) {
+        pfn_props2 = &vkGetPhysicalDeviceProperties2;
+    }
+#endif
+    if (pfn_props2 && result.caps.api_version >= VK_MAKE_VERSION(1, 1, 0)) {
+        VkPhysicalDeviceSubgroupProperties subgroup_props{};
+        subgroup_props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES;
+
+        VkPhysicalDeviceDriverProperties driver_props{};
+        driver_props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES;
+
+        if (result.caps.api_version >= VK_MAKE_VERSION(1, 2, 0)) {
+            subgroup_props.pNext = &driver_props;
+        }
+
+        VkPhysicalDeviceProperties2 props2{};
+        props2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        props2.pNext = &subgroup_props;
+
+        pfn_props2(phys_dev, &props2);
+
+        result.caps.subgroup_size = subgroup_props.subgroupSize;
+        if (result.caps.api_version >= VK_MAKE_VERSION(1, 2, 0)) {
+            result.caps.driver_info = driver_props.driverInfo;
+            if (result.caps.driver_version.empty()) {
+                result.caps.driver_version =
+                    std::to_string(driver_props.conformanceVersion.major) + "." +
+                    std::to_string(driver_props.conformanceVersion.minor) + "." +
+                    std::to_string(driver_props.conformanceVersion.subminor) + "." +
+                    std::to_string(driver_props.conformanceVersion.patch);
+            }
+        }
+    }
+
+    // Query memory heap capacities
+    VkPhysicalDeviceMemoryProperties mem_props{};
+    vkGetPhysicalDeviceMemoryProperties(phys_dev, &mem_props);
+
+    bool host_visible_heaps[VK_MAX_MEMORY_HEAPS] = {};
+    for (uint32_t i = 0; i < mem_props.memoryTypeCount; ++i) {
+        if (mem_props.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) {
+            uint32_t heap_idx = mem_props.memoryTypes[i].heapIndex;
+            if (heap_idx < VK_MAX_MEMORY_HEAPS) {
+                host_visible_heaps[heap_idx] = true;
+            }
+        }
+    }
+    for (uint32_t h = 0; h < mem_props.memoryHeapCount; ++h) {
+        if (mem_props.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+            result.caps.device_local_memory_bytes += mem_props.memoryHeaps[h].size;
+        }
+        if (host_visible_heaps[h]) {
+            result.caps.host_visible_memory_bytes += mem_props.memoryHeaps[h].size;
+        }
+    }
 
     // Validate API version
     if (result.caps.api_version < kMinApiVersion) {
