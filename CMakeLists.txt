@@ -152,4 +152,11 @@ if(EXYNOVA_BUILD_ANDROID AND DEFINED CMAKE_TOOLCHAIN_FILE)
     )
     set_target_properties(exynova_cli_android PROPERTIES OUTPUT_NAME "exynova_cli")
     target_link_libraries(exynova_cli_android PRIVATE exynova_runtime)
+
+    # JNI Shared Library for ExyNova Hardware Lab Android APK
+    add_library(exynova_jni SHARED
+        sdk/src/exynova_jni.cpp
+    )
+    target_compile_definitions(exynova_jni PRIVATE EXYNOVA_BUILD_JNI)
+    target_link_libraries(exynova_jni PRIVATE exynova_runtime)
 endif()

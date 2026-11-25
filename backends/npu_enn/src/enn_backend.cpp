@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstring>
+#include <fstream>
 #include <vector>
 
 #ifdef EXYNOVA_ANDROID
@@ -57,6 +58,7 @@ constexpr const char* kSymVerStr = "_ZN3enn7ver_strE";
 constexpr const char* kSymInitialize = "_ZN3enn3api13EnnInitializeEv";
 constexpr const char* kSymDeinitialize = "_ZN3enn3api15EnnDeinitializeEv";
 constexpr const char* kSymOpenModel = "_ZN3enn3api12EnnOpenModelEPKcPm";
+constexpr const char* kSymOpenModelFromMemory = "_ZN3enn3api22EnnOpenModelFromMemoryEPKcjPm";
 constexpr const char* kSymCloseModel = "_ZN3enn3api13EnnCloseModelEm";
 constexpr const char* kSymGetBuffersInfo = "_ZN3enn3api17EnnGetBuffersInfoEP20_NumberOfBuffersInfom";
 constexpr const char* kSymGetBufferInfoByIndex = "_ZN3enn3api23EnnGetBufferInfoByIndexEP14_ennBufferInfom14_enn_buf_dir_ej";
@@ -70,6 +72,7 @@ constexpr const char* kSymGetMetaInfo = "_ZN3enn3api14EnnGetMetaInfoE19_enn_meta
 using FnInitialize = int32_t (*)();
 using FnDeinitialize = int32_t (*)();
 using FnOpenModel = int32_t (*)(const char* path, EnnModelId* model_id);
+using FnOpenModelFromMemory = int32_t (*)(const char* data, uint32_t size, EnnModelId* model_id);
 using FnCloseModel = int32_t (*)(EnnModelId model_id);
 using FnGetBuffersInfo = int32_t (*)(_NumberOfBuffersInfo* info, EnnModelId model_id);
 using FnGetBufferInfoByIndex = int32_t (*)(_ennBufferInfo* out, EnnModelId model_id, enn_buf_dir_e dir, uint32_t idx);
@@ -87,6 +90,7 @@ struct EnnNpuBackend::EnnSymbols {
     abi::FnInitialize EnnInitialize = nullptr;
     abi::FnDeinitialize EnnDeinitialize = nullptr;
     abi::FnOpenModel EnnOpenModel = nullptr;
+    abi::FnOpenModelFromMemory EnnOpenModelFromMemory = nullptr;
     abi::FnCloseModel EnnCloseModel = nullptr;
     abi::FnGetBuffersInfo EnnGetBuffersInfo = nullptr;
     abi::FnGetBufferInfoByIndex EnnGetBufferInfoByIndex = nullptr;
@@ -257,6 +261,7 @@ EnnProbeReport EnnNpuBackend::probe_and_initialize(bool set_perf_mode) {
     syms_->EnnInitialize = reinterpret_cast<abi::FnInitialize>(resolve(abi::kSymInitialize));
     syms_->EnnDeinitialize = reinterpret_cast<abi::FnDeinitialize>(resolve(abi::kSymDeinitialize));
     syms_->EnnOpenModel = reinterpret_cast<abi::FnOpenModel>(resolve(abi::kSymOpenModel));
+    syms_->EnnOpenModelFromMemory = reinterpret_cast<abi::FnOpenModelFromMemory>(resolve(abi::kSymOpenModelFromMemory));
     syms_->EnnCloseModel = reinterpret_cast<abi::FnCloseModel>(resolve(abi::kSymCloseModel));
     syms_->EnnGetBuffersInfo = reinterpret_cast<abi::FnGetBuffersInfo>(resolve(abi::kSymGetBuffersInfo));
     syms_->EnnGetBufferInfoByIndex = reinterpret_cast<abi::FnGetBufferInfoByIndex>(resolve(abi::kSymGetBufferInfoByIndex));
@@ -280,6 +285,14 @@ EnnProbeReport EnnNpuBackend::probe_and_initialize(bool set_perf_mode) {
         return probe_report_;
     }
     probe_report_.symbols_resolved = true;
+
+    // Ensure NDK Binder threadpool is running (safe/idempotent inside Android Apps,
+    // required in standalone CLI binaries; never shrink an already-started pool).
+    if (void* binder_lib = dlopen("libbinder_ndk.so", RTLD_NOW | RTLD_LOCAL)) {
+        using FnStartPool = void (*)();
+        auto start_pool = reinterpret_cast<FnStartPool>(dlsym(binder_lib, "ABinderProcess_startThreadPool"));
+        if (start_pool) start_pool();
+    }
 
     const int32_t rc = syms_->EnnInitialize();
     probe_report_.init_ret_code = rc;
@@ -348,6 +361,20 @@ EnnModelRunReport EnnNpuBackend::inspect_and_run_model(const std::string& nnc_pa
     const auto t0 = std::chrono::steady_clock::now();
     abi::EnnModelId model_id = 0;
     int32_t rc = syms_->EnnOpenModel(nnc_path.c_str(), &model_id);
+    if (rc != 0 && syms_->EnnOpenModelFromMemory) {
+        std::ifstream ifs(nnc_path, std::ios::binary | std::ios::ate);
+        if (ifs.is_open()) {
+            const std::streamsize sz = ifs.tellg();
+            if (sz > 0) {
+                ifs.seekg(0, std::ios::beg);
+                std::vector<char> mem_buf(static_cast<size_t>(sz));
+                if (ifs.read(mem_buf.data(), sz)) {
+                    rc = syms_->EnnOpenModelFromMemory(
+                        mem_buf.data(), static_cast<uint32_t>(mem_buf.size()), &model_id);
+                }
+            }
+        }
+    }
     const auto t1 = std::chrono::steady_clock::now();
     rep.open_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
     rep.last_ret_code = rc;

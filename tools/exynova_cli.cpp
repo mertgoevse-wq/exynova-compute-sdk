@@ -111,12 +111,24 @@ int cmd_probe(bool json) {
                env.enn_probe.enn_version.c_str(),
                env.enn_probe.vertex10_exists ? "present" : "missing");
     }
+    auto ocl = exynova::gpu::probe_opencl();
+    if (ocl.library_loaded) {
+        printf("\n[OpenCL Probe]\n");
+        printf("  Library        : %s (platforms=%u, gpus=%u)\n",
+               ocl.library_path.c_str(), ocl.platform_count, ocl.gpu_device_count);
+        if (!ocl.device_name.empty()) {
+            printf("  Device         : %s (%s)\n",
+                   ocl.device_name.c_str(), ocl.driver_version.c_str());
+        } else if (!ocl.error_msg.empty()) {
+            printf("  Status         : %s\n", ocl.error_msg.c_str());
+        }
+    }
     return 0;
 }
 
 int cmd_compile(const std::string& out_path, exynova::ExecutionMode mode) {
     exynova::runtime::RuntimeEnvironment env;
-    auto ctx = exynova::runtime::create_runtime_context(env, false);
+    auto ctx = exynova::runtime::create_runtime_context(env, true);
 
     auto g = build_demo_mlp(1, 64);
     std::string err;
@@ -176,9 +188,13 @@ int cmd_run(const std::string& path, exynova::ExecutionMode mode) {
         return 1;
     }
     auto session = model->create_session();
-    const auto& in_desc = model->graph().tensors.at(model->graph().inputs[0]);
-    std::vector<float> x(static_cast<size_t>(in_desc.element_count()), 1.0f);
-    if (!session->set_input(in_desc.name, x, &err) || !session->run(&err)) {
+    const auto* in_desc = model->graph().get_tensor(model->graph().inputs[0]);
+    if (!in_desc) {
+        fprintf(stderr, "Missing input tensor desc\n");
+        return 1;
+    }
+    std::vector<float> x(static_cast<size_t>(in_desc->element_count()), 1.0f);
+    if (!session->set_input(in_desc->name, x, &err) || !session->run(&err)) {
         fprintf(stderr, "Run error: %s\n", err.c_str());
         return 1;
     }

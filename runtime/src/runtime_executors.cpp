@@ -34,27 +34,35 @@ public:
         if (!vk_ || !vk_->is_initialized()) return false;
         if (!node.attrs.fused_activation.empty()) return false;
         for (uint32_t id : node.inputs) {
-            if (graph.tensors.at(id).dtype != compiler::DType::FP32) return false;
+            const auto* td = graph.get_tensor(id);
+            if (!td || td->dtype != compiler::DType::FP32) return false;
         }
         for (uint32_t id : node.outputs) {
-            if (graph.tensors.at(id).dtype != compiler::DType::FP32) return false;
+            const auto* td = graph.get_tensor(id);
+            if (!td || td->dtype != compiler::DType::FP32) return false;
         }
         switch (node.op) {
         case compiler::OpType::Add:
-        case compiler::OpType::Mul:
+        case compiler::OpType::Mul: {
             if (node.inputs.size() != 2) return false;
-            return graph.tensors.at(node.inputs[0]).shape ==
-                   graph.tensors.at(node.inputs[1]).shape;
+            const auto* t0 = graph.get_tensor(node.inputs[0]);
+            const auto* t1 = graph.get_tensor(node.inputs[1]);
+            return t0 && t1 && t0->shape == t1->shape;
+        }
         case compiler::OpType::Relu:
         case compiler::OpType::SiLU:
             return node.inputs.size() == 1;
-        case compiler::OpType::Softmax:
-            return node.inputs.size() == 1 &&
-                   graph.tensors.at(node.inputs[0]).shape.size() == 2;
-        case compiler::OpType::MatMul:
-            return node.inputs.size() == 2 &&
-                   graph.tensors.at(node.inputs[0]).shape.size() == 2 &&
-                   graph.tensors.at(node.inputs[1]).shape.size() == 2;
+        case compiler::OpType::Softmax: {
+            if (node.inputs.size() != 1) return false;
+            const auto* t0 = graph.get_tensor(node.inputs[0]);
+            return t0 && t0->shape.size() == 2;
+        }
+        case compiler::OpType::MatMul: {
+            if (node.inputs.size() != 2) return false;
+            const auto* t0 = graph.get_tensor(node.inputs[0]);
+            const auto* t1 = graph.get_tensor(node.inputs[1]);
+            return t0 && t1 && t0->shape.size() == 2 && t1->shape.size() == 2;
+        }
         default:
             return false;
         }
@@ -69,8 +77,12 @@ public:
             if (err) *err = "Vulkan backend not initialized";
             return false;
         }
-        const auto& out_desc = graph.tensors.at(node.outputs[0]);
-        const size_t n = static_cast<size_t>(out_desc.element_count());
+        const auto* out_desc = graph.get_tensor(node.outputs[0]);
+        if (!out_desc) {
+            if (err) *err = "Missing output tensor desc";
+            return false;
+        }
+        const size_t n = static_cast<size_t>(out_desc->element_count());
         switch (node.op) {
         case compiler::OpType::Add:
             return vk_->add(static_cast<const float*>(inputs[0]),
@@ -87,22 +99,22 @@ public:
             return vk_->silu(static_cast<const float*>(inputs[0]),
                              static_cast<float*>(outputs[0]), n, nullptr, err);
         case compiler::OpType::Softmax: {
-            const auto& in_shape = graph.tensors.at(node.inputs[0]).shape;
-            return vk_->softmax(static_cast<const float*>(inputs[0]),
+            const auto* in_desc = graph.get_tensor(node.inputs[0]);
+            return in_desc && vk_->softmax(static_cast<const float*>(inputs[0]),
                                 static_cast<float*>(outputs[0]),
-                                static_cast<uint32_t>(in_shape[0]),
-                                static_cast<uint32_t>(in_shape[1]),
+                                static_cast<uint32_t>(in_desc->shape[0]),
+                                static_cast<uint32_t>(in_desc->shape[1]),
                                 nullptr, err);
         }
         case compiler::OpType::MatMul: {
-            const auto& a_shape = graph.tensors.at(node.inputs[0]).shape;
-            const auto& b_shape = graph.tensors.at(node.inputs[1]).shape;
-            return vk_->matmul(static_cast<const float*>(inputs[0]),
+            const auto* a_desc = graph.get_tensor(node.inputs[0]);
+            const auto* b_desc = graph.get_tensor(node.inputs[1]);
+            return a_desc && b_desc && vk_->matmul(static_cast<const float*>(inputs[0]),
                                static_cast<const float*>(inputs[1]),
                                static_cast<float*>(outputs[0]),
-                               static_cast<uint32_t>(a_shape[0]),
-                               static_cast<uint32_t>(b_shape[1]),
-                               static_cast<uint32_t>(a_shape[1]),
+                               static_cast<uint32_t>(a_desc->shape[0]),
+                               static_cast<uint32_t>(b_desc->shape[1]),
+                               static_cast<uint32_t>(a_desc->shape[1]),
                                nullptr, err);
         }
         default:

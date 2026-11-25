@@ -309,3 +309,17 @@ Mit [nnc_inspect.py](file:///c:/Users/Win11%20Pro/Projects/ExyNova/tools/nnc_ins
   - `ncp_header_v26.h` & `ncp_header_v27.h`: identischer Magic-Frame (`0x0C0FFEE0` / `0xC0DEC0DE`) und `CORE_GNPU0` / `CORE_SNPU0` / `CORE_UNPU0` (in v27).
   - `s5e8845-npu.dtsi`: `compatible = "samsung,exynos-npu"`, `samsung,npusys-corenum = <1>`, `sfrdnc`/`sfrsdma`/`sfrgnpu0`, `htudnc`, `fwmbox`, `dhcp`, `CMDQ_TABLE` [Analysiert].
 - Auf dem A56 (`s5e8855`) existieren die Devfreq-Knoten `17000030.devfreq_npu` und `17000040.devfreq_dnc`, `npu.ko`, `samsung_iommu_v9.ko` (von `npu` referenziert), sowie `117a0000.mailbox` und `11862080.pd_icpu` [Hardwareverifiziert].
+
+---
+
+## 8. Live-Ausführungsergebnisse: `adb shell` vs. Android-App (`untrusted_app`) [Hardwareverifiziert]
+
+1. **Binder-Threadpool-Anforderung (Disassemblierung + Crash-Nachweis):**
+   - `EnnMediumInterface::init()` registriert einen `BnEnnCallbackAidl`-Binder-Empfänger über `IEnnInterfaceAidl::init()`.
+   - In einem nativen CLI-Binary fehlt zunächst der Binder-Threadpool (`ProcessState::startThreadPool` Warnung); per `dlopen("libbinder_ndk.so")` muss ausschließlich `ABinderProcess_startThreadPool()` aufgerufen werden (ein Aufruf von `ABinderProcess_setThreadPoolMaxThreadCount(4)` in einer Android-App führt zum sofortigen `SIGABRT`: *"Binder threadpool cannot be shrunk after starting"*, da Zygote den Pool bereits initialisiert hat).
+2. **`adb shell` (`u:r:shell:s0`) scheitert an Binder-Berechtigungen:**
+   - Mit aktivem Binder-Threadpool weckt `exynova_npu_probe` zwar `vendor.samsung_slsi.hardware.enn_aidl-service`, jedoch schlägt `init()` mit `BR_FAILED_REPLY (29201), error: -1 (Operation not permitted)` fehl (`EnnInitialize() = ENN_RET_FAILED (1)`).
+3. **`ExyNovaHardwareLab`-APK (`com.exynova.lab`, `untrusted_app`) läuft end-to-end durch:**
+   - Mit `<uses-native-library android:name="libenn_public_api_cpp.so" android:required="false"/>` im Manifest liefert `EnnInitialize()` den Status `0` (`ENN_RET_SUCCESS`) und `EnnGetMetaInfo(0x70)` = `"302"`.
+   - `/vendor/etc/portrait_data/SRIB_HumanSegVideoLite_INT8_V101_ex8845_enn225k.nnc` wurde direkt im App-Prozess in `13.636 ms` geöffnet, Puffer allokiert (`fd(25)=331776 B`, `fd(26)=165888 B`) und in `7.031 ms` mit `ENN_RET_SUCCESS` ausgeführt (`out_nonzero=true`, `FNV1a=0xf8602fe576a395bb`).
+   - Im HAL-Log (`ENN_FRAMEWORK` PID 5364) protokolliert der Dienst `NpuUserDriver::CommitSubGraph()` sowie `Unload Accelerator(1)` und `Accelerator(4)`.

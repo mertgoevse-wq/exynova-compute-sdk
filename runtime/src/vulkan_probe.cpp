@@ -187,11 +187,106 @@ ProbeResult probe_first_compute_device(void* instance, void* physical_device_han
 #endif
 }
 
+#ifdef EXYNOVA_ANDROID
+#  include <dlfcn.h>
+#endif
+
 // ----------------------------------------------------------------------------
 // probe_device_capabilities
 // ----------------------------------------------------------------------------
 ProbeResult probe_device_capabilities(void* physical_device_handle) {
     return probe_first_compute_device(nullptr, physical_device_handle);
+}
+
+OpenClProbeReport probe_opencl() {
+    OpenClProbeReport rep;
+#ifndef EXYNOVA_ANDROID
+    rep.error_msg = "OpenCL device probe runs on Android target";
+    return rep;
+#else
+    const char* candidates[] = {
+        "/vendor/lib64/libOpenCL.so",
+        "libOpenCL.so"
+    };
+    void* handle = nullptr;
+    std::string errs;
+    for (const char* p : candidates) {
+        dlerror();
+        handle = dlopen(p, RTLD_NOW | RTLD_LOCAL);
+        if (handle) {
+            rep.library_loaded = true;
+            rep.library_path = p;
+            break;
+        }
+        const char* e = dlerror();
+        errs += std::string(p) + ": " + (e ? e : "unknown") + "; ";
+    }
+    if (!handle) {
+        rep.error_msg = errs;
+        return rep;
+    }
+
+    using cl_int = int32_t;
+    using cl_uint = uint32_t;
+    using cl_ulong = uint64_t;
+    using cl_platform_id = void*;
+    using cl_device_id = void*;
+
+    using FnGetPlatforms = cl_int (*)(cl_uint, cl_platform_id*, cl_uint*);
+    using FnGetPlatInfo = cl_int (*)(cl_platform_id, cl_uint, size_t, void*, size_t*);
+    using FnGetDevices = cl_int (*)(cl_platform_id, cl_ulong, cl_uint, cl_device_id*, cl_uint*);
+    using FnGetDevInfo = cl_int (*)(cl_device_id, cl_uint, size_t, void*, size_t*);
+
+    auto get_plats = reinterpret_cast<FnGetPlatforms>(dlsym(handle, "clGetPlatformIDs"));
+    auto get_pinfo = reinterpret_cast<FnGetPlatInfo>(dlsym(handle, "clGetPlatformInfo"));
+    auto get_devs = reinterpret_cast<FnGetDevices>(dlsym(handle, "clGetDeviceIDs"));
+    auto get_dinfo = reinterpret_cast<FnGetDevInfo>(dlsym(handle, "clGetDeviceInfo"));
+
+    if (!get_plats || !get_devs) {
+        rep.error_msg = "OpenCL entry points missing";
+        dlclose(handle);
+        return rep;
+    }
+
+    cl_uint n_plat = 0;
+    cl_int rc = get_plats(0, nullptr, &n_plat);
+    if (rc != 0 || n_plat == 0) {
+        rep.error_msg = "clGetPlatformIDs returned rc=" + std::to_string(rc) +
+                        " count=" + std::to_string(n_plat);
+        dlclose(handle);
+        return rep;
+    }
+    rep.platform_count = n_plat;
+    std::vector<cl_platform_id> plats(n_plat);
+    get_plats(n_plat, plats.data(), nullptr);
+
+    char buf[256] = {};
+    if (get_pinfo) {
+        if (get_pinfo(plats[0], 0x0902 /*CL_PLATFORM_NAME*/, sizeof(buf), buf, nullptr) == 0)
+            rep.platform_name = buf;
+        std::memset(buf, 0, sizeof(buf));
+        if (get_pinfo(plats[0], 0x0901 /*CL_PLATFORM_VERSION*/, sizeof(buf), buf, nullptr) == 0)
+            rep.platform_version = buf;
+    }
+
+    cl_uint n_dev = 0;
+    if (get_devs(plats[0], 4 /*CL_DEVICE_TYPE_GPU*/, 0, nullptr, &n_dev) == 0 && n_dev > 0) {
+        rep.gpu_device_count = n_dev;
+        std::vector<cl_device_id> devs(n_dev);
+        get_devs(plats[0], 4, n_dev, devs.data(), nullptr);
+        if (get_dinfo) {
+            std::memset(buf, 0, sizeof(buf));
+            if (get_dinfo(devs[0], 0x102B /*CL_DEVICE_NAME*/, sizeof(buf), buf, nullptr) == 0)
+                rep.device_name = buf;
+            std::memset(buf, 0, sizeof(buf));
+            if (get_dinfo(devs[0], 0x102D /*CL_DRIVER_VERSION*/, sizeof(buf), buf, nullptr) == 0)
+                rep.driver_version = buf;
+        }
+    }
+
+    dlclose(handle);
+    return rep;
+#endif
 }
 
 }  // namespace gpu

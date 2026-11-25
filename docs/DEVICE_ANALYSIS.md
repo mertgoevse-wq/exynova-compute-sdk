@@ -149,11 +149,12 @@ pd_vts       (0x11861a40)  ← Video Timing Controller
 pd_sdma      (0x11862100)  ← System DMA (für GPU/NPU gemeinsam)
 ```
 
-### 3.7 OpenCL-Status
+### 3.7 OpenCL-Status (Korrigiert & Hardwareverifiziert)
 
-OpenCL wird vom Xclipse 540 **nicht angeboten**. Trotz verfügbarer Referenzimplementierungen
-für andere Exynos-SoCs existiert auf diesem Gerät keine OpenCL-Library. Vulkan Compute ist
-der einzige weg für GPGPU-Berechnungen.
+Entgegen der ersten Annahme existiert OpenCL auf dem Galaxy A56 sehr wohl:
+- `/vendor/etc/public.libraries.txt` exportiert `libOpenCL.so` explizit für Apps (`uses-native-library`).
+- `/vendor/lib64/libOpenCL.so` (50.536 B) delegiert an `/vendor/lib64/libSGPUOpenCL.so` (70.012.152 B).
+- Eine Live-OpenCL-Probe im `exynova_cli` und in der `ExyNovaHardwareLab`-App liefert `Samsung Mobile GPU Platform` mit `1` GPU-Device: `Samsung Xclipse 540` (Treiber `3.546, 1cda690147`). Vulkan Compute bleibt dennoch der primäre Hochleistungspfad für ExyNova, während OpenCL als zusätzliches Forschungsziel dokumentiert ist.
 
 ---
 
@@ -317,17 +318,9 @@ Entdeckte Profile mit Frequenz-Locks und Latenz-Zielen:
 
 ---
 
-## 7. OpenCL-Status
+## 7. OpenCL-Status (Verifiziert)
 
-OpenCL wurde in den vorherigen Befehlen nicht bestätigt. Folgende Checks würden klären:
-
-```bash
-adb shell "ls /vendor/lib64/ | grep -i opencl"
-adb shell "getprop ro.hardware.opencl"
-adb shell "dumpsys graphicscomposer 2>/dev/null | grep -i opencl"
-```
-
-→ Muss noch validiert werden.
+OpenCL wurde über `/vendor/lib64/libOpenCL.so` (`libSGPUOpenCL.so`) auf dem Galaxy A56 bestätigt: `Samsung Mobile GPU Platform` / `Samsung Xclipse 540` (`3.546, 1cda690147`). Siehe Abschnitt 3.7 und [HARDWARE_EVIDENCE.md](HARDWARE_EVIDENCE.md).
 
 ---
 

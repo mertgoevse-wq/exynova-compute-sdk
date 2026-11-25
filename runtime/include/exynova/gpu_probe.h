@@ -103,5 +103,20 @@ ProbeResult probe_first_compute_device(void* instance, void* physical_device);
 // Queries detailed capabilities from a physical device handle.
 ProbeResult probe_device_capabilities(void* physical_device);
 
+struct OpenClProbeReport {
+    bool library_loaded = false;
+    std::string library_path;
+    uint32_t platform_count = 0;
+    uint32_t gpu_device_count = 0;
+    std::string platform_name;
+    std::string platform_version;
+    std::string device_name;
+    std::string driver_version;
+    std::string error_msg;
+};
+
+// Probes OpenCL runtime availability (e.g. libOpenCL.so / libSGPUOpenCL.so on Xclipse).
+OpenClProbeReport probe_opencl();
+
 }  // namespace gpu
 }  // namespace exynova
