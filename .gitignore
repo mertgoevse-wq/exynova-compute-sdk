@@ -2,6 +2,12 @@ third_party/
 local_artifacts/
 logs/
 build/
+build-host/
+build-android/
+Testing/
+__pycache__/
+*.pyc
+_spv_*.txt
 .gradle/
 .idea/
 .venv/

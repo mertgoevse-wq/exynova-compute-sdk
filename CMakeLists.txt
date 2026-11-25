@@ -63,4 +63,29 @@ if(EXYNOVA_BUILD_ANDROID AND DEFINED CMAKE_TOOLCHAIN_FILE)
     target_link_libraries(exynova_runtime PRIVATE
         vulkan
     )
+
+    # ---- Minimal Vulkan compute test (device executable) -----------------------
+    add_executable(test_vulkan_compute
+        tests/test_vulkan_compute.cpp
+    )
+    target_include_directories(test_vulkan_compute PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/runtime/include
+    )
+    target_compile_definitions(test_vulkan_compute PRIVATE
+        EXYNOVA_ANDROID
+        VK_USE_PLATFORM_ANDROID_KHR
+    )
+    target_link_libraries(test_vulkan_compute PRIVATE
+        vulkan
+        log
+        android
+        c++_shared
+    )
+    # Required for Vulkan on Android: link against libandroid for ANativeWindow
+    set_target_properties(test_vulkan_compute PROPERTIES
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED ON
+        POSITION_INDEPENDENT_CODE ON
+        ANDROID_EXECUTABLE TRUE
+    )
 endif()
