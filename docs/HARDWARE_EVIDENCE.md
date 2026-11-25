@@ -29,39 +29,46 @@ Alle Angaben stammen direkt aus Messungen auf dem verbundenen Samsung Galaxy A56
 | 12 | `MatVec Q4_0` | `256 × 512` (4-Bit block-32) | `1.526e-05` (`tol 1e-3`) | `26.91 µs` |
 | 13 | `MatVec FP16` | `256 × 512` (IEEE FP16x2) | `1.526e-05` (`tol 1e-3`) | `38.59 µs` |
 
-### 1.3 Quantisierungs-Vergleich mit persistentem Weight-Cache (`512×512` MatVec in App v3)
+### 1.3 Quantisierungs-Vergleich mit persistenten Slot-Buffers (`512×512` MatVec in `ExyNova Lab`)
 
 | Backend / Format | P50 Latenz | Speicher | Komprimierung | Speedup vs CPU FP32 | Max Abs Error |
 |---|---|---|---|---|---|
-| **CPU FP32** | `323.047 µs` | `1,048,576 B` | `1.00×` | `1.00×` | `0.000` |
-| **Vulkan FP32** | `463.047 µs` | `1,048,576 B` | `1.00×` | `0.70×` | `0.000` |
-| **Vulkan FP16** | `82.500 µs` | `524,288 B` | `2.00×` | `3.92×` | `0.000` |
-| **Vulkan Q8_0** | `51.367 µs` | `294,912 B` | `3.56×` | `6.29×` | `0.008` |
-| **Vulkan Q4_0** | **`46.367 µs`** | **`163,840 B`** | **`6.40×`** | **`6.97×`** | `0.260` |
+| **CPU FP32** | `201.563 µs` | `1,048,576 B` | `1.00×` | `1.00×` | `0.000` |
+| **Vulkan FP32** | `382.266 µs` | `1,048,576 B` | `1.00×` | `0.53×` | `0.000` |
+| **Vulkan FP16** | `45.391 µs` | `524,288 B` | `2.00×` | `4.44×` | `0.000` |
+| **Vulkan Q8_0** | `38.398 µs` | `294,912 B` | `3.56×` | `5.25×` | `0.008` |
+| **Vulkan Q4_0** | **`37.695 µs`** | **`163,840 B`** | **`6.40×`** | **`5.35×`** | `0.260` |
 
-### 1.4 Echtes HuggingFace-LLM (`TinyStories-15M Q4_0`) + NPU-Vorlauf (`ExyNovaHardwareLab` v3)
+### 1.4 Echte HuggingFace-LLMs live auf Xclipse 540 (`Q4_0`, persistente Slot-Buffers + ChatML `ETOK`)
 
-- **Modell:** `karpathy/tinyllamas/stories15M.bin` konvertiert zu `stories15m_q4_0.exyllm` (`44.22 MiB`) + `32.000`-BPE-Vokabular (`.tok`).
-- **Gemessen:** `dim=288`, `layers=6`, `vocab=32000`, `Q4_0`, `used_vulkan_gpu=true`, `used_bpe_vocab=true`, `npu_context_ok=true` (`7.19 ms`), Prefill `558.04 ms`, Decode `4495.16 ms` (`7.12 tokens/s`).
-- **Output auf `"Once upon a time"`:** `", there was a little girl named Lily. She loved to play outside and explore the world around her. One day, she saw a big, scary"`
-
----
-
-## 2. Flappy Bird KI — 4 Hardware-Modi (50-Frame-Bench auf `SM-A566B`)
-
-| Modus | Ø Gesamtzeit | P50 | Max KI-Hz | NPU (`ENN`) | GPU (`Vulkan`) | Röhren passiert |
-|---|---|---|---|---|---|---|
-| `NPU` | `6.403 ms` | `6.231 ms` | `156.18 Hz` | `6.252 ms` | `0.000 ms` | `1` (`0` Crashes) |
-| `NPU+GPU` | `9.938 ms` | `9.887 ms` | `100.63 Hz` | `6.039 ms` | `0.029 ms` | `1` (`0` Crashes) |
-| `GPU` | `6.067 ms` | `6.438 ms` | `164.84 Hz` | `0.000 ms` | `0.048 ms` | `1` (`0` Crashes) |
-| `GPU+NPU` | `9.891 ms` | `9.743 ms` | `101.11 Hz` | `6.277 ms` | `0.029 ms` | `1` (`0` Crashes) |
+- **`TinyStories-15M Q4_0`** (`44.22 MiB`, `32k` BPE, `6` Layer): **`18.38 tok/s`** (`prefill=195.85 ms`, `decode=1741.19 ms` / `32` Tokens — **2.58× schneller** durch Slot-Buffer-Reuse).
+- **`HuggingFaceTB/SmolLM2-135M-Instruct Q4_0`** (`188.29 MiB`, `49k` BPE `tok_style=2`, `30` Layer): **`3.43 tok/s`** (`prefill=6873.39 ms`, `decode=9324.06 ms` / `32` Tokens).
+- **`Qwen/Qwen2.5-0.5B-Instruct Q4_0`** (`813.90 MiB`, `151.9k` BPE, `24` Layer, `qkv_bias=true`, `.exyllm v3`): **`2.76 tok/s`** in `ExyNova Lab` Chat (`36` Tokens / `13.04 s` auf Deutsch) und `2.36–2.71 tok/s` per `exynova_cli`.
 
 ---
 
-## 3. Samsung ENN (`2.3.30`) & Custom `TargetHw` Experiment (`Hardwareverifiziert` / `Analysiert`)
+## 2. Spiele-Benchmarks — Flappy AI (4 Modi) & Neon Swarm (`128x KI`) (25 Frames/Modus auf `SM-A566B`)
 
-- **`SRIB_HumanSegVideoLite_INT8_V101_ex8845_enn225k.nnc`:** `EnnInitialize()=0`, Open `8.833 ms`, Execute `7.209 ms` (`ENN_RET_SUCCESS`, `out_nonzero=true`, `FNV1a=0xf8602fe576a395bb`).
-- **Synthetisierte/konvertierte `ENNC` v211 mit `Operator.TargetHw` Slot `9`:** `add_gpu_hw2.nnc` (`TargetHw=2`), `mlp_gpu_hw2.nnc` (`TargetHw=2`), `mlp_npu_hw1.nnc` (`TargetHw=1`) und `mlcata.tflite->converted_add.nnc` liefern allesamt `ENN_RET_FAILED (1)` aus `EnnOpenModel()`. Der Samsung-Vendor-Loader akzeptiert nur vollständig mit Samsung `nncontainer-gen` / `NCP v26` signierte & gelowerte `.nnc`-Container.
+| Spiel / Modus | Hardware-Pfad | Ø Gesamtzeit | AI-Rate | NPU (`ENN`) | GPU (`Vulkan`) |
+|---|---|---|---|---|---|
+| **Flappy · `NPU`** | Samsung ENN `2.3.30` (`/dev/vertex10` räumlich) | `6.246 ms` | `160.1 Hz` | `5.945 ms` | `0.000 ms` |
+| **Flappy · `NPU+GPU`** | ENN `.nnc` → Vulkan `64`-Agent-MLP | `8.953 ms` | `111.7 Hz` | `6.187 ms` | `0.024 ms` |
+| **Flappy · `GPU`** | Vulkan `Conv2D` + `64`-Agent-MLP | **`2.477 ms`** | **`403.7 Hz`** | `0.000 ms` | `0.034 ms` |
+| **Flappy · `GPU+NPU`** | Vulkan MLP → ENN `.nnc` Hazard-Check | `9.239 ms` | `108.2 Hz` | `6.360 ms` | `0.024 ms` |
+| **Neon Swarm · `GPU`** | Vulkan `128`-Agent-MLP (`128×8 → 16 → 2`) | **`1.944 ms`** | **`514.4 Hz`** | `0.000 ms` | `0.026 ms` |
+| **Neon Swarm · `GPU+NPU`** | Vulkan `128`-Agent-MLP + ENN Hazard-Scan | `9.239 ms` | `108.2 Hz` | `6.192 ms` | `0.030 ms` |
+
+---
+
+## 3. Samsung ENN (`2.3.30`) — Dynamischer NPU-Beweis & Custom `ENNC v211`
+
+- **Dynamischer Szenen-Beweis (`/dev/vertex10` · `SRIB_HumanSegVideoLite_INT8_V101_ex8845_enn225k.nnc`):**
+  - `Szene A (oben)`: `7.138 ms`, Output FNV-1a = `3f9058db92cf6a68`, `centroid = 0.4928`
+  - `Szene B (unten)`: `8.524 ms`, Output FNV-1a = `b4b8477a5f793400`, `centroid = 0.4925`
+  - **`mean_abs_diff = 0.0020`, `outputs_differ = true`** — beweist echte Eingabe-abhängige NPU-Ausführung!
+- **Eigener `ENNC v211` FlatBuffer mit `AddOptions` + 4D-Tensoren (`tools/model_to_nnc.py`):**
+  - `valid_add_cpu_hw1.nnc` (`TargetHw = 1`): **`opened = true`, `executed = true`, `open = 4.027 ms`, `exec = 0.361 ms`, `ENN_RET_SUCCESS`**!
+  - `valid_add_gpu_hw2.nnc` (`TargetHw = 2`): erreicht `A Model is created`, schlägt im `GpuUserDriver` mit `ENN_RET_FAILED (1)` fehl; `TargetHw = 4` (`ENN_NPU`) benötigt proprietäres `NCP v26` CMDQ-Binary (`nncontainer-gen`).
 
 ---
 

@@ -2,14 +2,17 @@
 #include "exynova/cpu_ref.h"
 #include "exynova/exynova.h"
 #include "exynova/ir.h"
+#include "exynova/llm_engine.h"
 #include "exynova/partitioner.h"
 #include "exynova/runtime_executors.h"
+#include "exynova/vulkan_backend.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -50,6 +53,7 @@ void print_usage() {
     printf("  exynova_cli compile <output.exyn> [auto|cpu|gpu|npu|hybrid]\n");
     printf("  exynova_cli run <input.exyn> [auto|cpu|gpu]\n");
     printf("  exynova_cli bench [--size N] [--iters K] [--json]\n");
+    printf("  exynova_cli llm <model.exyllm> <prompt|--prompt-file path> [max_tokens] [--json]\n");
     printf("  exynova_cli info <model.exyn>\n");
 }
 
@@ -294,6 +298,55 @@ int cmd_bench(uint32_t dim, int iters, bool json) {
     return 0;
 }
 
+int cmd_llm(const std::string& model_path,
+            const std::string& prompt,
+            uint32_t max_tokens,
+            bool json) {
+    exynova::runtime::RuntimeEnvironment env;
+    auto ctx = exynova::runtime::create_runtime_context(env, false);
+    exynova::gpu::VulkanComputeBackend* vk =
+        (env.vulkan && env.vulkan->is_initialized()) ? env.vulkan.get() : nullptr;
+
+    exynova::llm::LlmEngine llm;
+    std::string err;
+    if (!llm.load_exyllm_file(model_path, vk, &err)) {
+        if (json) {
+            printf("{\"ok\":false,\"error\":\"%s\"}\n", err.c_str());
+        } else {
+            fprintf(stderr, "ERROR loading %s: %s\n", model_path.c_str(), err.c_str());
+        }
+        return 1;
+    }
+
+    auto res = llm.generate(prompt, max_tokens, 0.0f);
+    if (json) {
+        printf("{\"ok\":true,\"used_vulkan_gpu\":%s,\"quant\":\"%s\",\"model_mb\":%.2f,"
+               "\"tokens_generated\":%u,\"prefill_ms\":%.2f,\"decode_ms\":%.2f,"
+               "\"tokens_per_sec\":%.2f,\"vocab\":%u,\"layers\":%u,\"qkv_bias\":%s,\"text\":\"",
+               res.used_vulkan_gpu ? "true" : "false",
+               res.quant_name.c_str(),
+               static_cast<double>(res.model_bytes) / (1024.0 * 1024.0),
+               res.tokens_generated, res.prefill_ms, res.decode_ms, res.tokens_per_sec,
+               llm.config().vocab_size, llm.config().n_layers,
+               llm.config().has_qkv_bias ? "true" : "false");
+        for (unsigned char c : res.text) {
+            if (c == '"') printf("\\\"");
+            else if (c == '\\') printf("\\\\");
+            else if (c == '\n') printf("\\n");
+            else if (c == '\r') printf("\\r");
+            else if (c == '\t') printf("\\t");
+            else if (c >= 0x20) putchar(c);
+        }
+        printf("\"}\n");
+    } else {
+        printf("LLM [%s] GPU=%s | %.2f tok/s | prefill=%.1f ms decode=%.1f ms | %u toks\n%s\n",
+               res.quant_name.c_str(), res.used_vulkan_gpu ? "Vulkan" : "CPU",
+               res.tokens_per_sec, res.prefill_ms, res.decode_ms, res.tokens_generated,
+               res.text.c_str());
+    }
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -321,6 +374,24 @@ int main(int argc, char** argv) {
         return cmd_run(argv[2], argc >= 4 ? parse_mode(argv[3]) : exynova::ExecutionMode::AUTO);
     }
     if (cmd == "bench") return cmd_bench(dim, iters, json);
+    if (cmd == "llm" && argc >= 4) {
+        std::string prompt = argv[3];
+        int next_idx = 4;
+        if (prompt == "--prompt-file" && argc >= 5) {
+            std::ifstream pfs(argv[4], std::ios::binary);
+            prompt.assign((std::istreambuf_iterator<char>(pfs)), std::istreambuf_iterator<char>());
+            next_idx = 5;
+        }
+        uint32_t max_toks = 32;
+        if (argc > next_idx && std::string(argv[next_idx]) != "--json") {
+            try {
+                max_toks = static_cast<uint32_t>(std::stoul(argv[next_idx]));
+            } catch (...) {
+                max_toks = 32;
+            }
+        }
+        return cmd_llm(argv[2], prompt, max_toks, json);
+    }
 
     print_usage();
     return 1;

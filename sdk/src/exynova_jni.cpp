@@ -52,6 +52,154 @@ std::vector<float> g_flappy_h1_act;   // [64 x 16]
 std::vector<float> g_flappy_logits;   // [64 x 2]
 std::vector<uint8_t> g_npu_in_buf;
 
+// Persistent buffers for 2nd Game: 128-Agent Neon Swarm
+constexpr int kSwarmAgents = 128;
+bool g_swarm_ready = false;
+float g_swarm_hazard_y = 0.5f;
+std::vector<float> g_swarm_xyvv;      // [128 * 4]: x, y, vx, vy
+std::vector<float> g_swarm_obs;       // [128 * 8]
+std::vector<float> g_swarm_w1;        // [8 * 16]
+std::vector<float> g_swarm_w2;        // [16 * 2]
+std::vector<float> g_swarm_h1;        // [128 * 16]
+std::vector<float> g_swarm_h1_act;    // [128 * 16]
+std::vector<float> g_swarm_accel;     // [128 * 2]
+
+uint64_t fnv1a_64(const uint8_t* data, size_t len) {
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0; i < len; ++i) {
+        h ^= data[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+std::string hex64(uint64_t v) {
+    std::ostringstream os;
+    os << std::hex << std::setfill('0') << std::setw(16) << v;
+    return os.str();
+}
+
+void reset_swarm_positions() {
+    g_swarm_xyvv.resize(kSwarmAgents * 4);
+    for (int i = 0; i < kSwarmAgents; ++i) {
+        const float col = static_cast<float>(i % 16) / 15.0f;
+        const float row = static_cast<float>(i / 16) / 7.0f;
+        g_swarm_xyvv[i * 4 + 0] = 0.12f + col * 0.28f;
+        g_swarm_xyvv[i * 4 + 1] = 0.22f + row * 0.56f;
+        g_swarm_xyvv[i * 4 + 2] = 0.0f;
+        g_swarm_xyvv[i * 4 + 3] = 0.0f;
+    }
+}
+
+void ensure_swarm_weights() {
+    if (g_swarm_ready) return;
+    reset_swarm_positions();
+    g_swarm_obs.assign(kSwarmAgents * 8, 0.0f);
+    g_swarm_w1.assign(8 * 16, 0.0f);
+    g_swarm_w2.assign(16 * 2, 0.0f);
+    // Target attraction (+dx, +dy), velocity damping (-vx, -vy), hazard avoidance
+    g_swarm_w1[0 * 16 + 0] = 0.045f;   // +dx
+    g_swarm_w1[2 * 16 + 0] = -0.35f;   // -vx
+    g_swarm_w1[7 * 16 + 0] = 0.002f;   // lane drift bias
+    g_swarm_w1[0 * 16 + 1] = -0.045f;  // -dx
+    g_swarm_w1[2 * 16 + 1] = 0.35f;    // +vx
+    g_swarm_w1[1 * 16 + 2] = 0.045f;   // +dy
+    g_swarm_w1[3 * 16 + 2] = -0.35f;   // -vy
+    g_swarm_w1[4 * 16 + 2] = 0.020f;   // hazard push
+    g_swarm_w1[1 * 16 + 3] = -0.045f;  // -dy
+    g_swarm_w1[3 * 16 + 3] = 0.35f;    // +vy
+    g_swarm_w1[4 * 16 + 3] = -0.020f;
+    g_swarm_w2[0 * 2 + 0] = 1.0f;
+    g_swarm_w2[1 * 2 + 0] = -1.0f;
+    g_swarm_w2[2 * 2 + 1] = 1.0f;
+    g_swarm_w2[3 * 2 + 1] = -1.0f;
+    g_swarm_h1.assign(kSwarmAgents * 16, 0.0f);
+    g_swarm_h1_act.assign(kSwarmAgents * 16, 0.0f);
+    g_swarm_accel.assign(kSwarmAgents * 2, 0.0f);
+    g_swarm_ready = true;
+}
+
+void encode_spatial_scene(std::vector<uint8_t>& buf,
+                          size_t target_bytes,
+                          float obj_x,
+                          float obj_y,
+                          float obs_x,
+                          float gap_y,
+                          float gap_half,
+                          bool include_pipes) {
+    const size_t sz = std::max<size_t>(512, target_bytes);
+    buf.assign(sz, 0u);
+    constexpr size_t kFloats288 = 4u * 288u * 288u;
+    if (sz == kFloats288 * sizeof(float)) {
+        auto* fp = reinterpret_cast<float*>(buf.data());
+        constexpr int H = 288;
+        constexpr int W = 288;
+        const int bx = std::clamp(static_cast<int>(obj_x * W), 0, W - 1);
+        const int by = std::clamp(static_cast<int>(obj_y * H), 0, H - 1);
+        for (int y = std::max(0, by - 14); y < std::min(H, by + 14); ++y) {
+            for (int x = std::max(0, bx - 14); x < std::min(W, bx + 14); ++x) {
+                const size_t idx = static_cast<size_t>(y) * W + x;
+                fp[0u * H * W + idx] = 1.0f;
+                fp[1u * H * W + idx] = 0.8f;
+                fp[3u * H * W + idx] = 1.0f;
+            }
+        }
+        if (include_pipes) {
+            const int px = std::clamp(static_cast<int>(obs_x * W), 0, W - 1);
+            for (int y = 0; y < H; ++y) {
+                const float ny = static_cast<float>(y) / H;
+                if (std::fabs(ny - gap_y) > gap_half) {
+                    for (int x = std::max(0, px - 10); x < std::min(W, px + 10); ++x) {
+                        const size_t idx = static_cast<size_t>(y) * W + x;
+                        fp[2u * H * W + idx] = 1.0f;
+                        fp[3u * H * W + idx] = 1.0f;
+                    }
+                }
+            }
+        }
+    } else {
+        const size_t band_y = static_cast<size_t>(std::clamp(obj_y, 0.0f, 0.99f) * sz);
+        const size_t end_b = std::min(sz, band_y + sz / 8u);
+        for (size_t i = band_y; i < end_b; ++i) {
+            buf[i] = 220u;
+        }
+    }
+}
+
+float extract_npu_vertical_signal(const std::vector<uint8_t>& out, float* centroid_y_out = nullptr) {
+    if (out.empty()) return 0.0f;
+    if (out.size() >= 2u * 288u * 288u * sizeof(float)) {
+        const auto* fp = reinterpret_cast<const float*>(out.data());
+        constexpr int H = 288;
+        constexpr int W = 288;
+        double top_sum = 0.0, bot_sum = 0.0, w_sum = 0.0, yw_sum = 0.0;
+        for (int y = 0; y < H; y += 4) {
+            const float ny = static_cast<float>(y) / H;
+            for (int x = 0; x < W; x += 4) {
+                const float v = std::fabs(fp[static_cast<size_t>(y) * W + x]);
+                if (y < H / 2) top_sum += v;
+                else bot_sum += v;
+                w_sum += v;
+                yw_sum += static_cast<double>(ny) * v;
+            }
+        }
+        if (centroid_y_out) {
+            *centroid_y_out = (w_sum > 1e-9) ? static_cast<float>(yw_sum / w_sum) : 0.5f;
+        }
+        return static_cast<float>((top_sum - bot_sum) / std::max(1.0, top_sum + bot_sum));
+    }
+    double top_b = 0.0, bot_b = 0.0;
+    const size_t half = out.size() / 2u;
+    for (size_t i = 0; i < out.size(); ++i) {
+        if (i < half) top_b += out[i];
+        else bot_b += out[i];
+    }
+    if (centroid_y_out) {
+        *centroid_y_out = (top_b + bot_b > 1e-6) ? static_cast<float>(bot_b / (top_b + bot_b)) : 0.5f;
+    }
+    return static_cast<float>(out[0]) / 255.0f;
+}
+
 exynova::gpu::VulkanComputeBackend* ensure_vk(std::string* err = nullptr) {
     if (!g_vk) {
         g_vk = std::make_unique<exynova::gpu::VulkanComputeBackend>();
@@ -153,13 +301,12 @@ FlappyStepMetrics run_flappy_step_locked(int mode,
     float npu_feat = 0.0f;
     std::vector<uint8_t> npu_out;
     const auto encode_npu_patch = [&]() {
-        const size_t n = g_npu_in_buf.size();
-        for (size_t i = 0; i < n; ++i) {
-            g_npu_in_buf[i] = static_cast<uint8_t>(((i + static_cast<size_t>(bird_y * 100.0f)) % 127u) + 1u);
-        }
-        g_npu_in_buf[0] = static_cast<uint8_t>(std::clamp(bird_y, 0.0f, 1.0f) * 255.0f);
-        g_npu_in_buf[1] = static_cast<uint8_t>(std::clamp(gap_center_y, 0.0f, 1.0f) * 255.0f);
-        g_npu_in_buf[2] = static_cast<uint8_t>(std::clamp(pipe_dx, 0.0f, 1.0f) * 255.0f);
+        const size_t expected = (enn != nullptr && enn->session_input_size() > 0)
+            ? enn->session_input_size()
+            : g_npu_in_buf.size();
+        encode_spatial_scene(g_npu_in_buf, expected, 0.24f, bird_y,
+                             std::clamp(0.24f + pipe_dx, 0.24f, 0.95f),
+                             gap_center_y, gap_half_h, true);
     };
 
     // Stage 1 NPU (for Mode 0: NPU and Mode 1: NPU+GPU)
@@ -170,9 +317,7 @@ FlappyStepMetrics run_flappy_step_locked(int mode,
         if (enn->execute_session(g_npu_in_buf.data(), g_npu_in_buf.size(), &npu_out, &ms, &n_err)) {
             out.npu_active = true;
             out.npu_ms += ms;
-            if (!npu_out.empty()) {
-                npu_feat = static_cast<float>(npu_out[0]) / 255.0f;
-            }
+            npu_feat = extract_npu_vertical_signal(npu_out);
         } else {
             out.error = n_err;
             g_enn.reset();
@@ -925,8 +1070,9 @@ Java_com_exynova_lab_ExyNovaNative_nativeBenchFlappyAllModesJson(JNIEnv* env, jc
             pipe_dx -= 0.025f;
             if (pipe_dx < 0.08f && pipe_dx > -0.08f && std::fabs(bird_y - gap_y) > gap_half) {
                 ++crashes;
-                bird_y = gap_y;
+                bird_y = 0.50f;
                 bird_vel = 0.0f;
+                pipe_dx = 0.78f;
             }
             if (pipe_dx <= -0.10f) {
                 ++pipes_cleared;
@@ -963,6 +1109,267 @@ Java_com_exynova_lab_ExyNovaNative_nativeBenchFlappyAllModesJson(JNIEnv* env, jc
 }
 
 JNIEXPORT jstring JNICALL
+Java_com_exynova_lab_ExyNovaNative_nativeVerifyNpuDynamicJson(JNIEnv* env, jclass /*clazz*/,
+                                                              jstring nnc_path_j) {
+    std::lock_guard<std::mutex> lock(g_jni_mutex);
+    const char* raw = nnc_path_j ? env->GetStringUTFChars(nnc_path_j, nullptr) : nullptr;
+    std::string nnc_path = (raw && raw[0])
+        ? raw
+        : "/vendor/etc/portrait_data/SRIB_HumanSegVideoLite_INT8_V101_ex8845_enn225k.nnc";
+    if (raw) env->ReleaseStringUTFChars(nnc_path_j, raw);
+
+    std::string err;
+    auto* enn = ensure_enn_session(nnc_path, &err);
+    if (!enn) {
+        std::ostringstream o;
+        o << "{\"ok\":false,\"error\":\"" << json_escape(err) << "\"}";
+        return env->NewStringUTF(o.str().c_str());
+    }
+
+    const size_t in_bytes = std::max<size_t>(512, enn->session_input_size());
+    std::vector<uint8_t> scene_a, scene_b, out_a, out_b;
+    encode_spatial_scene(scene_a, in_bytes, 0.50f, 0.22f, 0.50f, 0.50f, 0.14f, false);
+    encode_spatial_scene(scene_b, in_bytes, 0.50f, 0.78f, 0.50f, 0.50f, 0.14f, false);
+
+    double ms_a = 0.0, ms_b = 0.0;
+    const bool ok_a = enn->execute_session(scene_a.data(), scene_a.size(), &out_a, &ms_a, &err);
+    const bool ok_b = ok_a && enn->execute_session(scene_b.data(), scene_b.size(), &out_b, &ms_b, &err);
+
+    const uint64_t hash_a = ok_a ? fnv1a_64(out_a.data(), out_a.size()) : 0ULL;
+    const uint64_t hash_b = ok_b ? fnv1a_64(out_b.data(), out_b.size()) : 0ULL;
+    float cent_a = 0.5f, cent_b = 0.5f;
+    if (ok_a) extract_npu_vertical_signal(out_a, &cent_a);
+    if (ok_b) extract_npu_vertical_signal(out_b, &cent_b);
+
+    double mean_abs_diff = 0.0;
+    if (ok_a && ok_b && out_a.size() == out_b.size() && !out_a.empty()) {
+        if (out_a.size() >= 2u * 288u * 288u * sizeof(float)) {
+            const auto* fa = reinterpret_cast<const float*>(out_a.data());
+            const auto* fb = reinterpret_cast<const float*>(out_b.data());
+            const size_t nf = out_a.size() / sizeof(float);
+            double s = 0.0;
+            for (size_t i = 0; i < nf; ++i) {
+                s += std::fabs(fa[i] - fb[i]);
+            }
+            mean_abs_diff = s / static_cast<double>(nf);
+        } else {
+            double s = 0.0;
+            for (size_t i = 0; i < out_a.size(); ++i) {
+                s += std::fabs(static_cast<double>(out_a[i]) - static_cast<double>(out_b[i]));
+            }
+            mean_abs_diff = s / static_cast<double>(out_a.size());
+        }
+    }
+
+    const bool differs = ok_a && ok_b && (hash_a != hash_b) && (mean_abs_diff > 1e-7);
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(4);
+    oss << "{\"ok\":" << (differs ? "true" : "false")
+        << ",\"device\":\"/dev/vertex10\""
+        << ",\"model\":\"" << json_escape(nnc_path) << "\""
+        << ",\"in_bytes\":" << scene_a.size()
+        << ",\"out_bytes\":" << out_a.size()
+        << ",\"exec_a_ms\":" << ms_a
+        << ",\"exec_b_ms\":" << ms_b
+        << ",\"out_fnv1a_a\":\"" << hex64(hash_a) << "\""
+        << ",\"out_fnv1a_b\":\"" << hex64(hash_b) << "\""
+        << ",\"centroid_a\":" << cent_a
+        << ",\"centroid_b\":" << cent_b
+        << ",\"mean_abs_diff\":" << mean_abs_diff
+        << ",\"outputs_differ\":" << (differs ? "true" : "false")
+        << ",\"error\":\"" << json_escape(err) << "\"}";
+    return env->NewStringUTF(oss.str().c_str());
+}
+
+namespace {
+struct SwarmStepOut {
+    double gpu_ms = 0.0;
+    double npu_ms = 0.0;
+    double total_ms = 0.0;
+    bool gpu_active = false;
+    bool npu_active = false;
+    float hazard_y = 0.5f;
+};
+
+SwarmStepOut step_neon_swarm_locked(bool reset, bool use_npu_hazard,
+                                    float target_x, float target_y,
+                                    const std::string& nnc_path) {
+    ensure_swarm_weights();
+    if (reset) reset_swarm_positions();
+
+    const auto t0 = std::chrono::steady_clock::now();
+    SwarmStepOut res;
+
+    if (use_npu_hazard) {
+        std::string n_err;
+        auto* enn = ensure_enn_session(nnc_path, &n_err);
+        if (enn != nullptr) {
+            encode_spatial_scene(g_npu_in_buf, enn->session_input_size(),
+                                 target_x, target_y, 0.5f, 0.5f, 0.14f, false);
+            std::vector<uint8_t> npu_out;
+            double ms = 0.0;
+            if (enn->execute_session(g_npu_in_buf.data(), g_npu_in_buf.size(), &npu_out, &ms, &n_err)) {
+                res.npu_active = true;
+                res.npu_ms = ms;
+                float cy = 0.5f;
+                extract_npu_vertical_signal(npu_out, &cy);
+                g_swarm_hazard_y = std::clamp(cy, 0.18f, 0.88f);
+            }
+        }
+    }
+    res.hazard_y = g_swarm_hazard_y;
+
+    static uint32_t swarm_tick = 0;
+    ++swarm_tick;
+    const float spin = static_cast<float>(swarm_tick) * 0.08f;
+    for (int i = 0; i < kSwarmAgents; ++i) {
+        const float x = g_swarm_xyvv[i * 4 + 0];
+        const float y = g_swarm_xyvv[i * 4 + 1];
+        const float vx = g_swarm_xyvv[i * 4 + 2];
+        const float vy = g_swarm_xyvv[i * 4 + 3];
+        const float ang = spin + static_cast<float>(i) * 0.49f;
+        const float ring = 0.04f + static_cast<float>(i % 5) * 0.032f;
+        const float ox = target_x + std::cos(ang) * ring;
+        const float oy = target_y + std::sin(ang) * ring;
+        const float hpush = use_npu_hazard && std::fabs(y - g_swarm_hazard_y) < 0.09f
+            ? (y >= g_swarm_hazard_y ? 0.12f : -0.12f)
+            : 0.0f;
+        g_swarm_obs[i * 8 + 0] = ox - x;
+        g_swarm_obs[i * 8 + 1] = oy - y;
+        g_swarm_obs[i * 8 + 2] = vx;
+        g_swarm_obs[i * 8 + 3] = vy;
+        g_swarm_obs[i * 8 + 4] = hpush;
+        g_swarm_obs[i * 8 + 5] = static_cast<float>((i % 7) - 3) * 0.04f;
+        g_swarm_obs[i * 8 + 6] = 0.0f;
+        g_swarm_obs[i * 8 + 7] = static_cast<float>((i % 5) - 2) * 0.2f;
+    }
+
+    std::string vk_err;
+    auto* vk = ensure_vk(&vk_err);
+    if (vk != nullptr) {
+        double u1 = 0.0, u2 = 0.0, u3 = 0.0;
+        const bool ok =
+            vk->matmul(g_swarm_obs.data(), g_swarm_w1.data(), g_swarm_h1.data(), kSwarmAgents, 16, 8, &u1, &vk_err) &&
+            vk->relu(g_swarm_h1.data(), g_swarm_h1_act.data(), kSwarmAgents * 16, &u2, &vk_err) &&
+            vk->matmul(g_swarm_h1_act.data(), g_swarm_w2.data(), g_swarm_accel.data(), kSwarmAgents, 2, 16, &u3, &vk_err);
+        if (ok) {
+            res.gpu_active = true;
+            res.gpu_ms = (u1 + u2 + u3) / 1000.0;
+        }
+    }
+
+    for (int i = 0; i < kSwarmAgents; ++i) {
+        float x = g_swarm_xyvv[i * 4 + 0];
+        float y = g_swarm_xyvv[i * 4 + 1];
+        float vx = g_swarm_xyvv[i * 4 + 2] + g_swarm_accel[i * 2 + 0] * 0.35f;
+        float vy = g_swarm_xyvv[i * 4 + 3] + g_swarm_accel[i * 2 + 1] * 0.35f;
+        vx = std::clamp(vx * 0.92f, -0.024f, 0.024f);
+        vy = std::clamp(vy * 0.92f, -0.024f, 0.024f);
+        x = std::clamp(x + vx, 0.03f, 0.97f);
+        y = std::clamp(y + vy, 0.14f, 0.95f);
+        g_swarm_xyvv[i * 4 + 0] = x;
+        g_swarm_xyvv[i * 4 + 1] = y;
+        g_swarm_xyvv[i * 4 + 2] = vx;
+        g_swarm_xyvv[i * 4 + 3] = vy;
+    }
+
+    const auto t1 = std::chrono::steady_clock::now();
+    res.total_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    return res;
+}
+}  // namespace
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_exynova_lab_ExyNovaNative_nativeStepNeonSwarm(JNIEnv* env, jclass /*clazz*/,
+                                                       jboolean reset,
+                                                       jboolean use_npu_hazard,
+                                                       jfloat target_x,
+                                                       jfloat target_y) {
+    std::lock_guard<std::mutex> lock(g_jni_mutex);
+    const std::string nnc = g_enn_session_path.empty()
+        ? "/vendor/etc/portrait_data/SRIB_HumanSegVideoLite_INT8_V101_ex8845_enn225k.nnc"
+        : g_enn_session_path;
+    const auto res = step_neon_swarm_locked(reset != JNI_FALSE, use_npu_hazard != JNI_FALSE,
+                                            target_x, target_y, nnc);
+
+    std::vector<float> packed(5 + kSwarmAgents * 4, 0.0f);
+    packed[0] = static_cast<float>(res.gpu_ms);
+    packed[1] = static_cast<float>(res.npu_ms);
+    packed[2] = static_cast<float>(res.total_ms);
+    packed[3] = res.npu_active ? 1.0f : 0.0f;
+    packed[4] = res.hazard_y;
+    std::copy(g_swarm_xyvv.begin(), g_swarm_xyvv.end(), packed.begin() + 5);
+
+    jfloatArray arr = env->NewFloatArray(static_cast<jsize>(packed.size()));
+    if (arr) {
+        env->SetFloatArrayRegion(arr, 0, static_cast<jsize>(packed.size()), packed.data());
+    }
+    return arr;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_exynova_lab_ExyNovaNative_nativeBenchGamesJson(JNIEnv* env, jclass /*clazz*/,
+                                                        jint frames_in,
+                                                        jstring nnc_path_j) {
+    std::lock_guard<std::mutex> lock(g_jni_mutex);
+    const int frames = (frames_in > 0 && frames_in <= 120) ? static_cast<int>(frames_in) : 25;
+    const char* raw = nnc_path_j ? env->GetStringUTFChars(nnc_path_j, nullptr) : nullptr;
+    std::string nnc = (raw && raw[0])
+        ? raw
+        : "/vendor/etc/portrait_data/SRIB_HumanSegVideoLite_INT8_V101_ex8845_enn225k.nnc";
+    if (raw) env->ReleaseStringUTFChars(nnc_path_j, raw);
+
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(3);
+    oss << "{\"ok\":true,\"frames\":" << frames << ",\"flappy\":[";
+
+    for (int mode = 0; mode < 4; ++mode) {
+        run_flappy_step_locked(mode, 0.5f, 0.0f, 0.6f, 0.5f, 0.14f, nnc);
+        double sn = 0.0, sg = 0.0, st = 0.0;
+        bool an = false, ag = false;
+        for (int f = 0; f < frames; ++f) {
+            auto m = run_flappy_step_locked(mode, 0.45f + (f % 5) * 0.02f, 0.0f, 0.5f, 0.5f, 0.14f, nnc);
+            sn += m.npu_ms;
+            sg += m.gpu_ms;
+            st += m.total_ms;
+            an = an || m.npu_active;
+            ag = ag || m.gpu_active;
+        }
+        if (mode > 0) oss << ",";
+        oss << "{\"mode\":\"" << flappy_mode_name(mode) << "\",\"npu_active\":" << (an ? "true" : "false")
+            << ",\"gpu_active\":" << (ag ? "true" : "false")
+            << ",\"mean_total_ms\":" << (st / frames)
+            << ",\"mean_npu_ms\":" << (sn / frames)
+            << ",\"mean_gpu_ms\":" << (sg / frames)
+            << ",\"hz\":" << (st > 0.0 ? (1000.0 * frames / st) : 0.0) << "}";
+    }
+    oss << "],\"neon_swarm\":[";
+    for (int npu_on = 0; npu_on <= 1; ++npu_on) {
+        step_neon_swarm_locked(true, npu_on == 1, 0.7f, 0.5f, nnc);
+        double sn = 0.0, sg = 0.0, st = 0.0;
+        bool an = false, ag = false;
+        for (int f = 0; f < frames; ++f) {
+            auto s = step_neon_swarm_locked(false, npu_on == 1, 0.72f, 0.4f + (f % 4) * 0.05f, nnc);
+            sn += s.npu_ms;
+            sg += s.gpu_ms;
+            st += s.total_ms;
+            an = an || s.npu_active;
+            ag = ag || s.gpu_active;
+        }
+        if (npu_on > 0) oss << ",";
+        oss << "{\"mode\":\"" << (npu_on == 0 ? "GPU (128x MLP)" : "GPU+NPU (128x+Scan)")
+            << "\",\"npu_active\":" << (an ? "true" : "false")
+            << ",\"gpu_active\":" << (ag ? "true" : "false")
+            << ",\"mean_total_ms\":" << (st / frames)
+            << ",\"mean_npu_ms\":" << (sn / frames)
+            << ",\"mean_gpu_ms\":" << (sg / frames)
+            << ",\"hz\":" << (st > 0.0 ? (1000.0 * frames / st) : 0.0) << "}";
+    }
+    oss << "]}";
+    return env->NewStringUTF(oss.str().c_str());
+}
+
+JNIEXPORT jstring JNICALL
 Java_com_exynova_lab_ExyNovaNative_nativeTestEnnCustomGraphsJson(JNIEnv* env, jclass /*clazz*/,
                                                                  jstring dir_j) {
     const char* raw = dir_j ? env->GetStringUTFChars(dir_j, nullptr) : nullptr;
@@ -973,11 +1380,17 @@ Java_com_exynova_lab_ExyNovaNative_nativeTestEnnCustomGraphsJson(JNIEnv* env, jc
     exynova::npu::EnnNpuBackend enn;
     auto probe = enn.probe_and_initialize(false);
 
-    const char* files[3] = {"add_gpu_hw2.nnc", "mlp_gpu_hw2.nnc", "mlp_npu_hw1.nnc"};
+    const char* files[5] = {
+        "valid_add_cpu_hw1.nnc",
+        "valid_add_gpu_hw2.nnc",
+        "add_gpu_hw2.nnc",
+        "mlp_gpu_hw2.nnc",
+        "mlp_npu_hw1.nnc"
+    };
     std::ostringstream oss;
     oss << std::fixed << std::setprecision(3);
     oss << "{\"initialized\":" << (probe.initialized ? "true" : "false") << ",\"probes\":[";
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 5; ++i) {
         if (i > 0) oss << ",";
         std::string p = dir + files[i];
         oss << "{\"file\":\"" << files[i] << "\",\"exists\":" << (file_readable(p) ? "true" : "false");

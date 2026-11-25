@@ -78,6 +78,10 @@ public class FlappyBirdView extends View {
     private volatile double lastTotalMs = 0.0;
     private volatile int lastSwarm = 64;
     private volatile boolean lastFlap = false;
+    private volatile boolean lastHwOk = false;
+    private volatile boolean lastNpuActive = false;
+    private volatile boolean lastGpuActive = false;
+    private int totalCrashes = 0;
     private float liveFps = 60.0f;
     private long lastTickNs = 0L;
     private int hudCounter = 0;
@@ -268,18 +272,22 @@ public class FlappyBirdView extends View {
                         lastGpuMs = j.optDouble("gpu_ms", 0.0);
                         lastTotalMs = j.optDouble("total_ms", 0.0);
                         lastSwarm = j.optInt("swarm_alive", 64);
-                        lastFlap = flap;
+                        lastHwOk = j.optBoolean("ok", false);
+                        lastNpuActive = j.optBoolean("npu_active", false);
+                        lastGpuActive = j.optBoolean("gpu_active", false);
+                        if (lastHwOk && j.optBoolean("flap", false)) {
+                            lastFlap = true;
+                        }
                     } catch (Throwable ignored) {
                     } finally {
                         aiBusy = false;
                     }
                 });
             }
-            // Local responsive frame-rate guard synced with hardware decision
-            boolean hwOrGuardFlap = lastFlap || ((birdY - gapY) > 0.03f && birdVel > -0.004f);
-            if (hwOrGuardFlap && (birdY - gapY) > -0.04f && birdVel >= -0.010f) {
+            if (lastFlap && birdVel >= -0.012f) {
                 birdVel = -0.019f;
-                if (frameCount % 3 == 0) {
+                lastFlap = false;
+                if (frameCount % 2 == 0) {
                     spawnBurst(0.22f, birdY, modeAccentColor(), 2);
                 }
             }
@@ -295,12 +303,11 @@ public class FlappyBirdView extends View {
         if (birdY > 0.90f) {
             birdY = 0.90f;
             birdVel = 0f;
-            if (!autopilot) {
-                crashes++;
-                score = 0;
-                resetWorld();
-                return;
-            }
+            crashes++;
+            totalCrashes++;
+            score = 0;
+            resetWorld();
+            return;
         }
 
         for (int i = pipes.size() - 1; i >= 0; i--) {
@@ -312,16 +319,12 @@ public class FlappyBirdView extends View {
                 if (score > bestScore) bestScore = score;
                 spawnBurst(0.24f, birdY, Color.parseColor("#10B981"), 10);
             }
-            // Collision check
+            // Honest collision check: always resets on hit, no teleport cheat
             if (Math.abs(p.x - 0.24f) < 0.052f && Math.abs(birdY - p.gapCenterY) > p.gapHalfH) {
                 crashes++;
-                if (!autopilot) {
-                    resetWorld();
-                    return;
-                } else {
-                    birdY = p.gapCenterY;
-                    birdVel = 0f;
-                }
+                totalCrashes++;
+                resetWorld();
+                return;
             }
             if (p.x < -0.15f) {
                 pipes.remove(i);
@@ -498,10 +501,10 @@ public class FlappyBirdView extends View {
                 hudRect.left + 20f, hudRect.top + hudTextPaint.getTextSize() + 10f, hudTextPaint);
 
         hudTextPaint.setColor(Color.WHITE);
-        hudTextPaint.setTextSize(Math.max(20f, h * 0.032f));
+        hudTextPaint.setTextSize(Math.max(19f, h * 0.030f));
         canvas.drawText(String.format(Locale.US,
-                "Score: %d (Best %d)   FPS: %.0f   NPU: %.2f ms  GPU: %.2f ms",
-                score, bestScore, liveFps, lastNpuMs, lastGpuMs),
+                "Score: %d (Best %d, Crash %d)   FPS: %.0f   NPU: %.2f ms  GPU: %.2f ms",
+                score, bestScore, totalCrashes, liveFps, lastNpuMs, lastGpuMs),
                 hudRect.left + 20f, hudRect.bottom - 16f, hudTextPaint);
     }
 }

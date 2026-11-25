@@ -28,6 +28,15 @@ public final class ExyNovaNative {
                                                        float pipeDx, float gapCenterY, float gapHalfH);
     public static native String nativeBenchFlappyAllModesJson(int framesPerMode, String nncPath);
 
+    // Real dynamic NPU execution proof (Scene A vs Scene B output hash & centroid diff)
+    public static native String nativeVerifyNpuDynamicJson(String nncPath);
+
+    // 2nd Game: 128-Agent Neon Swarm on Vulkan GPU (+ optional ENN NPU hazard scan)
+    // Returns float[5 + 128*4]: [gpuMs, npuMs, totalMs, npuActive, hazardY, x0,y0,vx0,vy0, ...]
+    public static native float[] nativeStepNeonSwarm(boolean reset, boolean useNpuHazard,
+                                                       float targetX, float targetY);
+    public static native String nativeBenchGamesJson(int framesPerMode, String nncPath);
+
     // ENN custom synthesized TargetHw FlatBuffer probe
     public static native String nativeTestEnnCustomGraphsJson(String modelsDir);
 }

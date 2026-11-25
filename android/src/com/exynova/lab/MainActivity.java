@@ -11,22 +11,15 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
-import android.text.InputType;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
-import android.view.WindowManager;
-import android.view.animation.AlphaAnimation;
-import android.view.animation.AnimationSet;
-import android.view.animation.DecelerateInterpolator;
-import android.view.animation.TranslateAnimation;
 import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -37,13 +30,10 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.FileWriter;
 import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -55,1679 +45,1428 @@ import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
     private static final String TAG = "ExyNovaLab";
-    private static final String PREFS_NAME = "exynova_lab_v3_prefs";
+    private static final String PREFS_NAME = "exynova_lab_v4_prefs";
     private static final String DEFAULT_NNC =
             "/vendor/etc/portrait_data/SRIB_HumanSegVideoLite_INT8_V101_ex8845_enn225k.nnc";
     private static final String DEFAULT_TFLITE = "/vendor/etc/mlcata.tflite";
 
-    private static final int ACCENT_GREEN = Color.parseColor("#10B981");
-    private static final int ACCENT_AMBER = Color.parseColor("#F59E0B");
-    private static final int ACCENT_RED = Color.parseColor("#EF4444");
-    private static final int ACCENT_VIOLET = Color.parseColor("#A78BFA");
+    private static final int C_GREEN = Color.parseColor("#10B981");
+    private static final int C_CYAN = Color.parseColor("#38BDF8");
+    private static final int C_AMBER = Color.parseColor("#F59E0B");
+    private static final int C_RED = Color.parseColor("#FB7185");
+    private static final int C_VIOLET = Color.parseColor("#A78BFA");
 
     private static final class PersonaTheme {
         final String id, label, subtitle;
-        final int canvasBg, topBarBg, topBarBg2, surfaceBg, surfaceAltBg, border;
-        final int userBubbleBg, assistantBubbleBg, composerBg, accent, textPrimary, textMuted;
-        final boolean serifHeader, monospaceAll, pillComposer, showThoughtBlock, showStepBadge, terminalPrompt;
+        final int bgCanvas, bgTop, bgCard, bgAlt, border;
+        final int userBubble, botBubble, composerBg, accent, textMain, textMuted;
+        final boolean serifBot, monoUi;
 
         PersonaTheme(String id, String label, String subtitle,
-                     String canvasBg, String topBarBg, String topBarBg2,
-                     String surfaceBg, String surfaceAltBg, String border,
-                     String userBubbleBg, String assistantBubbleBg, String composerBg,
-                     String accent, String textPrimary, String textMuted,
-                     boolean serifHeader, boolean monospaceAll, boolean pillComposer,
-                     boolean showThoughtBlock, boolean showStepBadge, boolean terminalPrompt) {
+                     String bgCanvas, String bgTop, String bgCard, String bgAlt, String border,
+                     String userBubble, String botBubble, String composerBg,
+                     String accent, String textMain, String textMuted,
+                     boolean serifBot, boolean monoUi) {
             this.id = id;
             this.label = label;
             this.subtitle = subtitle;
-            this.canvasBg = Color.parseColor(canvasBg);
-            this.topBarBg = Color.parseColor(topBarBg);
-            this.topBarBg2 = Color.parseColor(topBarBg2);
-            this.surfaceBg = Color.parseColor(surfaceBg);
-            this.surfaceAltBg = Color.parseColor(surfaceAltBg);
+            this.bgCanvas = Color.parseColor(bgCanvas);
+            this.bgTop = Color.parseColor(bgTop);
+            this.bgCard = Color.parseColor(bgCard);
+            this.bgAlt = Color.parseColor(bgAlt);
             this.border = Color.parseColor(border);
-            this.userBubbleBg = Color.parseColor(userBubbleBg);
-            this.assistantBubbleBg = Color.parseColor(assistantBubbleBg);
+            this.userBubble = Color.parseColor(userBubble);
+            this.botBubble = Color.parseColor(botBubble);
             this.composerBg = Color.parseColor(composerBg);
             this.accent = Color.parseColor(accent);
-            this.textPrimary = Color.parseColor(textPrimary);
+            this.textMain = Color.parseColor(textMain);
             this.textMuted = Color.parseColor(textMuted);
-            this.serifHeader = serifHeader;
-            this.monospaceAll = monospaceAll;
-            this.pillComposer = pillComposer;
-            this.showThoughtBlock = showThoughtBlock;
-            this.showStepBadge = showStepBadge;
-            this.terminalPrompt = terminalPrompt;
+            this.serifBot = serifBot;
+            this.monoUi = monoUi;
         }
     }
 
-    private static final PersonaTheme[] PERSONAS = {
-            new PersonaTheme("codex", "Codex", "ChatGPT Neutral Grey Mobile",
-                    "#1C1C1C", "#141414", "#232323", "#262626", "#181818", "#3A3A3A",
-                    "#2F2F2F", "#242424", "#2E2E2E", "#10A37F", "#F3F4F6", "#9CA3AF",
-                    false, false, true, false, false, false),
-            new PersonaTheme("claude", "Claude Code", "Warm Anthropic Terracotta",
-                    "#181613", "#201D18", "#29241D", "#25211C", "#1B1814", "#3E362D",
-                    "#302A22", "#25211C", "#27231E", "#D97757", "#F5EFE6", "#B6ADA0",
-                    true, false, false, false, false, false),
-            new PersonaTheme("deepseek", "DeepSeek", "Deep Navy Reasoning UI",
-                    "#090E1C", "#070B16", "#101B36", "#131F3B", "#0D1529", "#243660",
-                    "#1A2A4F", "#131F3B", "#131F3B", "#5B7BFF", "#EBF0FF", "#94A7D6",
-                    false, false, false, true, false, false),
-            new PersonaTheme("antigravity", "Antigravity", "Obsidian Cyber Neon",
-                    "#070B11", "#05080D", "#0E1824", "#101925", "#0B121B", "#1F3044",
-                    "#122434", "#101925", "#101925", "#00E5FF", "#F1F5F9", "#94A3B8",
-                    false, false, false, false, true, false),
-            new PersonaTheme("freebuff", "Freebuff CLI", "Phosphor Retro Terminal",
-                    "#060B06", "#040804", "#0C180C", "#0D180D", "#081008", "#1C3B1C",
-                    "#112511", "#0D180D", "#0D180D", "#22C55E", "#DCFCE7", "#86EFAC",
-                    false, true, false, false, false, true)
+    private static final PersonaTheme[] THEMES = new PersonaTheme[]{
+        new PersonaTheme("codex", "Codex Desktop", "Graphite Slate · Vulkan",
+                "#18181B", "#202024", "#242429", "#2D2D33", "#383840",
+                "#32343D", "#222328", "#2B2C32", "#10A37F", "#F4F4F5", "#A1A1AA",
+                false, false),
+        new PersonaTheme("claude", "Claude Code", "Warm Charcoal · Terracotta",
+                "#1C1917", "#24201E", "#282320", "#322C28", "#443B35",
+                "#3A302B", "#26211E", "#2F2A27", "#D97757", "#FAF5F0", "#B8AEA6",
+                true, false),
+        new PersonaTheme("deepseek", "DeepSeek", "Deep Navy · Reasoning",
+                "#0B1120", "#111A2E", "#131F38", "#1A2847", "#283B63",
+                "#1E3A5F", "#121C33", "#18243E", "#4D8EFF", "#F1F5F9", "#94A3B8",
+                false, false),
+        new PersonaTheme("antigravity", "Antigravity", "Midnight Cyan · Kernel",
+                "#090D16", "#0F1626", "#131C31", "#1A2540", "#263659",
+                "#183049", "#11192B", "#172136", "#22D3EE", "#F8FAFC", "#94A3B8",
+                false, false),
+        new PersonaTheme("freebuff", "FreeBuff CLI", "Terminal Obsidian · Matrix",
+                "#070B08", "#0B120D", "#0E1811", "#142219", "#1E3626",
+                "#12291B", "#0B140E", "#111F16", "#34D399", "#ECFDF5", "#86EFAC",
+                false, true)
     };
 
-    private static final class SkillItem {
-        String id, name, category, summary, promptInjection;
-        boolean enabled, custom;
-
-        SkillItem(String id, String name, String category, String summary,
-                  String promptInjection, boolean enabled, boolean custom) {
-            this.id = id;
-            this.name = name;
-            this.category = category;
-            this.summary = summary;
-            this.promptInjection = promptInjection;
-            this.enabled = enabled;
-            this.custom = custom;
-        }
-    }
-
-    private static final class ChatMessage {
-        final boolean isUser;
-        final String modeLabel, thought, stepBadge, body, meta;
-
-        ChatMessage(boolean isUser, String modeLabel, String thought,
-                    String stepBadge, String body, String meta) {
-            this.isUser = isUser;
-            this.modeLabel = modeLabel;
-            this.thought = thought;
-            this.stepBadge = stepBadge;
-            this.body = body;
-            this.meta = meta;
-        }
-    }
-
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private SharedPreferences prefs;
 
-    // Navigation & State
+    private int currentTab = 0; // 0=Chat, 1=Zentrale, 2=Spiele, 3=Modelle
+    private int themeIdx = 0;
     private boolean proMode = false;
-    private int activeTab = 0; // 0=Chat, 1=Flappy AI, 2=HF Models, 3=Converter, 4=Skills, 5=Hardware, 6=Quant, 7=NPU/IR
-    private int activePersonaIdx = 3;
-    private boolean chatUseGateway = false;
-    private boolean chatHybridNpu = true;
-    private int selectedQuantType = 2; // 2=Q4_0, 1=Q8_0, 3=FP16
+    private int selectedQuant = 1; // 1=Q4_0, 2=Q8_0, 3=FP16
     private String selectedModelPath = "";
-    private String hfFilter = "ALL";
+    private String activeSkillPrompt = "";
+    private String activeSkillName = "Aus";
 
-    private boolean suiteRunning = false;
-    private boolean chatBusy = false;
-    private boolean convertBusy = false;
-    private boolean flappyBenchBusy = false;
-    private String downloadStatusText = "";
+    // Hardware state discovered honestly on probe
+    private boolean gpuOk = false;
+    private boolean npuOk = false;
+    private String gpuName = "Xclipse 540";
+    private String ennVersion = "ENN 2.3";
+    private String lastDiagJson = "{}";
 
-    // Views
-    private LinearLayout rootLayout, topHeaderBox, tabRow, contentStack;
-    private TextView appTitleTv, appSubTv, hwStatusPill, statusBanner, pulseDot;
-    private Button modeSimpleBtn, modeProBtn, runButton;
-    private final Button[] tabButtons = new Button[8];
-    private ScrollView mainScroll;
-    private EditText chatComposerEt;
+    // Root UI containers
+    private LinearLayout rootLayout;
+    private LinearLayout headerLayout;
+    private FrameLayout tabHost;
+    private LinearLayout bottomBar;
+
+    // Header pills
+    private TextView titleView;
+    private TextView personaChip;
+    private TextView gpuPill;
+    private TextView npuPill;
+    private TextView modeTogglePill;
+
+    // Tab views
+    private LinearLayout chatPage;
+    private ScrollView centerScroll;
+    private LinearLayout centerContainer;
+    private LinearLayout gamesPage;
+    private ScrollView modelsScroll;
+    private LinearLayout modelsContainer;
+
+    // Chat views
+    private TextView chatModelChip;
+    private TextView chatStatusLine;
+    private ScrollView chatScroll;
+    private LinearLayout chatMessages;
+    private EditText chatInput;
+    private TextView sendBtn;
+
+    // Zentrale views
+    private TextView npuProofBox;
+    private TextView quantBenchBox;
+    private TextView customNncBox;
+    private LinearLayout quantBarsLayout;
+
+    // Spiele views
+    private int activeGameIdx = 0; // 0=Flappy, 1=NeonSwarm
     private FlappyBirdView flappyView;
-    private TextView flappyHudTv;
+    private NeonSwarmView neonSwarmView;
+    private FrameLayout gameStage;
+    private TextView gameTabFlappyBtn;
+    private TextView gameTabSwarmBtn;
+    private LinearLayout flappyControlsRow;
+    private LinearLayout swarmControlsRow;
+    private Switch flappyAutopilotSwitch;
+    private Switch swarmNpuSwitch;
+    private TextView gamesBenchStatus;
+    private LinearLayout gamesBarsLayout;
 
-    // Chat / Converter / Skills
-    private final List<ChatMessage> chatMessages = new ArrayList<>();
-    private String chatDraft = "";
-    private String converterInPath = DEFAULT_TFLITE;
-    private String converterOutPath = "";
-    private boolean converterRunOnNpu = true;
-    private final List<SkillItem> skills = new ArrayList<>();
+    // Modelle filter
+    private String catalogFilter = "ALL";
+    private LinearLayout modelCardsLayout;
 
-    // Live Telemetry JSON
-    private JSONObject probeJson, gpuJson, quantJson, npuJson, compilerJson,
-            llmBenchJson, flappyBenchJson, convertJson, customEnnJson;
+    // Bottom nav items
+    private final TextView[] navButtons = new TextView[4];
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        requestWindowFeature(Window.FEATURE_NO_TITLE);
         prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        activePersonaIdx = Math.max(0, Math.min(PERSONAS.length - 1, prefs.getInt("persona_idx", 3)));
+        themeIdx = Math.max(0, Math.min(THEMES.length - 1, prefs.getInt("theme_idx", 0)));
         proMode = prefs.getBoolean("pro_mode", false);
-        chatUseGateway = prefs.getBoolean("chat_use_gateway", false);
-        selectedQuantType = prefs.getInt("llm_quant_type", 2);
+        selectedModelPath = prefs.getString("model_path", "");
+        activeSkillName = prefs.getString("skill_name", "Aus");
+        activeSkillPrompt = prefs.getString("skill_prompt", "");
 
-        File extDir = getExternalFilesDir(null);
-        converterOutPath = extDir != null
-                ? new File(extDir, "converted_add.nnc").getAbsolutePath()
-                : "/data/local/tmp/converted_add.nnc";
-        selectedModelPath = findBestLocalModelPath();
+        if (selectedModelPath.isEmpty() || !new File(selectedModelPath).isFile()) {
+            selectedModelPath = findBestLocalModelPath();
+        }
 
-        loadSkills();
-        seedInitialChat();
+        buildUi();
+        applyTheme();
+        selectTab(0);
+        probeHardwareLightweight();
+        handleLaunchIntent(getIntent());
+    }
 
-        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        buildShellUi();
-        applyPersonaTheme();
-        renderTabBar();
-        renderContent(false);
-        runFullSuite();
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        handleLaunchIntent(intent);
+    }
+
+    private File extDir() {
+        File d = getExternalFilesDir(null);
+        return d != null ? d : getFilesDir();
+    }
+
+    private void handleLaunchIntent(Intent intent) {
+        if (intent == null) return;
+        String autoModel = intent.getStringExtra("auto_model");
+        if (autoModel != null && !autoModel.isEmpty()) {
+            File f = new File(extDir(), autoModel);
+            if (!f.isFile()) f = new File("/data/local/tmp", autoModel);
+            if (f.isFile()) {
+                selectedModelPath = f.getAbsolutePath();
+                refreshChatModelLabel();
+            }
+        }
+        int openTab = intent.getIntExtra("open_tab", -1);
+        if (openTab >= 0 && openTab <= 3) {
+            selectTab(openTab);
+        }
+        int openGame = intent.getIntExtra("open_game", -1);
+        if (openGame >= 0 && openGame <= 1) {
+            switchGame(openGame);
+        }
+        String autoPrompt = intent.getStringExtra("auto_prompt");
+        String preset = intent.getStringExtra("auto_prompt_preset");
+        if ("gpu_npu".equals(preset)) {
+            autoPrompt = "Erkläre kurz auf Deutsch: Was ist der Unterschied zwischen GPU und NPU im Handy?";
+        } else if ("short_en".equals(preset)) {
+            autoPrompt = "What is Vulkan compute on a mobile GPU? Answer in 2 short sentences.";
+        }
+        final int autoMaxTok = intent.getIntExtra("auto_max_tokens", 72);
+        if (autoPrompt != null && !autoPrompt.isEmpty()) {
+            final String pCopy = autoPrompt;
+            chatPage.postDelayed(() -> sendChatMessage(pCopy, autoMaxTok), 400L);
+        }
+        String autoAction = intent.getStringExtra("auto_action");
+        if ("zentrale_demo".equals(autoAction)) {
+            selectTab(1);
+            rootLayout.postDelayed(() -> {
+                runDynamicNpuProof();
+                runQuantBench();
+                runCustomNncTest();
+            }, 300L);
+        } else if ("games_demo".equals(autoAction)) {
+            selectTab(2);
+            switchGame(1);
+            swarmNpuSwitch.setChecked(true);
+            rootLayout.postDelayed(this::runGamesBenchmark, 300L);
+        } else if ("dump_suite".equals(autoAction)) {
+            worker.execute(() -> {
+                try {
+                    ExyNovaNative.nativeInitialize();
+                    String qRaw = ExyNovaNative.nativeRunQuantBenchJson(512, 512, 15);
+                    String nRaw = ExyNovaNative.nativeVerifyNpuDynamicJson(DEFAULT_NNC);
+                    String fRaw = ExyNovaNative.nativeBenchFlappyAllModesJson(25, DEFAULT_NNC);
+                    String gRaw = ExyNovaNative.nativeBenchGamesJson(25, DEFAULT_NNC);
+                    String nncDir = new File(extDir(), "valid_add_cpu_hw1.nnc").isFile()
+                            ? extDir().getAbsolutePath() : "/data/local/tmp";
+                    String eRaw = ExyNovaNative.nativeTestEnnCustomGraphsJson(nncDir);
+
+                    JSONObject suite = new JSONObject();
+                    suite.put("quant_bench", new JSONObject(qRaw));
+                    suite.put("npu_dynamic", new JSONObject(nRaw));
+                    suite.put("flappy_4modes", new JSONObject(fRaw));
+                    suite.put("games_bench", new JSONObject(gRaw));
+                    suite.put("enn_custom", new JSONObject(eRaw));
+                    File out = new File(extDir(), "live_report.json");
+                    try (FileWriter fw = new FileWriter(out)) {
+                        fw.write(suite.toString(2));
+                    }
+                    lastDiagJson = suite.toString(2);
+                    Log.i(TAG, "SUITE_DUMP_DONE -> " + out.getAbsolutePath());
+                } catch (Throwable t) {
+                    Log.e(TAG, "SUITE_DUMP_ERR", t);
+                }
+            });
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (currentTab == 2) {
+            syncActiveGamePlayback(true);
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        syncActiveGamePlayback(false);
     }
 
     @Override
     protected void onDestroy() {
         super.onDestroy();
         if (flappyView != null) flappyView.release();
-        executor.shutdownNow();
+        if (neonSwarmView != null) neonSwarmView.release();
+        worker.shutdownNow();
     }
 
-    private PersonaTheme theme() {
-        return PERSONAS[activePersonaIdx];
+    private int dp(int v) {
+        return Math.round(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()));
     }
 
-    private File modelsDir() {
-        File ext = getExternalFilesDir(null);
-        File dir = new File(ext != null ? ext : getFilesDir(), "models");
-        if (!dir.exists()) dir.mkdirs();
-        return dir;
+    private GradientDrawable pillBg(int fillColor, int strokeColor, int radiusDp) {
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(fillColor);
+        if (strokeColor != 0) gd.setStroke(dp(1), strokeColor);
+        gd.setCornerRadius(dp(radiusDp));
+        return gd;
     }
 
-    private List<File> listLocalExyllmModels() {
-        List<File> found = new ArrayList<>();
-        File[] files = modelsDir().listFiles();
-        if (files != null) {
-            for (File f : files) {
-                if (f.isFile() && f.getName().endsWith(".exyllm") && f.length() > 1024) {
-                    found.add(f);
-                }
-            }
-        }
-        return found;
+    private PersonaTheme th() {
+        return THEMES[themeIdx];
     }
 
     private String findBestLocalModelPath() {
-        List<File> models = listLocalExyllmModels();
-        for (File f : models) {
-            if (f.getName().contains("q4_0")) return f.getAbsolutePath();
+        File ed = extDir();
+        String[] stems = new String[]{
+            "qwen25_05b_q4_0.exyllm",
+            "smollm2_135m_q4_0.exyllm",
+            "stories42m_q4_0.exyllm",
+            "stories15m_q4_0.exyllm",
+            "stories15m_q8_0.exyllm"
+        };
+        File[] dirs = new File[]{ed, getFilesDir(), new File("/data/local/tmp")};
+        for (File d : dirs) {
+            for (String stem : stems) {
+                File f = new File(d, stem);
+                if (f.isFile() && f.length() > 1024) {
+                    return f.getAbsolutePath();
+                }
+            }
         }
-        return models.isEmpty() ? "" : models.get(0).getAbsolutePath();
+        return "";
     }
 
-    private void buildShellUi() {
+    private List<File> listLocalExyllmFiles() {
+        List<File> out = new ArrayList<>();
+        File[] dirs = new File[]{extDir(), getFilesDir(), new File("/data/local/tmp")};
+        for (File d : dirs) {
+            File[] files = d.listFiles();
+            if (files == null) continue;
+            for (File f : files) {
+                if (f.isFile() && f.getName().endsWith(".exyllm") && f.length() > 1024) {
+                    out.add(f);
+                }
+            }
+        }
+        return out;
+    }
+
+    private void buildUi() {
         rootLayout = new LinearLayout(this);
         rootLayout.setOrientation(LinearLayout.VERTICAL);
-        rootLayout.setPadding(dp(12), dp(10), dp(12), dp(8));
+        rootLayout.setFitsSystemWindows(true);
+        rootLayout.setOnApplyWindowInsetsListener((v, insets) -> {
+            v.setPadding(insets.getSystemWindowInsetLeft(),
+                    insets.getSystemWindowInsetTop(),
+                    insets.getSystemWindowInsetRight(),
+                    insets.getSystemWindowInsetBottom());
+            return insets;
+        });
 
-        topHeaderBox = new LinearLayout(this);
-        topHeaderBox.setOrientation(LinearLayout.VERTICAL);
-        topHeaderBox.setPadding(dp(13), dp(11), dp(13), dp(11));
+        // 1. Compact Header
+        headerLayout = new LinearLayout(this);
+        headerLayout.setOrientation(LinearLayout.VERTICAL);
+        headerLayout.setPadding(dp(14), dp(10), dp(14), dp(10));
 
-        LinearLayout headerRow = new LinearLayout(this);
-        headerRow.setOrientation(LinearLayout.HORIZONTAL);
-        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        pulseDot = new TextView(this);
-        pulseDot.setText("●");
-        pulseDot.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        pulseDot.setPadding(0, 0, dp(8), 0);
-        headerRow.addView(pulseDot);
+        titleView = new TextView(this);
+        titleView.setText("ExyNova Lab");
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        titleView.setTypeface(Typeface.DEFAULT_BOLD);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        topRow.addView(titleView, titleLp);
 
-        LinearLayout titleCol = new LinearLayout(this);
-        titleCol.setOrientation(LinearLayout.VERTICAL);
-        titleCol.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        appTitleTv = new TextView(this);
-        appTitleTv.setText("EXYNOVA LAB v3");
-        appTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-        appTitleTv.setLetterSpacing(0.06f);
-
-        appSubTv = new TextView(this);
-        appSubTv.setText(Build.MODEL + " · Exynos 1580 (S5E8855) · Xclipse 540");
-        appSubTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
-        titleCol.addView(appTitleTv);
-        titleCol.addView(appSubTv);
-
-        LinearLayout modeToggleBox = new LinearLayout(this);
-        modeToggleBox.setOrientation(LinearLayout.HORIZONTAL);
-        modeToggleBox.setGravity(Gravity.CENTER_VERTICAL);
-
-        modeSimpleBtn = makeCompactBtn("EINFACH", v -> setAppMode(false));
-        modeProBtn = makeCompactBtn("PRO", v -> setAppMode(true));
-        LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(
+        modeTogglePill = new TextView(this);
+        modeTogglePill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        modeTogglePill.setPadding(dp(10), dp(4), dp(10), dp(4));
+        modeTogglePill.setOnClickListener(v -> {
+            proMode = !proMode;
+            prefs.edit().putBoolean("pro_mode", proMode).apply();
+            refreshHeaderPills();
+            Toast.makeText(this, proMode ? "Profi-Ansicht aktiv" : "Einfache Ansicht aktiv",
+                    Toast.LENGTH_SHORT).show();
+        });
+        LinearLayout.LayoutParams modeLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        mp.rightMargin = dp(4);
-        modeSimpleBtn.setLayoutParams(mp);
+        modeLp.rightMargin = dp(6);
+        topRow.addView(modeTogglePill, modeLp);
 
-        modeToggleBox.addView(modeSimpleBtn);
-        modeToggleBox.addView(modeProBtn);
-        headerRow.addView(titleCol);
-        headerRow.addView(modeToggleBox);
-        topHeaderBox.addView(headerRow);
+        personaChip = new TextView(this);
+        personaChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        personaChip.setPadding(dp(10), dp(4), dp(10), dp(4));
+        personaChip.setOnClickListener(v -> openThemePicker());
+        topRow.addView(personaChip);
 
-        LinearLayout pillRow = new LinearLayout(this);
-        pillRow.setOrientation(LinearLayout.HORIZONTAL);
-        pillRow.setGravity(Gravity.CENTER_VERTICAL);
-        pillRow.setPadding(0, dp(8), 0, 0);
+        headerLayout.addView(topRow);
 
-        hwStatusPill = new TextView(this);
-        hwStatusPill.setText("Probing Xclipse 540 & ENN 2.3.30...");
-        hwStatusPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
-        hwStatusPill.setTypeface(Typeface.MONOSPACE);
-        hwStatusPill.setPadding(dp(10), dp(5), dp(10), dp(5));
-        LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        hp.rightMargin = dp(8);
-        hwStatusPill.setLayoutParams(hp);
+        // Honest HW Pill row
+        LinearLayout hwRow = new LinearLayout(this);
+        hwRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams hwRowLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        hwRowLp.topMargin = dp(6);
 
-        runButton = makeCompactBtn("RUN SUITE", v -> runFullSuite());
-        runButton.setTypeface(Typeface.DEFAULT_BOLD);
-        runButton.setPadding(dp(12), dp(6), dp(12), dp(6));
+        gpuPill = new TextView(this);
+        gpuPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        gpuPill.setPadding(dp(9), dp(3), dp(9), dp(3));
+        LinearLayout.LayoutParams gLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        gLp.rightMargin = dp(6);
+        hwRow.addView(gpuPill, gLp);
 
-        pillRow.addView(hwStatusPill);
-        pillRow.addView(runButton);
-        topHeaderBox.addView(pillRow);
-        rootLayout.addView(topHeaderBox);
+        npuPill = new TextView(this);
+        npuPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        npuPill.setPadding(dp(9), dp(3), dp(9), dp(3));
+        hwRow.addView(npuPill);
 
-        statusBanner = new TextView(this);
-        statusBanner.setText("Starte Live-Hardware-Tests...");
-        statusBanner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        statusBanner.setPadding(dp(4), dp(5), dp(4), dp(3));
-        rootLayout.addView(statusBanner);
+        headerLayout.addView(hwRow, hwRowLp);
+        rootLayout.addView(headerLayout);
 
-        // Tabs bar
-        HorizontalScrollView tabScroll = new HorizontalScrollView(this);
-        tabScroll.setHorizontalScrollBarEnabled(false);
-        tabScroll.setPadding(0, dp(3), 0, dp(8));
-        tabRow = new LinearLayout(this);
-        tabRow.setOrientation(LinearLayout.HORIZONTAL);
+        // 2. Tab Container
+        tabHost = new FrameLayout(this);
+        LinearLayout.LayoutParams hostLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        rootLayout.addView(tabHost, hostLp);
 
-        String[] labels = {
-                "Chat", "Flappy AI", "HF Modelle", "Übersetzer", "Skills",
-                "Hardware", "Quant-Bench", "NPU & IR"
-        };
-        for (int i = 0; i < labels.length; i++) {
+        buildChatTab();
+        buildCenterTab();
+        buildGamesTab();
+        buildModelsTab();
+
+        tabHost.addView(chatPage);
+        tabHost.addView(centerScroll);
+        tabHost.addView(gamesPage);
+        tabHost.addView(modelsScroll);
+
+        // 3. Bottom 4-Tab Bar
+        bottomBar = new LinearLayout(this);
+        bottomBar.setOrientation(LinearLayout.HORIZONTAL);
+        bottomBar.setPadding(dp(6), dp(6), dp(6), dp(8));
+        String[] labels = new String[]{"Chat", "Zentrale", "Spiele", "Modelle"};
+        for (int i = 0; i < 4; i++) {
             final int idx = i;
-            Button b = makeCompactBtn(labels[i], v -> {
-                saveDraftIfNeeded();
-                activeTab = idx;
-                styleTabs();
-                renderContent(true);
-            });
-            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-            b.setPadding(dp(12), dp(7), dp(12), dp(7));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            lp.rightMargin = dp(6);
-            b.setLayoutParams(lp);
-            tabButtons[i] = b;
-            tabRow.addView(b);
+            TextView tv = new TextView(this);
+            tv.setText(labels[i]);
+            tv.setGravity(Gravity.CENTER);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            tv.setTypeface(Typeface.DEFAULT_BOLD);
+            tv.setPadding(dp(4), dp(8), dp(4), dp(8));
+            tv.setOnClickListener(v -> selectTab(idx));
+            LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            bLp.leftMargin = dp(3);
+            bLp.rightMargin = dp(3);
+            bottomBar.addView(tv, bLp);
+            navButtons[i] = tv;
         }
-        tabScroll.addView(tabRow);
-        rootLayout.addView(tabScroll);
-
-        mainScroll = new ScrollView(this);
-        mainScroll.setLayoutParams(new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        mainScroll.setFillViewport(true);
-        contentStack = new LinearLayout(this);
-        contentStack.setOrientation(LinearLayout.VERTICAL);
-        mainScroll.addView(contentStack);
-        rootLayout.addView(mainScroll);
+        rootLayout.addView(bottomBar);
 
         setContentView(rootLayout);
     }
 
-    private void setAppMode(boolean isPro) {
-        saveDraftIfNeeded();
-        proMode = isPro;
-        prefs.edit().putBoolean("pro_mode", proMode).apply();
-        if (!proMode && activeTab > 4) {
-            activeTab = 0;
-        }
-        renderTabBar();
-        applyPersonaTheme();
-        renderContent(true);
-    }
+    private void buildChatTab() {
+        chatPage = new LinearLayout(this);
+        chatPage.setOrientation(LinearLayout.VERTICAL);
 
-    private void renderTabBar() {
-        for (int i = 0; i < tabButtons.length; i++) {
-            tabButtons[i].setVisibility((proMode || i < 5) ? View.VISIBLE : View.GONE);
-        }
-        styleTabs();
-    }
+        // Compact Model Bar
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(12), dp(8), dp(12), dp(6));
 
-    private void applyPersonaTheme() {
-        PersonaTheme t = theme();
-        Window w = getWindow();
-        w.setStatusBarColor(t.topBarBg);
-        w.setNavigationBarColor(t.canvasBg);
+        chatModelChip = new TextView(this);
+        chatModelChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        chatModelChip.setPadding(dp(10), dp(6), dp(10), dp(6));
+        chatModelChip.setOnClickListener(v -> openModelPickerDialog());
+        LinearLayout.LayoutParams mcLp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        mcLp.rightMargin = dp(6);
+        bar.addView(chatModelChip, mcLp);
 
-        rootLayout.setBackgroundColor(t.canvasBg);
-        topHeaderBox.setBackground(makeGradientCard(t.topBarBg, t.topBarBg2, t.border, 14));
+        TextView skillBtn = new TextView(this);
+        skillBtn.setText("Skills");
+        skillBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        skillBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
+        skillBtn.setBackgroundDrawable(pillBg(Color.parseColor("#243047"), C_CYAN, 12));
+        skillBtn.setTextColor(Color.WHITE);
+        skillBtn.setOnClickListener(v -> openSkillDialog());
+        bar.addView(skillBtn);
 
-        pulseDot.setTextColor(suiteRunning ? ACCENT_AMBER : ACCENT_GREEN);
-        appTitleTv.setTextColor(t.textPrimary);
-        appTitleTv.setTypeface(t.serifHeader ? Typeface.SERIF : (t.monospaceAll ? Typeface.MONOSPACE : Typeface.DEFAULT_BOLD), Typeface.BOLD);
-        appSubTv.setTextColor(t.textMuted);
+        chatPage.addView(bar);
 
-        hwStatusPill.setTextColor(t.accent);
-        hwStatusPill.setBackground(makeRounded(t.surfaceAltBg, t.border, 16));
+        chatStatusLine = new TextView(this);
+        chatStatusLine.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        chatStatusLine.setPadding(dp(14), dp(0), dp(14), dp(6));
+        chatPage.addView(chatStatusLine);
 
-        modeSimpleBtn.setTextColor(!proMode ? t.canvasBg : t.textMuted);
-        modeSimpleBtn.setBackground(makeRounded(!proMode ? t.accent : t.surfaceBg, !proMode ? t.accent : t.border, 10));
-        modeProBtn.setTextColor(proMode ? t.canvasBg : t.textMuted);
-        modeProBtn.setBackground(makeRounded(proMode ? t.accent : t.surfaceBg, proMode ? t.accent : t.border, 10));
+        // Chat stream
+        chatScroll = new ScrollView(this);
+        chatMessages = new LinearLayout(this);
+        chatMessages.setOrientation(LinearLayout.VERTICAL);
+        chatMessages.setPadding(dp(12), dp(6), dp(12), dp(12));
+        chatScroll.addView(chatMessages);
+        LinearLayout.LayoutParams csLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        chatPage.addView(chatScroll, csLp);
 
-        runButton.setTextColor(t.canvasBg);
-        runButton.setBackground(makeRounded(t.accent, t.accent, 10));
-        statusBanner.setTextColor(suiteRunning ? ACCENT_AMBER : (probeJson != null ? ACCENT_GREEN : t.accent));
-        styleTabs();
-    }
+        // Starter friendly bubble
+        addBotBubble("Hallo! Ich bin dein lokales KI-Modell auf dem Galaxy A56 (Vulkan GPU). "
+                + "Tipp oben auf das Modell zum Wechseln oder schreib mir direkt!",
+                "Bereit · Xclipse 540 GPU");
 
-    private void styleTabs() {
-        PersonaTheme t = theme();
-        for (int i = 0; i < tabButtons.length; i++) {
-            boolean sel = (i == activeTab);
-            tabButtons[i].setTextColor(sel ? t.canvasBg : t.textMuted);
-            tabButtons[i].setTypeface(t.monospaceAll ? Typeface.MONOSPACE : Typeface.DEFAULT_BOLD);
-            tabButtons[i].setBackground(makeRounded(sel ? t.accent : t.surfaceBg, sel ? t.accent : t.border, 11));
-        }
-    }
-
-    private void saveDraftIfNeeded() {
-        if (chatComposerEt != null) {
-            chatDraft = chatComposerEt.getText().toString();
-        }
-    }
-
-    private void animateIn(View v) {
-        AnimationSet set = new AnimationSet(true);
-        AlphaAnimation fade = new AlphaAnimation(0.0f, 1.0f);
-        fade.setDuration(190);
-        TranslateAnimation slide = new TranslateAnimation(0, 0, dp(10), 0);
-        slide.setDuration(190);
-        set.setInterpolator(new DecelerateInterpolator());
-        set.addAnimation(fade);
-        set.addAnimation(slide);
-        v.startAnimation(set);
-    }
-
-    // -------------------------------------------------------------------------
-    // Full Hardware Suite
-    // -------------------------------------------------------------------------
-    private void runFullSuite() {
-        if (suiteRunning) return;
-        suiteRunning = true;
-        runButton.setEnabled(false);
-        pulseDot.setTextColor(ACCENT_AMBER);
-        statusBanner.setTextColor(ACCENT_AMBER);
-        statusBanner.setText("Messe Xclipse 540 (Q4/Q8/FP16/FP32), ENN NPU, Flappy 4-Modi & LLM...");
-
-        executor.execute(() -> {
-            try {
-                String probeRaw = ExyNovaNative.nativeProbeAllJson();
-                String gpuRaw = ExyNovaNative.nativeRunGpuBenchJson(256, 10);
-                String quantRaw = ExyNovaNative.nativeRunQuantBenchJson(512, 512, 12);
-                String npuRaw = ExyNovaNative.nativeRunNpuTestJson(DEFAULT_NNC);
-                String flappyRaw = ExyNovaNative.nativeBenchFlappyAllModesJson(50, DEFAULT_NNC);
-                String compRaw = ExyNovaNative.nativeRunCompilerDemoJson();
-
-                selectedModelPath = findBestLocalModelPath();
-                String llmRaw = ExyNovaNative.nativeRunLlmModelJson(
-                        selectedModelPath, "Once upon a time", 32, 0.0f, selectedQuantType, true);
-                String customEnnRaw = ExyNovaNative.nativeTestEnnCustomGraphsJson(modelsDir().getAbsolutePath());
-
-                File outDir = getExternalFilesDir(null);
-                String convOut = outDir != null
-                        ? new File(outDir, "converted_add.nnc").getAbsolutePath()
-                        : "/data/local/tmp/converted_add.nnc";
-                String convRaw = ExyNovaNative.nativeConvertTfliteToNncJson(DEFAULT_TFLITE, convOut, true);
-
-                probeJson = safeParseJson(probeRaw);
-                gpuJson = safeParseJson(gpuRaw);
-                quantJson = safeParseJson(quantRaw);
-                npuJson = safeParseJson(npuRaw);
-                flappyBenchJson = safeParseJson(flappyRaw);
-                compilerJson = safeParseJson(compRaw);
-                customEnnJson = safeParseJson(customEnnRaw);
-                llmBenchJson = safeParseJson(llmRaw);
-                convertJson = safeParseJson(convRaw);
-
-                JSONObject report = new JSONObject();
-                report.put("device_model", Build.MODEL);
-                report.put("android_sdk", Build.VERSION.SDK_INT);
-                report.put("sdk_version", ExyNovaNative.nativeVersion());
-                report.put("probe", probeJson);
-                report.put("gpu_bench", gpuJson);
-                report.put("quant_bench", quantJson);
-                report.put("npu_test", npuJson);
-                report.put("enn_custom_graphs", customEnnJson);
-                report.put("flappy_4modes", flappyBenchJson);
-                report.put("compiler_demo", compilerJson);
-                report.put("llm_bench", llmBenchJson);
-                report.put("tflite_to_nnc", convertJson);
-
-                String reportStr = report.toString(2);
-                Log.i(TAG, "REPORT_START\n" + report.toString() + "\nREPORT_END");
-
-                if (outDir != null) {
-                    File outFile = new File(outDir, "exynova_app_report.json");
-                    try (FileWriter fw = new FileWriter(outFile)) {
-                        fw.write(reportStr);
-                    }
-                    Log.i(TAG, "Saved JSON report to " + outFile.getAbsolutePath());
-                }
-
-                runOnUiThread(() -> {
-                    suiteRunning = false;
-                    runButton.setEnabled(true);
-                    pulseDot.setTextColor(ACCENT_GREEN);
-                    statusBanner.setTextColor(ACCENT_GREEN);
-                    statusBanner.setText("Suite fertig · Alle Live-Messwerte vom Galaxy A56 aktualisiert");
-                    updateHwPill();
-                    renderContent(false);
-                });
-            } catch (Throwable t) {
-                Log.e(TAG, "Suite failed", t);
-                runOnUiThread(() -> {
-                    suiteRunning = false;
-                    runButton.setEnabled(true);
-                    pulseDot.setTextColor(ACCENT_RED);
-                    statusBanner.setTextColor(ACCENT_RED);
-                    statusBanner.setText("Fehler: " + t.getMessage());
-                });
-            }
-        });
-    }
-
-    private void updateHwPill() {
-        if (probeJson == null) return;
-        JSONObject vk = probeJson.optJSONObject("vulkan");
-        JSONObject enn = probeJson.optJSONObject("enn");
-        String gpuName = vk != null ? vk.optString("device", "Xclipse 540").replace("Samsung ", "") : "GPU";
-        String ennVer = (enn != null && enn.optBoolean("initialized")) ? "ENN OK" : "ENN off";
-        String gflops = (gpuJson != null && gpuJson.optBoolean("ok"))
-                ? String.format(Locale.US, " · %.1f GF", gpuJson.optDouble("gpu_gflops"))
-                : "";
-        hwStatusPill.setText(gpuName + " · " + ennVer + gflops);
-    }
-
-    // -------------------------------------------------------------------------
-    // Content Router
-    // -------------------------------------------------------------------------
-    private void renderContent(boolean animate) {
-        chatComposerEt = null;
-        if (activeTab != 1 && flappyView != null) {
-            flappyView.pause();
-        }
-        contentStack.removeAllViews();
-
-        switch (activeTab) {
-            case 0: renderChatTab(); break;
-            case 1: renderFlappyTab(); break;
-            case 2: renderHfCatalogTab(); break;
-            case 3: renderConverterTab(); break;
-            case 4: renderSkillsTab(); break;
-            case 5: renderOverview(); break;
-            case 6: renderQuantBenchTab(); break;
-            default: renderNpuAndCompiler(); break;
-        }
-        if (animate) animateIn(contentStack);
-    }
-
-    // -------------------------------------------------------------------------
-    // Tab 0: Multi-Persona Harness Chat + Real Local .exyllm Model
-    // -------------------------------------------------------------------------
-    private void seedInitialChat() {
-        chatMessages.add(new ChatMessage(
-                false, "On-Device GPU/NPU",
-                "Prüfe lokale .exyllm-Modelle, Vulkan Q4_0/Q8_0/FP16 Shader und ENN 2.3.30 NPU.",
-                "BEREIT",
-                "Willkommen im ExyNova Lab v3! Wähle oben dein Chat-Design (Codex, Claude Code, DeepSeek, Antigravity, Freebuff CLI) oder probiere **Flappy AI** (4 Hardware-Modi) und den **HF-Modellkatalog**.",
-                "Skills aktiv: " + countEnabledSkills()));
-    }
-
-    private void renderChatTab() {
-        PersonaTheme t = theme();
-
-        // Persona pills
-        HorizontalScrollView personaScroll = new HorizontalScrollView(this);
-        personaScroll.setHorizontalScrollBarEnabled(false);
-        personaScroll.setPadding(0, 0, 0, dp(8));
-        LinearLayout personaRow = new LinearLayout(this);
-        personaRow.setOrientation(LinearLayout.HORIZONTAL);
-        for (int i = 0; i < PERSONAS.length; i++) {
-            final int pIdx = i;
-            PersonaTheme pt = PERSONAS[i];
-            boolean sel = (i == activePersonaIdx);
-            Button pb = makeCompactBtn(pt.label, v -> {
-                saveDraftIfNeeded();
-                activePersonaIdx = pIdx;
-                prefs.edit().putInt("persona_idx", activePersonaIdx).apply();
-                applyPersonaTheme();
-                renderContent(true);
-            });
-            pb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-            pb.setTypeface(pt.serifHeader ? Typeface.SERIF : (pt.monospaceAll ? Typeface.MONOSPACE : Typeface.DEFAULT_BOLD));
-            pb.setPadding(dp(12), dp(6), dp(12), dp(6));
-            pb.setTextColor(sel ? pt.canvasBg : pt.textPrimary);
-            pb.setBackground(makeRounded(sel ? pt.accent : pt.surfaceBg, sel ? pt.accent : pt.border, 16));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+        // Quick Prompt Chips
+        HorizontalScrollView chipScroll = new HorizontalScrollView(this);
+        chipScroll.setHorizontalScrollBarEnabled(false);
+        chipScroll.setPadding(dp(10), dp(4), dp(10), dp(4));
+        LinearLayout chipRow = new LinearLayout(this);
+        chipRow.setOrientation(LinearLayout.HORIZONTAL);
+        String[] prompts = new String[]{
+            "Erkläre NPU vs GPU in 2 einfachen Sätzen.",
+            "Once upon a time, a little robot found",
+            "Was kann mein Exynos 1580 gerade?"
+        };
+        for (String p : prompts) {
+            TextView c = new TextView(this);
+            c.setText(p.length() > 30 ? p.substring(0, 29) + "..." : p);
+            c.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            c.setTextColor(Color.parseColor("#E2E8F0"));
+            c.setPadding(dp(10), dp(6), dp(10), dp(6));
+            c.setBackgroundDrawable(pillBg(Color.parseColor("#1E293B"), Color.parseColor("#334155"), 14));
+            c.setOnClickListener(v -> sendChatMessage(p));
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            lp.rightMargin = dp(6);
-            pb.setLayoutParams(lp);
-            personaRow.addView(pb);
+            clp.rightMargin = dp(6);
+            chipRow.addView(c, clp);
         }
-        personaScroll.addView(personaRow);
-        contentStack.addView(personaScroll);
+        chipScroll.addView(chipRow);
+        chatPage.addView(chipScroll);
 
-        // Model & Mode card
-        LinearLayout modeCard = addCard(t.label + " · " + t.subtitle);
-
-        LinearLayout engineRow = new LinearLayout(this);
-        engineRow.setOrientation(LinearLayout.HORIZONTAL);
-        engineRow.setPadding(0, dp(2), 0, dp(6));
-
-        Button onDevBtn = makeSmallToggleBtn("Lokal (GPU/NPU)", !chatUseGateway, t);
-        onDevBtn.setOnClickListener(v -> {
-            chatUseGateway = false;
-            prefs.edit().putBoolean("chat_use_gateway", false).apply();
-            renderContent(false);
-        });
-        LinearLayout.LayoutParams e1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        e1.rightMargin = dp(6);
-        onDevBtn.setLayoutParams(e1);
-
-        Button gwBtn = makeSmallToggleBtn("Cloud / Gateway", chatUseGateway, t);
-        gwBtn.setOnClickListener(v -> {
-            chatUseGateway = true;
-            prefs.edit().putBoolean("chat_use_gateway", true).apply();
-            renderContent(false);
-        });
-        LinearLayout.LayoutParams e2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        e2.rightMargin = dp(6);
-        gwBtn.setLayoutParams(e2);
-
-        Button cfgBtn = makeCompactBtn("API", v -> showGatewayConfigDialog());
-        cfgBtn.setTextColor(t.textPrimary);
-        cfgBtn.setBackground(makeRounded(t.surfaceAltBg, t.border, 8));
-        cfgBtn.setPadding(dp(10), dp(5), dp(10), dp(5));
-
-        engineRow.addView(onDevBtn);
-        engineRow.addView(gwBtn);
-        engineRow.addView(cfgBtn);
-        modeCard.addView(engineRow);
-
-        if (!chatUseGateway) {
-            List<File> locals = listLocalExyllmModels();
-            String modelName = selectedModelPath.isEmpty()
-                    ? "Eingebautes Demo-TinyLM (kein .exyllm gewählt)"
-                    : new File(selectedModelPath).getName();
-            addKvRow(modeCard, "Aktives KI-Modell", modelName, t.accent);
-
-            LinearLayout qRow = new LinearLayout(this);
-            qRow.setOrientation(LinearLayout.HORIZONTAL);
-            qRow.setPadding(0, dp(4), 0, dp(4));
-            String[] qNames = {"Q4_0 (4-Bit)", "Q8_0 (8-Bit)", "FP16 (16-Bit)"};
-            int[] qCodes = {2, 1, 3};
-            for (int i = 0; i < 3; i++) {
-                final int qc = qCodes[i];
-                Button qb = makeSmallToggleBtn(qNames[i], selectedQuantType == qc, t);
-                LinearLayout.LayoutParams qp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-                if (i < 2) qp.rightMargin = dp(5);
-                qb.setLayoutParams(qp);
-                qb.setOnClickListener(v -> {
-                    selectedQuantType = qc;
-                    prefs.edit().putInt("llm_quant_type", selectedQuantType).apply();
-                    renderContent(false);
-                });
-                qRow.addView(qb);
-            }
-            modeCard.addView(qRow);
-
-            LinearLayout actRow = new LinearLayout(this);
-            actRow.setOrientation(LinearLayout.HORIZONTAL);
-            actRow.setGravity(Gravity.CENTER_VERTICAL);
-            actRow.setPadding(0, dp(4), 0, 0);
-
-            CheckBox hybCb = new CheckBox(this);
-            hybCb.setText("NPU-Kontext (ENN)");
-            hybCb.setChecked(chatHybridNpu);
-            hybCb.setTextColor(t.textPrimary);
-            hybCb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-            hybCb.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-            hybCb.setOnCheckedChangeListener((b, c) -> chatHybridNpu = c);
-
-            Button pickModelBtn = makePresetBtn("Modell wählen (" + locals.size() + ")", t);
-            pickModelBtn.setOnClickListener(v -> showLocalModelPicker(locals));
-
-            actRow.addView(hybCb);
-            actRow.addView(pickModelBtn);
-            modeCard.addView(actRow);
-        }
-
-        // Chat transcript
-        for (ChatMessage msg : chatMessages) {
-            contentStack.addView(buildMessageView(msg, t));
-        }
-
-        // Composer
+        // Floating pill composer
         LinearLayout composer = new LinearLayout(this);
         composer.setOrientation(LinearLayout.HORIZONTAL);
         composer.setGravity(Gravity.CENTER_VERTICAL);
-        composer.setBackground(makeRounded(t.composerBg, t.border, t.pillComposer ? 24 : 12));
-        composer.setPadding(dp(12), dp(6), dp(8), dp(6));
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        clp.topMargin = dp(8);
-        clp.bottomMargin = dp(8);
-        composer.setLayoutParams(clp);
+        composer.setPadding(dp(12), dp(6), dp(12), dp(10));
 
-        if (t.terminalPrompt) {
-            TextView pp = new TextView(this);
-            pp.setText("freebuff> ");
-            pp.setTextColor(t.accent);
-            pp.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-            pp.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-            composer.addView(pp);
-        }
+        chatInput = new EditText(this);
+        chatInput.setHint("Nachricht an lokales Modell...");
+        chatInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        chatInput.setPadding(dp(14), dp(10), dp(14), dp(10));
+        chatInput.setMaxLines(4);
+        LinearLayout.LayoutParams edLp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        edLp.rightMargin = dp(8);
+        composer.addView(chatInput, edLp);
 
-        chatComposerEt = new EditText(this);
-        chatComposerEt.setText(chatDraft);
-        chatComposerEt.setHint(chatUseGateway ? "Nachricht an Gateway..." : "Prompt an lokales LLM (z.B. Once upon a time)...");
-        chatComposerEt.setHintTextColor(t.textMuted);
-        chatComposerEt.setTextColor(t.textPrimary);
-        chatComposerEt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        chatComposerEt.setBackgroundColor(Color.TRANSPARENT);
-        chatComposerEt.setMaxLines(4);
-        chatComposerEt.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        Button sendBtn = makeCompactBtn(chatBusy ? "..." : "SENDEN", v -> sendChatPrompt());
-        sendBtn.setEnabled(!chatBusy);
-        sendBtn.setTextColor(t.canvasBg);
-        sendBtn.setBackground(makeRounded(t.accent, t.accent, t.pillComposer ? 18 : 8));
-        sendBtn.setPadding(dp(14), dp(8), dp(14), dp(8));
-
-        composer.addView(chatComposerEt);
+        sendBtn = new TextView(this);
+        sendBtn.setText("Senden");
+        sendBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        sendBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        sendBtn.setTextColor(Color.WHITE);
+        sendBtn.setGravity(Gravity.CENTER);
+        sendBtn.setPadding(dp(14), dp(10), dp(14), dp(10));
+        sendBtn.setOnClickListener(v -> {
+            String msg = chatInput.getText().toString().trim();
+            if (!msg.isEmpty()) {
+                chatInput.setText("");
+                sendChatMessage(msg);
+            }
+        });
         composer.addView(sendBtn);
-        contentStack.addView(composer);
+        chatPage.addView(composer);
     }
 
-    private void showLocalModelPicker(List<File> locals) {
-        List<String> names = new ArrayList<>();
-        names.add("Demo TinyLM (eingebaut, gewähltes Q4/Q8/FP16)");
-        for (File f : locals) {
-            names.add(String.format(Locale.US, "%s (%.1f MB)", f.getName(), f.length() / (1024.0 * 1024.0)));
-        }
-        new AlertDialog.Builder(this)
-                .setTitle("Lokales .exyllm Modell wählen")
-                .setItems(names.toArray(new String[0]), (d, which) -> {
-                    selectedModelPath = (which == 0) ? "" : locals.get(which - 1).getAbsolutePath();
-                    renderContent(false);
-                })
-                .setNeutralButton("Zum HF-Katalog", (d, w) -> {
-                    activeTab = 2;
-                    styleTabs();
-                    renderContent(true);
-                })
-                .show();
+    private void buildCenterTab() {
+        centerScroll = new ScrollView(this);
+        centerContainer = new LinearLayout(this);
+        centerContainer.setOrientation(LinearLayout.VERTICAL);
+        centerContainer.setPadding(dp(14), dp(12), dp(14), dp(18));
+        centerScroll.addView(centerContainer);
+
+        // Honest Hardware Summary Cards
+        addSectionTitle(centerContainer, "Ehrlicher Hardware-Status (Exynos 1580)");
+        TextView honestNote = new TextView(this);
+        honestNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        honestNote.setPadding(dp(12), dp(10), dp(12), dp(10));
+        honestNote.setText(
+                "• GPU (Xclipse 540 · Vulkan 1.3): Läuft komplett offen für eigene Chatbots (Q4_0/Q8_0/FP16) & Spiele.\n"
+                + "• NPU (Samsung ENN 2.3 · /dev/vertex10): Echte Bilderkennung (.nnc) funktioniert live! "
+                + "Eigene LLM-.nnc-Dateien brauchen noch Samsungs geschlossenen Offline-Compiler (NCP v26 CMDQ-Maschinencode) — daher keine Fake-NPU-LLMs.");
+        honestNote.setBackgroundDrawable(pillBg(Color.parseColor("#162032"), C_AMBER, 12));
+        honestNote.setTextColor(Color.parseColor("#E2E8F0"));
+        centerContainer.addView(honestNote);
+
+        // 1. Live Dynamic NPU Proof Card
+        addSectionTitle(centerContainer, "1 · NPU Live-Beweis (Echtzeit auf /dev/vertex10)");
+        Button npuBtn = makeActionButton("NPU Live-Beweis prüfen (Szene A vs B)", C_AMBER);
+        centerContainer.addView(npuBtn);
+
+        npuProofBox = makeOutputBox("Noch nicht gestartet. Vergleicht 2 verschiedene Bilder auf der echten Samsung-NPU.");
+        centerContainer.addView(npuProofBox);
+        npuBtn.setOnClickListener(v -> runDynamicNpuProof());
+
+        // 2. Vulkan Quant Bench Card
+        addSectionTitle(centerContainer, "2 · GPU Geschwindigkeits- & Quantisierungs-Test");
+        Button qBtn = makeActionButton("Vulkan GPU Benchmark starten (FP32 / FP16 / Q8_0 / Q4_0)", C_CYAN);
+        centerContainer.addView(qBtn);
+
+        quantBarsLayout = new LinearLayout(this);
+        quantBarsLayout.setOrientation(LinearLayout.VERTICAL);
+        quantBarsLayout.setPadding(0, dp(6), 0, dp(4));
+        centerContainer.addView(quantBarsLayout);
+
+        quantBenchBox = makeOutputBox("Misst echte Kernel-Zeiten auf der Xclipse 540 GPU (512x512).");
+        centerContainer.addView(quantBenchBox);
+        qBtn.setOnClickListener(v -> runQuantBench());
+
+        // 3. ENN Custom .nnc & TFLite Probe
+        addSectionTitle(centerContainer, "3 · Eigene .nnc & TFLite-Konverter (Technik-Check)");
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        Button nncBtn = makeActionButton("TargetHw 1/2 testen", C_VIOLET);
+        Button tflBtn = makeActionButton("TFLite -> .nnc", C_GREEN);
+        LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        l1.rightMargin = dp(6);
+        LinearLayout.LayoutParams l2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        row.addView(nncBtn, l1);
+        row.addView(tflBtn, l2);
+        centerContainer.addView(row);
+
+        customNncBox = makeOutputBox("Prüft ENN v211-Dateien im /data/local/tmp Ordner ehrlich gegen den Treiber.");
+        centerContainer.addView(customNncBox);
+        nncBtn.setOnClickListener(v -> runCustomNncTest());
+        tflBtn.setOnClickListener(v -> runTfliteConvertTest());
+
+        // 4. Export Diagnostic JSON
+        Button expBtn = makeActionButton("Messwerte exportieren (JSON)", Color.parseColor("#334155"));
+        LinearLayout.LayoutParams expLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        expLp.topMargin = dp(12);
+        centerContainer.addView(expBtn, expLp);
+        expBtn.setOnClickListener(v -> exportDiagnostics());
     }
 
-    private void sendChatPrompt() {
-        if (chatBusy || chatComposerEt == null) return;
-        final String prompt = chatComposerEt.getText().toString().trim();
-        if (prompt.isEmpty()) return;
+    private void buildGamesTab() {
+        gamesPage = new LinearLayout(this);
+        gamesPage.setOrientation(LinearLayout.VERTICAL);
+        gamesPage.setPadding(dp(10), dp(8), dp(10), dp(8));
 
-        chatDraft = "";
-        chatComposerEt.setText("");
-        final PersonaTheme activeP = theme();
-        final boolean useGw = chatUseGateway;
+        // Game Switcher
+        LinearLayout switcher = new LinearLayout(this);
+        switcher.setOrientation(LinearLayout.HORIZONTAL);
+        gameTabFlappyBtn = new TextView(this);
+        gameTabFlappyBtn.setText("Flappy AI (4 Modi)");
+        gameTabFlappyBtn.setGravity(Gravity.CENTER);
+        gameTabFlappyBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        gameTabFlappyBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        gameTabFlappyBtn.setPadding(dp(8), dp(8), dp(8), dp(8));
+        gameTabFlappyBtn.setOnClickListener(v -> switchGame(0));
 
-        chatMessages.add(new ChatMessage(true, useGw ? "Gateway" : "Lokal GPU/NPU", "", "", prompt, ""));
-        chatBusy = true;
-        renderContent(false);
+        gameTabSwarmBtn = new TextView(this);
+        gameTabSwarmBtn.setText("Neon Swarm (128x KI)");
+        gameTabSwarmBtn.setGravity(Gravity.CENTER);
+        gameTabSwarmBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        gameTabSwarmBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        gameTabSwarmBtn.setPadding(dp(8), dp(8), dp(8), dp(8));
+        gameTabSwarmBtn.setOnClickListener(v -> switchGame(1));
 
-        executor.execute(() -> {
-            if (!useGw) runOnDeviceChat(prompt, activeP);
-            else runGatewayChat(prompt, activeP);
-        });
-    }
+        LinearLayout.LayoutParams s1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        s1.rightMargin = dp(6);
+        LinearLayout.LayoutParams s2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        switcher.addView(gameTabFlappyBtn, s1);
+        switcher.addView(gameTabSwarmBtn, s2);
+        gamesPage.addView(switcher);
 
-    private void runOnDeviceChat(String prompt, PersonaTheme activeP) {
-        String raw;
-        try {
-            raw = ExyNovaNative.nativeRunLlmModelJson(
-                    selectedModelPath, prompt, 40, 0.0f, selectedQuantType, chatHybridNpu);
-        } catch (Throwable err) {
-            raw = "{\"ok\":false,\"error\":\"" + escapeJsonStr(err.toString()) + "\"}";
-        }
-        JSONObject res = safeParseJson(raw);
-        llmBenchJson = res;
-
-        boolean ok = res.optBoolean("ok", false);
-        double tokS = res.optDouble("tokens_per_sec", 0.0);
-        String quant = res.optString("quant", "Q8_0");
-        boolean realBpe = res.optBoolean("used_bpe_vocab", false);
-        boolean npuCtx = res.optBoolean("npu_context_ok", false);
-        double npuMs = res.optDouble("npu_context_ms", 0.0);
-        String text = res.optString("text", "");
-
-        String thought = "Quantisierung=" + quant + " · BPE-Tokenizer=" + realBpe
-                + " · NPU-Vorlauf=" + (npuCtx ? String.format(Locale.US, "%.2f ms", npuMs) : "aus")
-                + " · Dim=" + res.optInt("dim") + " · Layer=" + res.optInt("layers");
-        String body = !ok
-                ? "Fehler: " + res.optString("error", raw)
-                : (text + "\n\n```json\n" + String.format(Locale.US,
-                        "{\n  \"quant\": \"%s\",\n  \"tok_s\": %.2f,\n  \"prefill_ms\": %.1f,\n  \"decode_ms\": %.1f,\n  \"npu_ctx_ms\": %.2f,\n  \"bpe_vocab\": %s\n}",
-                        quant, tokS, res.optDouble("prefill_ms"), res.optDouble("decode_ms"), npuMs, realBpe) + "\n```");
-        String meta = String.format(Locale.US, "%.2f tok/s · %s · %.1f MB · Skills: %d",
-                tokS, quant, res.optDouble("model_mb"), countEnabledSkills());
-
-        ChatMessage reply = new ChatMessage(false, quant + (npuCtx ? "+NPU" : ""),
-                thought, String.format(Locale.US, "%s · %.1f tok/s", quant, tokS), body, meta);
-
-        runOnUiThread(() -> {
-            chatBusy = false;
-            chatMessages.add(reply);
-            renderContent(false);
-            mainScroll.post(() -> mainScroll.fullScroll(View.FOCUS_DOWN));
-        });
-    }
-
-    // -------------------------------------------------------------------------
-    // Tab 1: Playable 4-Mode Flappy Bird AI + Benchmark
-    // -------------------------------------------------------------------------
-    private void renderFlappyTab() {
-        PersonaTheme t = theme();
-
-        LinearLayout infoCard = addCard("Flappy Bird KI — 4 Hardware-Modi Live auf Exynos 1580");
-        if (!proMode) {
-            TextView expl = new TextView(this);
-            expl.setText("Spiele selbst durch Tippen oder schalte den KI-Autopilot ein! Vergleiche direkt, wie schnell NPU (KI-Chip), GPU (Grafikchip) und beide zusammen das Spiel steuern.");
-            expl.setTextColor(t.textMuted);
-            expl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-            expl.setPadding(0, 0, 0, dp(6));
-            infoCard.addView(expl);
-        }
-
-        // Mode switcher row
-        LinearLayout modeRow = new LinearLayout(this);
-        modeRow.setOrientation(LinearLayout.HORIZONTAL);
-        String[] modeLabels = {"1. NPU", "2. NPU+GPU", "3. GPU", "4. GPU+NPU"};
-        int curMode = flappyView != null ? flappyView.getHardwareMode() : 1;
-        for (int m = 0; m < 4; m++) {
-            final int mm = m;
-            Button mb = makeSmallToggleBtn(modeLabels[m], curMode == mm, t);
-            LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-            if (m < 3) mp.rightMargin = dp(4);
-            mb.setLayoutParams(mp);
+        // Controls for Flappy
+        flappyControlsRow = new LinearLayout(this);
+        flappyControlsRow.setOrientation(LinearLayout.HORIZONTAL);
+        flappyControlsRow.setGravity(Gravity.CENTER_VERTICAL);
+        flappyControlsRow.setPadding(0, dp(6), 0, dp(4));
+        String[] modes = new String[]{"NPU", "NPU+GPU", "GPU", "GPU+NPU"};
+        for (int i = 0; i < 4; i++) {
+            final int m = i;
+            TextView mb = new TextView(this);
+            mb.setText(modes[i]);
+            mb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            mb.setTextColor(Color.WHITE);
+            mb.setGravity(Gravity.CENTER);
+            mb.setPadding(dp(6), dp(5), dp(6), dp(5));
+            mb.setBackgroundDrawable(pillBg(Color.parseColor("#1E293B"), C_CYAN, 8));
             mb.setOnClickListener(v -> {
-                if (flappyView != null) flappyView.setHardwareMode(mm);
-                renderContent(false);
+                flappyView.setHardwareMode(m);
+                Toast.makeText(this, "Flappy Modus: " + modes[m], Toast.LENGTH_SHORT).show();
             });
-            modeRow.addView(mb);
+            LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            mlp.rightMargin = dp(4);
+            flappyControlsRow.addView(mb, mlp);
         }
-        infoCard.addView(modeRow);
+        flappyAutopilotSwitch = new Switch(this);
+        flappyAutopilotSwitch.setText("KI");
+        flappyAutopilotSwitch.setTextColor(Color.WHITE);
+        flappyAutopilotSwitch.setChecked(true);
+        flappyAutopilotSwitch.setOnCheckedChangeListener((b, chk) -> flappyView.setAutopilot(chk));
+        flappyControlsRow.addView(flappyAutopilotSwitch);
+        gamesPage.addView(flappyControlsRow);
 
-        // Controls row
-        LinearLayout ctrlRow = new LinearLayout(this);
-        ctrlRow.setOrientation(LinearLayout.HORIZONTAL);
-        ctrlRow.setGravity(Gravity.CENTER_VERTICAL);
-        ctrlRow.setPadding(0, dp(8), 0, dp(6));
+        // Controls for Neon Swarm
+        swarmControlsRow = new LinearLayout(this);
+        swarmControlsRow.setOrientation(LinearLayout.HORIZONTAL);
+        swarmControlsRow.setGravity(Gravity.CENTER_VERTICAL);
+        swarmControlsRow.setPadding(0, dp(6), 0, dp(4));
+        swarmNpuSwitch = new Switch(this);
+        swarmNpuSwitch.setText("NPU Hazard-Scan (/dev/vertex10)");
+        swarmNpuSwitch.setTextColor(Color.WHITE);
+        swarmNpuSwitch.setChecked(false);
+        swarmNpuSwitch.setOnCheckedChangeListener((b, chk) -> neonSwarmView.setUseNpuHazard(chk));
+        swarmControlsRow.addView(swarmNpuSwitch, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        Button rstBtn = new Button(this);
+        rstBtn.setText("Reset");
+        rstBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        rstBtn.setOnClickListener(v -> neonSwarmView.resetSwarm());
+        swarmControlsRow.addView(rstBtn);
+        gamesPage.addView(swarmControlsRow);
 
-        boolean autoOn = flappyView == null || flappyView.isAutopilot();
-        Switch autoSw = new Switch(this);
-        autoSw.setText("KI-Autopilot");
-        autoSw.setChecked(autoOn);
-        autoSw.setTextColor(t.textPrimary);
-        autoSw.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        autoSw.setOnCheckedChangeListener((b, ch) -> {
-            if (flappyView != null) flappyView.setAutopilot(ch);
-        });
+        // Live Game Canvas
+        flappyView = new FlappyBirdView(this);
+        neonSwarmView = new NeonSwarmView(this);
+        gameStage = new FrameLayout(this);
+        gameStage.addView(flappyView);
+        gameStage.addView(neonSwarmView);
+        LinearLayout.LayoutParams stageLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        stageLp.topMargin = dp(4);
+        stageLp.bottomMargin = dp(6);
+        gamesPage.addView(gameStage, stageLp);
 
-        Button resetBtn = makePresetBtn("Neu starten", t);
-        LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        rp.rightMargin = dp(6);
-        resetBtn.setLayoutParams(rp);
-        resetBtn.setOnClickListener(v -> {
-            if (flappyView != null) flappyView.resetWorld();
-        });
+        // Bench Strip at bottom of Games
+        Button benchGamesBtn = makeActionButton("Beide Spiele auf Hardware benchmarken (25 Frames/Modus)", C_GREEN);
+        gamesPage.addView(benchGamesBtn);
+        gamesBenchStatus = new TextView(this);
+        gamesBenchStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        gamesBenchStatus.setTextColor(Color.parseColor("#CBD5E1"));
+        gamesBenchStatus.setPadding(dp(4), dp(4), dp(4), dp(2));
+        gamesPage.addView(gamesBenchStatus);
 
-        Button benchBtn = makeCompactBtn(flappyBenchBusy ? "MESSE..." : "4-MODI BENCHMARK", v -> runFlappyBench());
-        benchBtn.setEnabled(!flappyBenchBusy);
-        benchBtn.setTextColor(t.canvasBg);
-        benchBtn.setBackground(makeRounded(t.accent, t.accent, 8));
-        benchBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
+        gamesBarsLayout = new LinearLayout(this);
+        gamesBarsLayout.setOrientation(LinearLayout.VERTICAL);
+        gamesPage.addView(gamesBarsLayout);
 
-        ctrlRow.addView(autoSw);
-        ctrlRow.addView(resetBtn);
-        ctrlRow.addView(benchBtn);
-        infoCard.addView(ctrlRow);
-
-        // Game Canvas
-        if (flappyView == null) {
-            flappyView = new FlappyBirdView(this);
-            flappyView.setTelemetryListener((mode, score, best, npuMs, gpuMs, totMs, swarm, auto) ->
-                    runOnUiThread(() -> {
-                        if (flappyHudTv != null) {
-                            flappyHudTv.setText(String.format(Locale.US,
-                                    "Score %d (Rekord %d) · NPU: %.2f ms · GPU: %.2f ms · KI-Schwarm: %d/64",
-                                    score, best, npuMs, gpuMs, swarm));
-                        }
-                    }));
-        }
-        LinearLayout.LayoutParams gvp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(310));
-        gvp.bottomMargin = dp(6);
-        if (flappyView.getParent() instanceof LinearLayout) {
-            ((LinearLayout) flappyView.getParent()).removeView(flappyView);
-        }
-        flappyView.setLayoutParams(gvp);
-        contentStack.addView(flappyView);
-        flappyView.start();
-
-        flappyHudTv = new TextView(this);
-        flappyHudTv.setText("Initialisiere NPU/GPU Game-Loop...");
-        flappyHudTv.setTextColor(t.accent);
-        flappyHudTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        flappyHudTv.setTypeface(Typeface.MONOSPACE);
-        flappyHudTv.setPadding(dp(4), 0, dp(4), dp(8));
-        contentStack.addView(flappyHudTv);
-
-        // Benchmark Visual Comparison Card
-        if (flappyBenchJson != null && flappyBenchJson.has("modes")) {
-            LinearLayout bCard = addCard("Flappy AI Benchmark — 4 Hardware-Modi Vergleich (niedriger = schneller)");
-            JSONArray modes = flappyBenchJson.optJSONArray("modes");
-            double maxLat = 1.0;
-            for (int i = 0; i < modes.length(); i++) {
-                maxLat = Math.max(maxLat, modes.optJSONObject(i).optDouble("mean_total_ms", 0.0));
-            }
-            int[] barColors = {ACCENT_AMBER, ACCENT_GREEN, Color.parseColor("#00E5FF"), ACCENT_VIOLET};
-            for (int i = 0; i < modes.length(); i++) {
-                JSONObject m = modes.optJSONObject(i);
-                double tot = m.optDouble("mean_total_ms", 0.0);
-                double npu = m.optDouble("mean_npu_ms", 0.0);
-                double gpu = m.optDouble("mean_gpu_ms", 0.0);
-                double hz = m.optDouble("max_ai_hz", 0.0);
-                int pipes = m.optInt("pipes_cleared", 0);
-                String label = String.format(Locale.US, "%s  ·  %.2f ms (%.0f Hz)  [NPU %.2f / GPU %.2f]  Pipes %d",
-                        m.optString("name"), tot, hz, npu, gpu, pipes);
-                addMetricBarRow(bCard, label, tot / maxLat, barColors[i % 4]);
-            }
-        }
+        benchGamesBtn.setOnClickListener(v -> runGamesBenchmark());
+        switchGame(0);
     }
 
-    private void runFlappyBench() {
-        if (flappyBenchBusy) return;
-        flappyBenchBusy = true;
-        renderContent(false);
-        executor.execute(() -> {
-            String raw = ExyNovaNative.nativeBenchFlappyAllModesJson(50, DEFAULT_NNC);
-            flappyBenchJson = safeParseJson(raw);
-            runOnUiThread(() -> {
-                flappyBenchBusy = false;
-                renderContent(true);
-            });
-        });
-    }
+    private void buildModelsTab() {
+        modelsScroll = new ScrollView(this);
+        modelsContainer = new LinearLayout(this);
+        modelsContainer.setOrientation(LinearLayout.VERTICAL);
+        modelsContainer.setPadding(dp(14), dp(12), dp(14), dp(18));
+        modelsScroll.addView(modelsContainer);
 
-    // -------------------------------------------------------------------------
-    // Tab 2: HuggingFace Compatible Model Hub & Safety Models
-    // -------------------------------------------------------------------------
-    private void renderHfCatalogTab() {
-        PersonaTheme t = theme();
-        LinearLayout topCard = addCard("HuggingFace Modell-Katalog für Galaxy A56 (Exynos 1580)");
-
-        TextView intro = new TextView(this);
-        intro.setText("Alle Modelle & Quantisierungen (Q4_0, Q4_K_M, Q8_0, FP16, INT8), die in 8 GB RAM auf deiner Xclipse 540 GPU, NPU oder Hybrid laufen — inkl. offener Abliterated-Modelle für KI-Sicherheitstests.");
-        intro.setTextColor(t.textMuted);
-        intro.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        intro.setPadding(0, 0, 0, dp(8));
-        topCard.addView(intro);
-
-        if (!downloadStatusText.isEmpty()) {
-            addSubNote(topCard, downloadStatusText);
-        }
-
-        // Filter row
-        HorizontalScrollView fScroll = new HorizontalScrollView(this);
-        fScroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout fRow = new LinearLayout(this);
-        fRow.setOrientation(LinearLayout.HORIZONTAL);
-        String[][] filters = {
-                {"ALL", "Alle (20)"},
-                {"GPU_LLM", "GPU LLMs"},
-                {"NPU_VISION", "NPU Vision"},
-                {"HYBRID_MM", "Audio/Bild Hybrid"},
-                {"SAFETY_RESEARCH", "Abliterated / Security"}
+        addSectionTitle(modelsContainer, "Kompatible Modelle für Galaxy A56");
+        HorizontalScrollView fs = new HorizontalScrollView(this);
+        fs.setHorizontalScrollBarEnabled(false);
+        LinearLayout frow = new LinearLayout(this);
+        String[][] filters = new String[][]{
+            {"ALL", "Alle"},
+            {"GPU_LLM", "Chat-LLMs (GPU)"},
+            {"NPU_VISION", "NPU Vision"},
+            {"HYBRID_MM", "Hybrid"},
+            {"SAFETY_RESEARCH", "Uncensored"}
         };
         for (String[] f : filters) {
-            Button fb = makeSmallToggleBtn(f[1], hfFilter.equals(f[0]), t);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            lp.rightMargin = dp(5);
-            fb.setLayoutParams(lp);
-            fb.setOnClickListener(v -> {
-                hfFilter = f[0];
-                renderContent(false);
+            TextView tv = new TextView(this);
+            tv.setText(f[1]);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            tv.setTextColor(Color.WHITE);
+            tv.setPadding(dp(10), dp(6), dp(10), dp(6));
+            tv.setBackgroundDrawable(pillBg(Color.parseColor("#1E293B"), C_CYAN, 12));
+            tv.setOnClickListener(v -> {
+                catalogFilter = f[0];
+                populateCatalogCards();
             });
-            fRow.addView(fb);
+            LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            flp.rightMargin = dp(6);
+            frow.addView(tv, flp);
         }
-        fScroll.addView(fRow);
-        topCard.addView(fScroll);
+        fs.addView(frow);
+        modelsContainer.addView(fs);
 
-        for (HuggingFaceCatalog.ModelEntry m : HuggingFaceCatalog.getCatalog()) {
-            if (!"ALL".equals(hfFilter) && !m.category.equals(hfFilter)) continue;
+        modelCardsLayout = new LinearLayout(this);
+        modelCardsLayout.setOrientation(LinearLayout.VERTICAL);
+        modelCardsLayout.setPadding(0, dp(10), 0, 0);
+        modelsContainer.addView(modelCardsLayout);
+        populateCatalogCards();
+    }
 
-            LinearLayout mc = addCard(m.name + (m.abliterated ? "  [SAFETY / UNFILTERED]" : ""));
-            addKvRow(mc, "Hardware / Quant", m.hardwareTag + " · " + m.quant,
-                    m.abliterated ? ACCENT_AMBER : t.accent);
-            addKvRow(mc, "Größe / RAM / Speed",
-                    m.sizeLabel + " · " + m.ramNeeded + " · " + m.speedEstimate, ACCENT_GREEN);
-            addKvRow(mc, "HuggingFace Repo", m.repoId, t.textMuted);
+    private void populateCatalogCards() {
+        modelCardsLayout.removeAllViews();
+        List<HuggingFaceCatalog.ModelEntry> entries = HuggingFaceCatalog.getCatalog();
+        for (HuggingFaceCatalog.ModelEntry e : entries) {
+            if (!"ALL".equals(catalogFilter) && !catalogFilter.equals(e.category)) {
+                continue;
+            }
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setPadding(dp(12), dp(10), dp(12), dp(10));
+            int badgeCol = e.abliterated ? C_RED : ("NPU".equals(e.hardwareTag) ? C_AMBER : C_CYAN);
+            card.setBackgroundDrawable(pillBg(th().bgCard, badgeCol, 12));
 
-            TextView sum = new TextView(this);
-            sum.setText(m.summaryDe);
-            sum.setTextColor(t.textPrimary);
-            sum.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-            sum.setPadding(0, dp(4), 0, dp(8));
-            mc.addView(sum);
+            TextView title = new TextView(this);
+            title.setText(e.name + "  [" + e.hardwareTag + " · " + e.quant + "]");
+            title.setTextColor(th().textMain);
+            title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            title.setTypeface(Typeface.DEFAULT_BOLD);
+            card.addView(title);
+
+            TextView meta = new TextView(this);
+            meta.setText(e.sizeLabel + " · " + e.ramNeeded + " · ~" + e.speedEstimate);
+            meta.setTextColor(badgeCol);
+            meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            card.addView(meta);
+
+            TextView desc = new TextView(this);
+            desc.setText(e.summaryDe);
+            desc.setTextColor(th().textMuted);
+            desc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            desc.setPadding(0, dp(4), 0, dp(6));
+            card.addView(desc);
 
             LinearLayout btnRow = new LinearLayout(this);
             btnRow.setOrientation(LinearLayout.HORIZONTAL);
 
-            if (!m.directUrl.isEmpty()) {
-                Button dlBtn = makeCompactBtn("HERUNTERLADEN", v -> startDirectDownload(m));
-                dlBtn.setTextColor(t.canvasBg);
-                dlBtn.setBackground(makeRounded(t.accent, t.accent, 8));
-                dlBtn.setPadding(dp(11), dp(6), dp(11), dp(6));
-                LinearLayout.LayoutParams dpLp = new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                dpLp.rightMargin = dp(6);
-                dlBtn.setLayoutParams(dpLp);
-                btnRow.addView(dlBtn);
-            }
+            File localExt = new File(extDir(), e.localFileName);
+            File localPriv = new File(getFilesDir(), e.localFileName);
+            File localTmp = new File("/data/local/tmp/" + e.localFileName);
+            final File existing = localExt.isFile() ? localExt
+                    : (localPriv.isFile() ? localPriv : (localTmp.isFile() ? localTmp : null));
 
-            Button openHfBtn = makePresetBtn("HF öffnen / Repo kopieren", t);
-            openHfBtn.setOnClickListener(v -> {
-                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                if (cm != null && !m.repoId.startsWith("Samsung")) {
-                    cm.setPrimaryClip(ClipData.newPlainText("hf_repo", m.repoId));
-                    Toast.makeText(this, "Kopiert: " + m.repoId, Toast.LENGTH_SHORT).show();
-                }
-                if (!m.repoId.startsWith("Samsung")) {
-                    String repoSlug = m.repoId.split(" ")[0];
-                    try {
-                        startActivity(new Intent(Intent.ACTION_VIEW,
-                                Uri.parse("https://huggingface.co/" + repoSlug)));
-                    } catch (Throwable ignored) {
-                    }
-                }
-            });
-            btnRow.addView(openHfBtn);
-            mc.addView(btnRow);
+            Button act = new Button(this);
+            act.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            if (existing != null) {
+                act.setText("Im Chat öffnen");
+                act.setOnClickListener(v -> {
+                    selectedModelPath = existing.getAbsolutePath();
+                    prefs.edit().putString("model_path", selectedModelPath).apply();
+                    refreshChatModelLabel();
+                    selectTab(0);
+                });
+            } else {
+                act.setText("HuggingFace öffnen");
+                act.setOnClickListener(v -> {
+                    Intent i = new Intent(Intent.ACTION_VIEW,
+                            Uri.parse("https://huggingface.co/" + e.repoId));
+                    startActivity(i);
+                });
+            }
+            btnRow.addView(act);
+            card.addView(btnRow);
+
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            clp.bottomMargin = dp(8);
+            modelCardsLayout.addView(card, clp);
         }
     }
 
-    private void startDirectDownload(HuggingFaceCatalog.ModelEntry m) {
-        downloadStatusText = "Lade " + m.name + " herunter nach models/...";
-        renderContent(false);
-        executor.execute(() -> {
-            String msg;
+    private void selectTab(int idx) {
+        currentTab = idx;
+        chatPage.setVisibility(idx == 0 ? View.VISIBLE : View.GONE);
+        centerScroll.setVisibility(idx == 1 ? View.VISIBLE : View.GONE);
+        gamesPage.setVisibility(idx == 2 ? View.VISIBLE : View.GONE);
+        modelsScroll.setVisibility(idx == 3 ? View.VISIBLE : View.GONE);
+        syncActiveGamePlayback(idx == 2);
+        updateNavStyles();
+    }
+
+    private void switchGame(int idx) {
+        activeGameIdx = idx;
+        flappyView.setVisibility(idx == 0 ? View.VISIBLE : View.GONE);
+        neonSwarmView.setVisibility(idx == 1 ? View.VISIBLE : View.GONE);
+        flappyControlsRow.setVisibility(idx == 0 ? View.VISIBLE : View.GONE);
+        swarmControlsRow.setVisibility(idx == 1 ? View.VISIBLE : View.GONE);
+        gameTabFlappyBtn.setBackgroundDrawable(pillBg(idx == 0 ? th().accent : th().bgCard, th().border, 10));
+        gameTabFlappyBtn.setTextColor(idx == 0 ? Color.BLACK : th().textMain);
+        gameTabSwarmBtn.setBackgroundDrawable(pillBg(idx == 1 ? th().accent : th().bgCard, th().border, 10));
+        gameTabSwarmBtn.setTextColor(idx == 1 ? Color.BLACK : th().textMain);
+        syncActiveGamePlayback(currentTab == 2);
+    }
+
+    private void syncActiveGamePlayback(boolean allowPlay) {
+        if (!allowPlay) {
+            if (flappyView != null) flappyView.pause();
+            if (neonSwarmView != null) neonSwarmView.pause();
+            return;
+        }
+        if (activeGameIdx == 0) {
+            if (neonSwarmView != null) neonSwarmView.pause();
+            if (flappyView != null) flappyView.start();
+        } else {
+            if (flappyView != null) flappyView.pause();
+            if (neonSwarmView != null) neonSwarmView.start();
+        }
+    }
+
+    private void updateNavStyles() {
+        PersonaTheme t = th();
+        for (int i = 0; i < 4; i++) {
+            boolean act = (i == currentTab);
+            navButtons[i].setBackgroundDrawable(
+                    pillBg(act ? t.accent : t.bgCard, act ? t.accent : t.border, 10));
+            navButtons[i].setTextColor(act ? Color.BLACK : t.textMuted);
+        }
+    }
+
+    private void applyTheme() {
+        PersonaTheme t = th();
+        rootLayout.setBackgroundColor(t.bgCanvas);
+        headerLayout.setBackgroundColor(t.bgTop);
+        bottomBar.setBackgroundColor(t.bgTop);
+        titleView.setTextColor(t.textMain);
+        titleView.setTypeface(t.monoUi ? Typeface.MONOSPACE : Typeface.DEFAULT_BOLD);
+
+        chatInput.setBackgroundDrawable(pillBg(t.composerBg, t.border, 18));
+        chatInput.setTextColor(t.textMain);
+        chatInput.setHintTextColor(t.textMuted);
+        sendBtn.setBackgroundDrawable(pillBg(t.accent, 0, 16));
+        sendBtn.setTextColor(Color.BLACK);
+
+        refreshHeaderPills();
+        refreshChatModelLabel();
+        updateNavStyles();
+    }
+
+    private void refreshHeaderPills() {
+        PersonaTheme t = th();
+        personaChip.setText(t.label + " ▾");
+        personaChip.setTextColor(t.accent);
+        personaChip.setBackgroundDrawable(pillBg(t.bgCard, t.accent, 12));
+
+        modeTogglePill.setText(proMode ? "Profi" : "Einfach");
+        modeTogglePill.setTextColor(proMode ? C_VIOLET : t.textMain);
+        modeTogglePill.setBackgroundDrawable(pillBg(t.bgCard, proMode ? C_VIOLET : t.border, 12));
+
+        gpuPill.setText((gpuOk ? "✓ " : "… ") + "GPU · " + gpuName);
+        gpuPill.setTextColor(gpuOk ? C_GREEN : t.textMuted);
+        gpuPill.setBackgroundDrawable(pillBg(t.bgCard, gpuOk ? C_GREEN : t.border, 10));
+
+        npuPill.setText((npuOk ? "⚠ " : "… ") + "NPU · " + ennVersion + " (Vision .nnc)");
+        npuPill.setTextColor(npuOk ? C_AMBER : t.textMuted);
+        npuPill.setBackgroundDrawable(pillBg(t.bgCard, npuOk ? C_AMBER : t.border, 10));
+    }
+
+    private void refreshChatModelLabel() {
+        PersonaTheme t = th();
+        String label = "Demo-LM (Mini 1.2 MB)";
+        if (!selectedModelPath.isEmpty()) {
+            label = new File(selectedModelPath).getName();
+        }
+        String qName = selectedQuant == 2 ? "Q8_0" : (selectedQuant == 3 ? "FP16" : "Q4_0");
+        chatModelChip.setText("Modell: " + label + " ▾");
+        chatModelChip.setTextColor(t.textMain);
+        chatModelChip.setBackgroundDrawable(pillBg(t.bgCard, t.border, 12));
+
+        boolean isChatMl = !selectedModelPath.isEmpty() && !label.startsWith("stories");
+        chatStatusLine.setTextColor(t.textMuted);
+        chatStatusLine.setText(String.format(Locale.US,
+                "Vulkan Xclipse 540 (%s) · %s · Skill: %s",
+                qName,
+                isChatMl ? "ChatML-Prompt aktiv" : "Raw-Completion",
+                activeSkillName));
+    }
+
+    private void probeHardwareLightweight() {
+        worker.execute(() -> {
             try {
-                File outFile = new File(modelsDir(), "raw_" + m.localFileName);
-                HttpURLConnection conn = (HttpURLConnection) new URL(m.directUrl).openConnection();
-                conn.setInstanceFollowRedirects(true);
-                conn.setConnectTimeout(15000);
-                conn.setReadTimeout(60000);
-                int code = conn.getResponseCode();
-                if (code >= 200 && code < 300) {
-                    long total = 0;
-                    try (InputStream in = conn.getInputStream();
-                         FileOutputStream fos = new FileOutputStream(outFile)) {
-                        byte[] buf = new byte[16384];
-                        int n;
-                        while ((n = in.read(buf)) > 0) {
-                            fos.write(buf, 0, n);
-                            total += n;
-                        }
-                    }
-                    msg = String.format(Locale.US, "Download OK: %s (%.2f MB) gespeichert.",
-                            outFile.getName(), total / (1024.0 * 1024.0));
-                } else {
-                    msg = "HTTP " + code + " beim Laden von " + m.directUrl;
-                }
-                conn.disconnect();
-            } catch (Throwable t) {
-                msg = "Download-Fehler: " + t.getMessage();
+                ExyNovaNative.nativeInitialize();
+                String raw = ExyNovaNative.nativeProbeAllJson();
+                lastDiagJson = raw;
+                JSONObject j = new JSONObject(raw);
+                JSONObject gpu = j.optJSONObject("gpu");
+                JSONObject npu = j.optJSONObject("npu");
+                boolean gOk = gpu != null && gpu.optBoolean("ready", false);
+                String gName = gpu != null ? gpu.optString("device_name", "Xclipse 540") : "Xclipse 540";
+                boolean nOk = npu != null && npu.optBoolean("initialized", false);
+                String nVer = npu != null ? npu.optString("enn_version", "ENN 2.3") : "ENN 2.3";
+                runOnUiThread(() -> {
+                    gpuOk = gOk;
+                    npuOk = nOk;
+                    if (!gName.isEmpty()) gpuName = gName.replace("Samsung ", "");
+                    if (!nVer.isEmpty()) ennVersion = nVer;
+                    refreshHeaderPills();
+                });
+            } catch (Throwable e) {
+                Log.e(TAG, "probeHardwareLightweight failed", e);
             }
-            final String fmsg = msg;
-            runOnUiThread(() -> {
-                downloadStatusText = fmsg;
-                renderContent(false);
-            });
         });
     }
 
-    // -------------------------------------------------------------------------
-    // Tab 3: TFLite -> .nnc Converter + TargetHw Probe
-    // -------------------------------------------------------------------------
-    private void renderConverterTab() {
-        PersonaTheme t = theme();
-        LinearLayout card = addCard("Modell-Übersetzer: TFLite → Samsung ENNC (.nnc)");
-        TextView desc = new TextView(this);
-        desc.setText("Wandelt ein TensorFlow-Lite Modell (.tflite) in das Samsung ENN-Containerformat (.nnc) um und testet es direkt über /dev/vertex10. Pro-Experiment testet zusätzlich TargetHw=2 (ENN GPU) & TargetHw=1 (ENN NPU).");
-        desc.setTextColor(t.textMuted);
-        desc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        desc.setPadding(0, 0, 0, dp(8));
-        card.addView(desc);
-
-        LinearLayout presets = new LinearLayout(this);
-        presets.setOrientation(LinearLayout.HORIZONTAL);
-        presets.setPadding(0, 0, 0, dp(6));
-        Button p1 = makePresetBtn("/vendor/etc/mlcata.tflite", t);
-        p1.setOnClickListener(v -> { converterInPath = DEFAULT_TFLITE; renderContent(false); });
-        presets.addView(p1);
-        card.addView(presets);
-
-        EditText inEt = makeStyledInput(converterInPath, t);
-        EditText outEt = makeStyledInput(converterOutPath, t);
-        card.addView(makeFieldCaption("Eingabe (.tflite)", t));
-        card.addView(inEt);
-        card.addView(makeFieldCaption("Ausgabe (.nnc)", t));
-        card.addView(outEt);
-
-        CheckBox npuCb = new CheckBox(this);
-        npuCb.setText("Direkt auf ENN testen (/dev/vertex10)");
-        npuCb.setChecked(converterRunOnNpu);
-        npuCb.setTextColor(t.textPrimary);
-        npuCb.setOnCheckedChangeListener((b, ch) -> converterRunOnNpu = ch);
-        card.addView(npuCb);
-
-        Button convBtn = makeCompactBtn(convertBusy ? "ÜBERSETZE..." : "KONVERTIEREN & TESTEN", v -> {
-            converterInPath = inEt.getText().toString().trim();
-            converterOutPath = outEt.getText().toString().trim();
-            triggerConvertTflite(converterInPath, converterOutPath, npuCb.isChecked());
-        });
-        convBtn.setEnabled(!convertBusy);
-        convBtn.setTextColor(t.canvasBg);
-        convBtn.setBackground(makeRounded(t.accent, t.accent, 10));
-        convBtn.setPadding(dp(14), dp(10), dp(14), dp(10));
-        card.addView(convBtn);
-
-        if (convertJson != null) {
-            LinearLayout res = addCard("Ergebnis TFL3 → ENNC");
-            addKvRow(res, "Format", convertJson.optString("original_magic") + " → " + convertJson.optString("output_magic"), t.accent);
-            addKvRow(res, "Details", convertJson.optString("summary"), t.textPrimary);
-            addKvRow(res, "ENN Status", convertJson.optString("ret_name", "-") + " (" + convertJson.optInt("ret_code", -1) + ")",
-                    convertJson.optBoolean("npu_executed") ? ACCENT_GREEN : ACCENT_AMBER);
-            if (!convertJson.optString("run_error").isEmpty()) {
-                addSubNote(res, convertJson.optString("run_error"));
-            }
-        }
-    }
-
-    private void triggerConvertTflite(String inPath, String outPath, boolean runOnNpu) {
-        if (convertBusy) return;
-        convertBusy = true;
-        renderContent(false);
-        executor.execute(() -> {
-            String raw = ExyNovaNative.nativeConvertTfliteToNncJson(inPath, outPath, runOnNpu);
-            convertJson = safeParseJson(raw);
-            runOnUiThread(() -> {
-                convertBusy = false;
-                renderContent(true);
-            });
-        });
-    }
-
-    // -------------------------------------------------------------------------
-    // Tab 4: Skills Manager
-    // -------------------------------------------------------------------------
-    private void renderSkillsTab() {
-        PersonaTheme t = theme();
-        LinearLayout hc = addCard("ExyNova Skills (" + countEnabledSkills() + " / " + skills.size() + " aktiv)");
-        TextView info = new TextView(this);
-        info.setText("Aktive Skills steuern das Verhalten von Chat-Personas (Codex, Claude Code, DeepSeek, Antigravity, Freebuff CLI).");
-        info.setTextColor(t.textMuted);
-        info.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        info.setPadding(0, 0, 0, dp(8));
-        hc.addView(info);
-
-        Button addBtn = makeCompactBtn("+ EIGENEN SKILL INSTALLIEREN", v -> showInstallSkillDialog());
-        addBtn.setTextColor(t.canvasBg);
-        addBtn.setBackground(makeRounded(t.accent, t.accent, 10));
-        addBtn.setPadding(dp(12), dp(9), dp(12), dp(9));
-        hc.addView(addBtn);
-
-        for (SkillItem s : skills) {
-            LinearLayout sc = addCard(s.name + (s.custom ? " · CUSTOM" : ""));
-            LinearLayout top = new LinearLayout(this);
-            top.setOrientation(LinearLayout.HORIZONTAL);
-            top.setGravity(Gravity.CENTER_VERTICAL);
-
-            TextView cat = new TextView(this);
-            cat.setText(s.id + " · " + s.category);
-            cat.setTextColor(t.accent);
-            cat.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-            cat.setTypeface(Typeface.MONOSPACE);
-            cat.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-            Switch sw = new Switch(this);
-            sw.setChecked(s.enabled);
-            sw.setOnCheckedChangeListener((b, ch) -> { s.enabled = ch; saveSkills(); });
-            top.addView(cat);
-            top.addView(sw);
-            sc.addView(top);
-
-            TextView sum = new TextView(this);
-            sum.setText(s.summary);
-            sum.setTextColor(t.textPrimary);
-            sum.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-            sum.setPadding(0, dp(4), 0, dp(6));
-            sc.addView(sum);
-            addSubNote(sc, s.promptInjection);
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // Tab 5, 6, 7 (PRO Mode): Hardware, Quant-Bench, NPU & IR
-    // -------------------------------------------------------------------------
-    private void renderOverview() {
-        if (probeJson == null) { addCard("Hardware-Werte werden geladen..."); return; }
-        PersonaTheme t = theme();
-        JSONArray backends = probeJson.optJSONArray("backends");
-        if (backends != null) {
-            LinearLayout card = addCard("Verifizierte Hardware-Backends");
-            for (int i = 0; i < backends.length(); i++) {
-                JSONObject b = backends.optJSONObject(i);
-                addKvRow(card, b.optString("kind"), b.optString("status") + " · " + b.optString("device"),
-                        statusColor(b.optString("status")));
-                if (!b.optString("details").isEmpty()) addSubNote(card, b.optString("details"));
-            }
-        }
-        JSONObject vk = probeJson.optJSONObject("vulkan");
-        if (vk != null) {
-            LinearLayout c = addCard("Xclipse 540 Vulkan 1.3");
-            addKvRow(c, "Treiber", vk.optString("driver_info"), t.accent);
-            addKvRow(c, "Subgroup / Shared Mem", vk.optInt("subgroup_size") + " / " + vk.optInt("shared_mem_bytes") + " B", ACCENT_GREEN);
-            addKvRow(c, "RAM", vk.optString("device_mem_mb") + " MiB", t.textPrimary);
-        }
-    }
-
-    private void renderQuantBenchTab() {
-        PersonaTheme t = theme();
-        if (quantJson != null && quantJson.optBoolean("ok")) {
-            LinearLayout card = addCard("Quantisierungs-Vergleich (512x512 MatVec auf Galaxy A56)");
-            JSONArray arr = quantJson.optJSONArray("results");
-            double maxUs = 1.0;
-            for (int i = 0; i < arr.length(); i++) {
-                maxUs = Math.max(maxUs, arr.optJSONObject(i).optDouble("p50_us", 0.0));
-            }
-            int[] cols = {ACCENT_RED, ACCENT_AMBER, ACCENT_VIOLET, Color.parseColor("#00E5FF"), ACCENT_GREEN};
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject r = arr.optJSONObject(i);
-                double us = r.optDouble("p50_us");
-                String label = String.format(Locale.US, "%s · %.1f us · %.1fx Speedup · %.1fx kleiner · err %.3f",
-                        r.optString("name"), us, r.optDouble("speedup"), r.optDouble("ratio"), r.optDouble("max_err"));
-                addMetricBarRow(card, label, us / maxUs, cols[i % cols.length]);
-            }
-        }
-        if (gpuJson != null && gpuJson.optBoolean("ok")) {
-            LinearLayout c = addCard("MatMul 256x256 FP32 Peak");
-            addKvRow(c, "Vulkan P50", String.format(Locale.US, "%.2f us (%.2f GFLOPS)", gpuJson.optDouble("gpu_p50_us"), gpuJson.optDouble("gpu_gflops")), ACCENT_GREEN);
-            addKvRow(c, "Speedup vs CPU", String.format(Locale.US, "%.2fx", gpuJson.optDouble("speedup")), t.accent);
-        }
-    }
-
-    private void renderNpuAndCompiler() {
-        PersonaTheme t = theme();
-        if (npuJson != null) {
-            LinearLayout card = addCard("Samsung ENN NPU (/dev/vertex10)");
-            addKvRow(card, "ENN Version", npuJson.optString("version"), t.textPrimary);
-            addKvRow(card, "EnnInitialize()", npuJson.optBoolean("initialized") ? "SUCCESS (0)" : "FAILED",
-                    npuJson.optBoolean("initialized") ? ACCENT_GREEN : ACCENT_RED);
-            addKvRow(card, "SRIB .nnc Execute", npuJson.optBoolean("executed") + " (" + npuJson.optDouble("exec_ms") + " ms)",
-                    npuJson.optBoolean("executed") ? ACCENT_GREEN : ACCENT_RED);
-        }
-        if (customEnnJson != null && customEnnJson.has("probes")) {
-            LinearLayout card = addCard("Synthesized TargetHw ENNC Probe");
-            JSONArray ps = customEnnJson.optJSONArray("probes");
-            for (int i = 0; i < ps.length(); i++) {
-                JSONObject p = ps.optJSONObject(i);
-                addKvRow(card, p.optString("file"),
-                        "exists=" + p.optBoolean("exists") + " open=" + p.optBoolean("opened")
-                                + " exec=" + p.optBoolean("executed") + " (" + p.optString("ret_name", "-") + ")",
-                        p.optBoolean("executed") ? ACCENT_GREEN : ACCENT_AMBER);
-                if (!p.optString("error").isEmpty()) addSubNote(card, p.optString("error"));
-            }
-        }
-        if (compilerJson != null && compilerJson.optBoolean("ok")) {
-            LinearLayout card = addCard("ExyNova IR v1 · Heterogeneous Trace");
-            addKvRow(card, "Total Latency", compilerJson.optDouble("total_us") + " us", t.accent);
-            JSONArray trs = compilerJson.optJSONArray("traces");
-            for (int i = 0; i < trs.length(); i++) {
-                JSONObject tr = trs.optJSONObject(i);
-                addKvRow(card, tr.optString("node"), tr.optString("actual") + " · " + tr.optDouble("us") + " us", ACCENT_GREEN);
-            }
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // Gateway Chat + Helpers
-    // -------------------------------------------------------------------------
-    private void runGatewayChat(String prompt, PersonaTheme activeP) {
-        String gwUrl = prefs.getString("gw_url", "http://127.0.0.1:8080/v1/chat/completions");
-        String gwKey = prefs.getString("gw_key", "");
-        String gwModel = prefs.getString("gw_model", "gpt-4o-mini");
-        String sysPrompt = buildSystemPromptWithSkills(activeP);
-        long t0 = System.nanoTime();
-        String thoughtText = "Gateway: " + gwUrl + " (" + gwModel + ")";
-        String replyText, meta;
-        HttpURLConnection conn = null;
-        try {
-            conn = (HttpURLConnection) new URL(gwUrl).openConnection();
-            conn.setRequestMethod("POST");
-            conn.setConnectTimeout(10000);
-            conn.setReadTimeout(30000);
-            conn.setDoOutput(true);
-            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-            boolean isAnth = gwUrl.contains("anthropic") || gwUrl.endsWith("/messages");
-            if (!gwKey.isEmpty()) {
-                if (isAnth) {
-                    conn.setRequestProperty("x-api-key", gwKey);
-                    conn.setRequestProperty("anthropic-version", "2023-06-01");
-                } else {
-                    conn.setRequestProperty("Authorization", "Bearer " + gwKey);
-                }
-            }
-            JSONObject payload = new JSONObject();
-            payload.put("model", gwModel);
-            JSONArray msgs = new JSONArray();
-            if (!isAnth) msgs.put(new JSONObject().put("role", "system").put("content", sysPrompt));
-            else { payload.put("max_tokens", 512); payload.put("system", sysPrompt); }
-            msgs.put(new JSONObject().put("role", "user").put("content", prompt));
-            payload.put("messages", msgs);
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
-            }
-            int code = conn.getResponseCode();
-            InputStream is = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
-            StringBuilder sb = new StringBuilder();
-            if (is != null) {
-                try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
-                    String line;
-                    while ((line = br.readLine()) != null) sb.append(line).append('\n');
-                }
-            }
-            replyText = sb.toString().trim();
-            JSONObject rj = safeParseJson(replyText);
-            JSONArray ch = rj.optJSONArray("choices");
-            if (ch != null && ch.length() > 0) {
-                JSONObject m0 = ch.optJSONObject(0).optJSONObject("message");
-                if (m0 != null) replyText = m0.optString("content", replyText);
-            }
-            meta = String.format(Locale.US, "HTTP %d · %.0f ms", code, (System.nanoTime() - t0) / 1e6);
-        } catch (Throwable err) {
-            replyText = "Gateway Fehler: " + err.getMessage();
-            meta = "Failed";
-        } finally {
-            if (conn != null) conn.disconnect();
-        }
-        ChatMessage reply = new ChatMessage(false, "Gateway", thoughtText, gwModel, replyText, meta);
-        runOnUiThread(() -> {
-            chatBusy = false;
-            chatMessages.add(reply);
-            renderContent(false);
-        });
-    }
-
-    private void showGatewayConfigDialog() {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(18), dp(12), dp(18), dp(6));
-        EditText urlEt = new EditText(this);
-        urlEt.setText(prefs.getString("gw_url", "http://127.0.0.1:8080/v1/chat/completions"));
-        EditText keyEt = new EditText(this);
-        keyEt.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        keyEt.setText(prefs.getString("gw_key", ""));
-        EditText modelEt = new EditText(this);
-        modelEt.setText(prefs.getString("gw_model", "gpt-4o-mini"));
-        box.addView(makeLabel("Gateway URL")); box.addView(urlEt);
-        box.addView(makeLabel("API Key")); box.addView(keyEt);
-        box.addView(makeLabel("Model")); box.addView(modelEt);
-        new AlertDialog.Builder(this).setTitle("Gateway Config").setView(box)
-                .setPositiveButton("Speichern", (d, w) -> {
-                    prefs.edit().putString("gw_url", urlEt.getText().toString().trim())
-                            .putString("gw_key", keyEt.getText().toString().trim())
-                            .putString("gw_model", modelEt.getText().toString().trim()).apply();
-                    renderContent(false);
-                }).setNegativeButton("Abbrechen", null).show();
-    }
-
-    private View buildMessageView(ChatMessage msg, PersonaTheme t) {
+    private void addUserBubble(String text) {
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        wlp.bottomMargin = dp(8);
-        wrap.setLayoutParams(wlp);
+        wrap.setGravity(Gravity.END);
 
-        LinearLayout bubble = new LinearLayout(this);
-        bubble.setOrientation(LinearLayout.VERTICAL);
-        bubble.setBackground(makeRounded(msg.isUser ? t.userBubbleBg : t.assistantBubbleBg, t.border, t.pillComposer ? 16 : 10));
-        bubble.setPadding(dp(12), dp(10), dp(12), dp(10));
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextColor(th().textMain);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        tv.setPadding(dp(14), dp(10), dp(14), dp(10));
+        tv.setBackgroundDrawable(pillBg(th().userBubble, th().border, 16));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = dp(44);
+        lp.bottomMargin = dp(8);
+        wrap.addView(tv, lp);
 
-        LinearLayout top = new LinearLayout(this);
-        top.setOrientation(LinearLayout.HORIZONTAL);
-        top.setPadding(0, 0, 0, dp(4));
-        TextView roleTv = new TextView(this);
-        roleTv.setText(msg.isUser ? (t.terminalPrompt ? "user@a56:~$" : "DU")
-                : (t.label.toUpperCase(Locale.US) + " · " + msg.modeLabel));
-        roleTv.setTextColor(msg.isUser ? t.textMuted : t.accent);
-        roleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
-        roleTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        roleTv.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        top.addView(roleTv);
-
-        if (!msg.isUser && t.showStepBadge && !msg.stepBadge.isEmpty()) {
-            TextView st = new TextView(this);
-            st.setText(msg.stepBadge);
-            st.setTextColor(t.canvasBg);
-            st.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
-            st.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-            st.setBackground(makeRounded(t.accent, t.accent, 6));
-            st.setPadding(dp(6), dp(2), dp(6), dp(2));
-            top.addView(st);
-        }
-        bubble.addView(top);
-
-        if (!msg.isUser && t.showThoughtBlock && !msg.thought.isEmpty()) {
-            LinearLayout tb = new LinearLayout(this);
-            tb.setOrientation(LinearLayout.VERTICAL);
-            tb.setBackground(makeRounded(t.surfaceAltBg, t.accent, 8));
-            tb.setPadding(dp(8), dp(6), dp(8), dp(6));
-            TextView th = new TextView(this);
-            th.setText("Thought Process: " + msg.thought);
-            th.setTextColor(t.textMuted);
-            th.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
-            th.setTypeface(Typeface.MONOSPACE);
-            tb.addView(th);
-            bubble.addView(tb);
-        }
-
-        String[] parts = msg.body.split("```");
-        for (int i = 0; i < parts.length; i++) {
-            String seg = parts[i].trim();
-            if (seg.isEmpty()) continue;
-            boolean code = (i % 2 == 1);
-            TextView tv = new TextView(this);
-            if (code) {
-                int nl = seg.indexOf('\n');
-                if (nl > 0 && nl < 16) seg = seg.substring(nl + 1);
-                tv.setText(seg);
-                tv.setTextColor(t.accent);
-                tv.setTypeface(Typeface.MONOSPACE);
-                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-                tv.setBackground(makeRounded(t.surfaceAltBg, t.border, 6));
-                tv.setPadding(dp(8), dp(6), dp(8), dp(6));
-            } else {
-                tv.setText(seg);
-                tv.setTextColor(t.textPrimary);
-                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-            }
-            bubble.addView(tv);
-        }
-
-        if (!msg.meta.isEmpty()) {
-            TextView m = new TextView(this);
-            m.setText(msg.meta);
-            m.setTextColor(t.textMuted);
-            m.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
-            m.setTypeface(Typeface.MONOSPACE);
-            m.setPadding(0, dp(5), 0, 0);
-            bubble.addView(m);
-        }
-        wrap.addView(bubble);
-        return wrap;
+        chatMessages.addView(wrap);
+        chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
     }
 
-    private void addMetricBarRow(LinearLayout card, String label, double fraction, int barColor) {
-        PersonaTheme t = theme();
-        TextView lbl = new TextView(this);
-        lbl.setText(label);
-        lbl.setTextColor(t.textPrimary);
-        lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        lbl.setTypeface(Typeface.MONOSPACE);
-        lbl.setPadding(0, dp(4), 0, dp(2));
-        card.addView(lbl);
-
-        LinearLayout track = new LinearLayout(this);
-        track.setOrientation(LinearLayout.HORIZONTAL);
-        track.setBackground(makeRounded(t.surfaceAltBg, t.border, 5));
-        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(10));
-        tp.bottomMargin = dp(4);
-        track.setLayoutParams(tp);
-
-        float weight = (float) Math.max(0.05, Math.min(1.0, fraction));
-        View fill = new View(this);
-        fill.setBackground(makeRounded(barColor, barColor, 5));
-        fill.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, weight));
-
-        View rest = new View(this);
-        rest.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f - weight));
-
-        track.addView(fill);
-        track.addView(rest);
-        card.addView(track);
-    }
-
-    private void showInstallSkillDialog() {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(18), dp(12), dp(18), dp(6));
-        EditText idEt = new EditText(this); idEt.setHint("skill-id");
-        EditText nameEt = new EditText(this); nameEt.setHint("Name");
-        EditText promptEt = new EditText(this); promptEt.setHint("Anweisung...");
-        box.addView(idEt); box.addView(nameEt); box.addView(promptEt);
-        new AlertDialog.Builder(this).setTitle("Skill installieren").setView(box)
-                .setPositiveButton("Installieren", (d, w) -> {
-                    String sid = idEt.getText().toString().trim();
-                    String sname = nameEt.getText().toString().trim();
-                    String spr = promptEt.getText().toString().trim();
-                    if (sid.isEmpty()) sid = "custom-" + System.currentTimeMillis();
-                    if (sname.isEmpty()) sname = sid;
-                    skills.add(new SkillItem(sid, sname, "Custom", spr, spr, true, true));
-                    saveSkills();
-                    renderContent(true);
-                }).setNegativeButton("Abbrechen", null).show();
-    }
-
-    private void loadSkills() {
-        skills.clear();
-        skills.add(new SkillItem("exynos-npu-optimizer", "Exynos NPU Optimizer", "NPU / ENN 2.3.30",
-                "Nutzt persistente EnnBufferSet-Sessions auf /dev/vertex10 für 6 ms .nnc Inferenz.",
-                "Target ENN 2.3.30 S5E8855 persistent session.", prefs.getBoolean("skill_enabled_exynos-npu-optimizer", true), false));
-        skills.add(new SkillItem("vulkan-quant-architect", "Vulkan Q4_0 / Q8_0 / FP16 Architect", "GPU / Xclipse 540",
-                "Wählt optimale Wave64 SPIR-V Shader (Q4_0 für Speed, Q8_0 für Präzision).",
-                "Align to subgroup=64 and weight-cached Q4_0/Q8_0/FP16 dispatches.", prefs.getBoolean("skill_enabled_vulkan-quant-architect", true), false));
-        skills.add(new SkillItem("android-game-ai", "Android Flappy & Game AI", "NDK / Game AI",
-                "Hält 60–120 FPS über exynova_game_ai.h & NPU+GPU Pipelines.",
-                "Keep frame AI inference below 16 ms budget.", prefs.getBoolean("skill_enabled_android-game-ai", true), false));
-        skills.add(new SkillItem("nnc-model-porter", "TFLite -> ENNC Porter", "Compiler",
-                "Übersetzt .tflite nach .nnc mit Schema v211 & TargetHw-Analyse.",
-                "Validate FlatBuffer vtable & TargetHw slot 9.", prefs.getBoolean("skill_enabled_nnc-model-porter", true), false));
-    }
-
-    private void saveSkills() {
-        SharedPreferences.Editor ed = prefs.edit();
-        for (SkillItem s : skills) {
-            if (!s.custom) ed.putBoolean("skill_enabled_" + s.id, s.enabled);
-        }
-        ed.apply();
-    }
-
-    private int countEnabledSkills() {
-        int c = 0;
-        for (SkillItem s : skills) if (s.enabled) c++;
-        return c;
-    }
-
-    private String buildSystemPromptWithSkills(PersonaTheme p) {
-        StringBuilder sb = new StringBuilder();
-        sb.append("You are ").append(p.label).append(" on Galaxy A56 Exynos 1580.\n");
-        for (SkillItem s : skills) if (s.enabled) sb.append("- ").append(s.promptInjection).append("\n");
-        return sb.toString();
-    }
-
-    private LinearLayout addCard(String heading) {
-        PersonaTheme t = theme();
+    private TextView addBotBubble(String text, String meta) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(makeRounded(t.surfaceBg, t.border, 13));
-        card.setPadding(dp(13), dp(11), dp(13), dp(11));
+        card.setPadding(dp(14), dp(10), dp(14), dp(10));
+        card.setBackgroundDrawable(pillBg(th().botBubble, th().border, 16));
+
+        TextView body = new TextView(this);
+        body.setText(text);
+        body.setTextColor(th().textMain);
+        body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        body.setTypeface(th().serifBot ? Typeface.SERIF : Typeface.DEFAULT);
+        card.addView(body);
+
+        TextView foot = new TextView(this);
+        foot.setText(meta);
+        foot.setTextColor(th().textMuted);
+        foot.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        foot.setPadding(0, dp(6), 0, 0);
+        card.addView(foot);
+
+        card.setOnLongClickListener(v -> {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("ExyNova Chat", body.getText()));
+                Toast.makeText(this, "Antwort kopiert", Toast.LENGTH_SHORT).show();
+            }
+            return true;
+        });
+
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(9);
-        card.setLayoutParams(lp);
-        TextView h = new TextView(this);
-        h.setText(heading.toUpperCase(Locale.US));
-        h.setTextColor(t.accent);
-        h.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        h.setTypeface(t.serifHeader ? Typeface.SERIF : Typeface.DEFAULT_BOLD, Typeface.BOLD);
-        h.setPadding(0, 0, 0, dp(6));
-        card.addView(h);
-        contentStack.addView(card);
-        return card;
+        lp.rightMargin = dp(24);
+        lp.bottomMargin = dp(10);
+        chatMessages.addView(card, lp);
+        chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
+        return body;
     }
 
-    private void addKvRow(LinearLayout card, String k, String v, int vc) {
-        PersonaTheme t = theme();
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(0, dp(3), 0, dp(3));
-        TextView kt = new TextView(this);
-        kt.setText(k); kt.setTextColor(t.textMuted); kt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        kt.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.85f));
-        TextView vt = new TextView(this);
-        vt.setText(v); vt.setTextColor(vc); vt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        vt.setTypeface(Typeface.MONOSPACE); vt.setGravity(Gravity.END);
-        vt.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.35f));
-        row.addView(kt); row.addView(vt); card.addView(row);
+    private String formatPromptForModel(String userText) {
+        String name = selectedModelPath.isEmpty() ? "" : new File(selectedModelPath).getName();
+        boolean isChatMl = !name.isEmpty() && !name.startsWith("stories");
+        if (!isChatMl) {
+            return userText;
+        }
+        String sys = activeSkillPrompt.isEmpty()
+                ? "Du bist ExyNova, ein präziser deutscher KI-Assistent auf dem Samsung Galaxy A56."
+                : activeSkillPrompt;
+        return "<|im_start|>system\n" + sys + "<|im_end|>\n"
+                + "<|im_start|>user\n" + userText + "<|im_end|>\n"
+                + "<|im_start|>assistant\n";
     }
 
-    private void addSubNote(LinearLayout card, String note) {
-        PersonaTheme t = theme();
-        TextView tv = new TextView(this);
-        tv.setText(note); tv.setTextColor(t.textMuted);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
-        tv.setTypeface(Typeface.MONOSPACE);
-        tv.setBackgroundColor(t.surfaceAltBg);
-        tv.setPadding(dp(8), dp(5), dp(8), dp(5));
-        card.addView(tv);
+    private void sendChatMessage(String userText) {
+        sendChatMessage(userText, 72);
     }
 
-    private EditText makeStyledInput(String text, PersonaTheme t) {
-        EditText et = new EditText(this);
-        et.setText(text);
-        et.setTextColor(t.textPrimary);
-        et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        et.setTypeface(Typeface.MONOSPACE);
-        et.setBackground(makeRounded(t.surfaceAltBg, t.border, 8));
-        et.setPadding(dp(10), dp(7), dp(10), dp(7));
-        et.setSingleLine(true);
-        return et;
+    private void sendChatMessage(String userText, final int maxTokens) {
+        addUserBubble(userText);
+        final TextView pending = addBotBubble("Denkt nach auf Vulkan Xclipse 540...", "Inferenz läuft");
+        final String formattedPrompt = formatPromptForModel(userText);
+        final String modelCopy = selectedModelPath;
+        final int qCopy = selectedQuant;
+
+        worker.execute(() -> {
+            try {
+                String raw = ExyNovaNative.nativeRunLlmModelJson(
+                        modelCopy, formattedPrompt, maxTokens, 0.2f, qCopy, false);
+                JSONObject j = new JSONObject(raw);
+                if (!j.optBoolean("ok", false)) {
+                    String err = j.optString("error", "Unbekannter Fehler");
+                    runOnUiThread(() -> {
+                        pending.setText("Fehler: " + err);
+                        Log.i(TAG, "CHAT_DONE");
+                    });
+                    return;
+                }
+                String gen = j.optString("text", "").trim();
+                gen = gen.replace("<|im_end|>", "").replace("<|endoftext|>", "").trim();
+                final String finalGen = gen.isEmpty() ? "(Keine Tokens generiert)" : gen;
+                final double tps = j.optDouble("tokens_per_sec", 0.0);
+                final int toks = j.optInt("tokens_generated", 0);
+                final double decMs = j.optDouble("decode_ms", 0.0);
+                final String qName = j.optString("quant", "Q4_0");
+                final boolean vk = j.optBoolean("used_vulkan_gpu", false);
+                runOnUiThread(() -> {
+                    pending.setText(finalGen);
+                    LinearLayout parent = (LinearLayout) pending.getParent();
+                    if (parent != null && parent.getChildCount() > 1) {
+                        TextView foot = (TextView) parent.getChildAt(1);
+                        foot.setText(String.format(Locale.US,
+                                "%.2f tok/s · %d Tokens · %.0f ms · %s %s",
+                                tps, toks, decMs, vk ? "Vulkan GPU" : "CPU", qName));
+                    }
+                    chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
+                    Log.i(TAG, "CHAT_DONE");
+                });
+            } catch (Throwable e) {
+                runOnUiThread(() -> {
+                    pending.setText("Fehler: " + e.getMessage());
+                    Log.i(TAG, "CHAT_DONE");
+                });
+            }
+        });
     }
 
-    private Button makeCompactBtn(String txt, View.OnClickListener l) {
-        Button b = new Button(this);
-        b.setText(txt);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
-        b.setMinHeight(0);
-        b.setMinimumHeight(0);
-        b.setPadding(dp(10), dp(5), dp(10), dp(5));
-        b.setOnClickListener(l);
-        return b;
+    private void runDynamicNpuProof() {
+        npuProofBox.setText("Führe 2 reale Szenen auf /dev/vertex10 aus...");
+        worker.execute(() -> {
+            try {
+                String raw = ExyNovaNative.nativeVerifyNpuDynamicJson(DEFAULT_NNC);
+                JSONObject j = new JSONObject(raw);
+                boolean ok = j.optBoolean("ok", false);
+                String text = String.format(Locale.US,
+                        "Ergebnis: %s\n"
+                        + "NPU-Knoten: %s (%d Bytes Input -> %d Bytes Output)\n"
+                        + "Szene A (Objekt oben)  : %.2f ms · Hash %s · Schwerpunkt Y=%.3f\n"
+                        + "Szene B (Objekt unten) : %.2f ms · Hash %s · Schwerpunkt Y=%.3f\n"
+                        + "Mittlerer Bild-Unterschied: %.5f  (Differieren=%s)",
+                        ok ? "ECHTE NPU-BERECHNUNG BEWIESEN" : ("Fehlgeschlagen: " + j.optString("error")),
+                        j.optString("device", "/dev/vertex10"),
+                        j.optInt("in_bytes", 0),
+                        j.optInt("out_bytes", 0),
+                        j.optDouble("exec_a_ms", 0.0),
+                        j.optString("out_fnv1a_a", "-"),
+                        j.optDouble("centroid_a", 0.5),
+                        j.optDouble("exec_b_ms", 0.0),
+                        j.optString("out_fnv1a_b", "-"),
+                        j.optDouble("centroid_b", 0.5),
+                        j.optDouble("mean_abs_diff", 0.0),
+                        j.optBoolean("outputs_differ", false) ? "JA" : "NEIN");
+                runOnUiThread(() -> npuProofBox.setText(text));
+            } catch (Throwable e) {
+                runOnUiThread(() -> npuProofBox.setText("Fehler: " + e.getMessage()));
+            }
+        });
     }
 
-    private Button makeSmallToggleBtn(String text, boolean sel, PersonaTheme t) {
-        Button b = makeCompactBtn(text, null);
-        b.setTypeface(Typeface.DEFAULT_BOLD);
-        b.setTextColor(sel ? t.canvasBg : t.textMuted);
-        b.setBackground(makeRounded(sel ? t.accent : t.surfaceAltBg, sel ? t.accent : t.border, 8));
-        return b;
+    private void runQuantBench() {
+        quantBenchBox.setText("Benchmark läuft auf Xclipse 540...");
+        quantBarsLayout.removeAllViews();
+        worker.execute(() -> {
+            try {
+                String raw = ExyNovaNative.nativeRunQuantBenchJson(512, 512, 15);
+                lastDiagJson = raw;
+                JSONObject j = new JSONObject(raw);
+                JSONArray arr = j.optJSONArray("results");
+                StringBuilder sb = new StringBuilder();
+                double maxUs = 1.0;
+                if (arr != null) {
+                    for (int i = 0; i < arr.length(); i++) {
+                        maxUs = Math.max(maxUs, arr.getJSONObject(i).optDouble("p50_us", 1.0));
+                    }
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject r = arr.getJSONObject(i);
+                        sb.append(String.format(Locale.US,
+                                "%-12s %7.1f µs  (%4.2fx Speedup · MaxErr %.4f)\n",
+                                r.optString("name"), r.optDouble("p50_us"),
+                                r.optDouble("speedup"), r.optDouble("max_err")));
+                    }
+                }
+                final double maxUsFinal = maxUs;
+                runOnUiThread(() -> {
+                    quantBenchBox.setText(sb.toString().trim());
+                    if (arr != null) {
+                        for (int i = 0; i < arr.length(); i++) {
+                            JSONObject r = arr.optJSONObject(i);
+                            if (r == null) continue;
+                            double us = r.optDouble("p50_us", 0.0);
+                            double sp = r.optDouble("speedup", 1.0);
+                            String nm = r.optString("name");
+                            int col = nm.contains("Q4") ? C_GREEN : (nm.contains("Q8") ? C_CYAN : C_AMBER);
+                            addMetricBar(quantBarsLayout, nm, us / maxUsFinal,
+                                    String.format(Locale.US, "%.1f µs (%.2fx)", us, sp), col);
+                        }
+                    }
+                });
+            } catch (Throwable e) {
+                runOnUiThread(() -> quantBenchBox.setText("Fehler: " + e.getMessage()));
+            }
+        });
     }
 
-    private Button makePresetBtn(String text, PersonaTheme t) {
-        Button b = makeCompactBtn(text, null);
-        b.setTypeface(Typeface.MONOSPACE);
-        b.setTextColor(t.accent);
-        b.setBackground(makeRounded(t.surfaceAltBg, t.border, 8));
-        return b;
+    private void runCustomNncTest() {
+        customNncBox.setText("Teste TargetHw=1/2 .nnc FlatBuffer gegen Samsung ENN...");
+        worker.execute(() -> {
+            try {
+                String nncDir = new File(extDir(), "valid_add_cpu_hw1.nnc").isFile()
+                        ? extDir().getAbsolutePath() : "/data/local/tmp";
+                String raw = ExyNovaNative.nativeTestEnnCustomGraphsJson(nncDir);
+                JSONObject j = new JSONObject(raw);
+                JSONArray arr = j.optJSONArray("probes");
+                StringBuilder sb = new StringBuilder();
+                if (arr != null) {
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject p = arr.getJSONObject(i);
+                        if (!p.optBoolean("exists", false)) continue;
+                        sb.append(String.format(Locale.US,
+                                "%s -> open:%s  exec:%s  (%s)\n",
+                                p.optString("file"),
+                                p.optBoolean("opened") ? "OK" : "FAIL",
+                                p.optBoolean("executed") ? "OK" : "FAIL",
+                                p.optString("error", p.optString("ret_name", ""))));
+                    }
+                }
+                final String out = sb.length() == 0
+                        ? "Keine .nnc-Testdateien unter /data/local/tmp gefunden." : sb.toString().trim();
+                runOnUiThread(() -> customNncBox.setText(out));
+            } catch (Throwable e) {
+                runOnUiThread(() -> customNncBox.setText("Fehler: " + e.getMessage()));
+            }
+        });
     }
 
-    private TextView makeFieldCaption(String text, PersonaTheme t) {
-        TextView tv = new TextView(this);
-        tv.setText(text); tv.setTextColor(t.textMuted);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        tv.setPadding(0, dp(6), 0, dp(2));
-        return tv;
+    private void runTfliteConvertTest() {
+        customNncBox.setText("Konvertiere " + DEFAULT_TFLITE + " -> .nnc...");
+        worker.execute(() -> {
+            try {
+                String outPath = new File(getFilesDir(), "mlcata_converted.nnc").getAbsolutePath();
+                String raw = ExyNovaNative.nativeConvertTfliteToNncJson(DEFAULT_TFLITE, outPath, true);
+                JSONObject j = new JSONObject(raw);
+                String txt = String.format(Locale.US,
+                        "TFLite Konverter: %s\nGröße: %d B -> %d B\nENN Open: %s · Exec: %s\nHinweis: %s",
+                        j.optBoolean("ok") ? "OK" : "Fehler",
+                        j.optInt("input_bytes", 0), j.optInt("output_bytes", 0),
+                        j.optBoolean("npu_opened") ? "OK" : "Abgelehnt",
+                        j.optBoolean("npu_executed") ? "OK" : "Abgelehnt",
+                        j.optString("run_error", j.optString("summary", "")));
+                runOnUiThread(() -> customNncBox.setText(txt));
+            } catch (Throwable e) {
+                runOnUiThread(() -> customNncBox.setText("Fehler: " + e.getMessage()));
+            }
+        });
     }
 
-    private TextView makeLabel(String text) {
-        TextView tv = new TextView(this);
-        tv.setText(text); tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
-        return tv;
+    private void runGamesBenchmark() {
+        gamesBenchStatus.setText("Benchmark läuft (Flappy AI 4 Modi + Neon Swarm 128x KI)...");
+        gamesBarsLayout.removeAllViews();
+        worker.execute(() -> {
+            try {
+                String raw = ExyNovaNative.nativeBenchGamesJson(25, DEFAULT_NNC);
+                JSONObject j = new JSONObject(raw);
+                JSONArray fl = j.optJSONArray("flappy");
+                JSONArray sw = j.optJSONArray("neon_swarm");
+                double maxMs = 1.0;
+                if (fl != null) {
+                    for (int i = 0; i < fl.length(); i++) {
+                        maxMs = Math.max(maxMs, fl.getJSONObject(i).optDouble("mean_total_ms", 1.0));
+                    }
+                }
+                if (sw != null) {
+                    for (int i = 0; i < sw.length(); i++) {
+                        maxMs = Math.max(maxMs, sw.getJSONObject(i).optDouble("mean_total_ms", 1.0));
+                    }
+                }
+                final double capMs = maxMs;
+                runOnUiThread(() -> {
+                    gamesBenchStatus.setText("25 Frames je Modus auf echter Hardware gemessen:");
+                    if (fl != null) {
+                        for (int i = 0; i < fl.length(); i++) {
+                            JSONObject o = fl.optJSONObject(i);
+                            if (o == null) continue;
+                            double ms = o.optDouble("mean_total_ms", 0.0);
+                            double hz = o.optDouble("hz", 0.0);
+                            addMetricBar(gamesBarsLayout, "Flappy · " + o.optString("mode"),
+                                    ms / capMs, String.format(Locale.US, "%.2f ms (%.0f Hz)", ms, hz), C_CYAN);
+                        }
+                    }
+                    if (sw != null) {
+                        for (int i = 0; i < sw.length(); i++) {
+                            JSONObject o = sw.optJSONObject(i);
+                            if (o == null) continue;
+                            double ms = o.optDouble("mean_total_ms", 0.0);
+                            double hz = o.optDouble("hz", 0.0);
+                            addMetricBar(gamesBarsLayout, "Swarm · " + o.optString("mode"),
+                                    ms / capMs, String.format(Locale.US, "%.2f ms (%.0f Hz)", ms, hz), C_GREEN);
+                        }
+                    }
+                });
+            } catch (Throwable e) {
+                runOnUiThread(() -> gamesBenchStatus.setText("Fehler: " + e.getMessage()));
+            }
+        });
     }
 
-    private int statusColor(String st) {
-        if ("EXECUTION_VERIFIED".equals(st) || "INITIALIZED".equals(st)) return ACCENT_GREEN;
-        if ("EXPERIMENTAL".equals(st) || "DETECTED".equals(st) || "ACCESSIBLE".equals(st)) return ACCENT_AMBER;
-        if ("ACCESS_DENIED".equals(st) || "UNSUPPORTED".equals(st)) return ACCENT_RED;
-        return theme().textPrimary;
-    }
-
-    private GradientDrawable makeRounded(int fill, int stroke, int radiusDp) {
-        GradientDrawable gd = new GradientDrawable();
-        gd.setColor(fill);
-        gd.setStroke(dp(1), stroke);
-        gd.setCornerRadius(dp(radiusDp));
-        return gd;
-    }
-
-    private GradientDrawable makeGradientCard(int c1, int c2, int stroke, int radiusDp) {
-        GradientDrawable gd = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{c1, c2});
-        gd.setStroke(dp(1), stroke);
-        gd.setCornerRadius(dp(radiusDp));
-        return gd;
-    }
-
-    private int dp(int v) {
-        return Math.round(v * getResources().getDisplayMetrics().density);
-    }
-
-    private static JSONObject safeParseJson(String raw) {
+    private void exportDiagnostics() {
         try {
-            if (raw != null && !raw.trim().isEmpty()) return new JSONObject(raw);
-        } catch (Throwable ignored) {}
-        JSONObject fb = new JSONObject();
-        try { fb.put("ok", false); fb.put("raw", raw == null ? "" : raw); } catch (Throwable ignored) {}
-        return fb;
+            File f = new File(getFilesDir(), "exynova_diag.json");
+            try (FileWriter fw = new FileWriter(f)) {
+                fw.write(lastDiagJson);
+            }
+            Toast.makeText(this, "Gespeichert: " + f.getAbsolutePath(), Toast.LENGTH_LONG).show();
+        } catch (Throwable e) {
+            Toast.makeText(this, "Export-Fehler: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+        }
     }
 
-    private static String escapeJsonStr(String s) {
-        if (s == null) return "";
-        return s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "");
+    private void openThemePicker() {
+        String[] items = new String[THEMES.length];
+        for (int i = 0; i < THEMES.length; i++) {
+            items[i] = THEMES[i].label + " — " + THEMES[i].subtitle;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Oberflächen-Design wählen")
+                .setItems(items, (d, which) -> {
+                    themeIdx = which;
+                    prefs.edit().putInt("theme_idx", themeIdx).apply();
+                    applyTheme();
+                })
+                .show();
+    }
+
+    private void openModelPickerDialog() {
+        List<File> files = listLocalExyllmFiles();
+        List<String> labels = new ArrayList<>();
+        final List<String> paths = new ArrayList<>();
+        labels.add("Eingebautes Demo-LM (1.2 MB)");
+        paths.add("");
+        for (File f : files) {
+            labels.add(String.format(Locale.US, "%s (%.1f MB)", f.getName(), f.length() / (1024.0 * 1024.0)));
+            paths.add(f.getAbsolutePath());
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Lokales KI-Modell wählen")
+                .setItems(labels.toArray(new String[0]), (d, which) -> {
+                    selectedModelPath = paths.get(which);
+                    prefs.edit().putString("model_path", selectedModelPath).apply();
+                    refreshChatModelLabel();
+                })
+                .show();
+    }
+
+    private void openSkillDialog() {
+        final String[][] skills = new String[][]{
+            {"Aus (Standard)", ""},
+            {"Erklärer (Alltags-Beispiele)", "Erkläre alles extrem einfach für Einsteiger mit Alltagsbeispielen auf Deutsch."},
+            {"Exynos Kernel-Engineer", "Antworte präzise zu Vulkan, SPIR-V, ENN .nnc und ARM64 auf dem Galaxy A56."},
+            {"Kurz-Coach", "Antworte in maximal 3 klaren Stichpunkten auf Deutsch."}
+        };
+        String[] labels = new String[skills.length];
+        for (int i = 0; i < skills.length; i++) labels[i] = skills[i][0];
+        new AlertDialog.Builder(this)
+                .setTitle("Chat-Skill aktivieren")
+                .setItems(labels, (d, which) -> {
+                    activeSkillName = skills[which][0];
+                    activeSkillPrompt = skills[which][1];
+                    prefs.edit().putString("skill_name", activeSkillName)
+                            .putString("skill_prompt", activeSkillPrompt).apply();
+                    refreshChatModelLabel();
+                })
+                .show();
+    }
+
+    private void addSectionTitle(LinearLayout parent, String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextColor(C_CYAN);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setPadding(0, dp(14), 0, dp(6));
+        parent.addView(tv);
+    }
+
+    private Button makeActionButton(String text, int accentCol) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setTextColor(Color.WHITE);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        b.setAllCaps(false);
+        b.setBackgroundDrawable(pillBg(Color.parseColor("#1E293B"), accentCol, 10));
+        b.setPadding(dp(10), dp(8), dp(10), dp(8));
+        return b;
+    }
+
+    private TextView makeOutputBox(String initial) {
+        TextView tv = new TextView(this);
+        tv.setText(initial);
+        tv.setTextColor(Color.parseColor("#E2E8F0"));
+        tv.setTypeface(Typeface.MONOSPACE);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        tv.setPadding(dp(12), dp(10), dp(12), dp(10));
+        tv.setBackgroundDrawable(pillBg(Color.parseColor("#0D1526"), Color.parseColor("#24324D"), 10));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(6);
+        tv.setLayoutParams(lp);
+        return tv;
+    }
+
+    private void addMetricBar(LinearLayout parent, String label, double ratio, String valText, int color) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setPadding(0, dp(3), 0, dp(3));
+
+        LinearLayout hdr = new LinearLayout(this);
+        hdr.setOrientation(LinearLayout.HORIZONTAL);
+        TextView l = new TextView(this);
+        l.setText(label);
+        l.setTextColor(Color.parseColor("#E2E8F0"));
+        l.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        hdr.addView(l, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView v = new TextView(this);
+        v.setText(valText);
+        v.setTextColor(color);
+        v.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        v.setTypeface(Typeface.MONOSPACE);
+        hdr.addView(v);
+        row.addView(hdr);
+
+        FrameLayout track = new FrameLayout(this);
+        track.setBackgroundDrawable(pillBg(Color.parseColor("#1E293B"), 0, 4));
+        View fill = new View(this);
+        fill.setBackgroundDrawable(pillBg(color, 0, 4));
+        float r = (float) Math.max(0.06, Math.min(1.0, ratio));
+        track.post(() -> {
+            int tw = track.getWidth();
+            if (tw > 0) {
+                fill.setLayoutParams(new FrameLayout.LayoutParams(
+                        Math.max(dp(10), Math.round(tw * r)), dp(7)));
+            }
+        });
+        track.addView(fill, new FrameLayout.LayoutParams(dp(40), dp(7)));
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(7));
+        tlp.topMargin = dp(2);
+        row.addView(track, tlp);
+        parent.addView(row);
     }
 }
