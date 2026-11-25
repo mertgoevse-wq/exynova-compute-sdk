@@ -1,0 +1,56 @@
+{
+  "project": "ExyNova Compute SDK",
+  "updated_at": "2026-11-25T17:15:00+01:00",
+  "branch": "main",
+  "current_phase": "Phase 4/5/6/7/8 — Core SDK, Compiler, Vulkan & ENN Backends kompiliert & Host-getestet",
+  "target_device": {
+    "model": "SM-A566B",
+    "soc": "Exynos 1580 (S5E8855 / erd8855)",
+    "os": "Android 17 (SDK 37)",
+    "adb_status": "disconnected_after_analysis"
+  },
+  "toolchain": {
+    "host_generator": "Visual Studio 17 2022 (x64)",
+    "android_ndk": "27.2.12479018",
+    "android_abi": "arm64-v8a",
+    "android_platform": "android-34",
+    "android_stl": "c++_static",
+    "ninja": "present",
+    "shader_tools": "glslc + spirv-val (NDK 27.2.12479018)"
+  },
+  "completed_tasks": [
+    "Merged feat/exynova-hardware-research into main",
+    "Reverse-engineered libenn_public_api_cpp.so (ENN_VERSION_2.3.30, 82 mangled symbols, struct offsets)",
+    "Verified NNAPI absence on Galaxy A56 Android 17",
+    "Built tools/nnc_inspect.py and parsed 3 real A56 ENNC/NCP v26 models",
+    "Compiled & spirv-val verified 6 GLSL compute shaders for Xclipse 540",
+    "Implemented VulkanComputeBackend and extended gpu_probe",
+    "Implemented ExyNova IR v1, Partitioner, .exyn binary artifact (CRC32), C11/C++17/JNI SDK",
+    "Implemented EnnNpuBackend (mangled ENN C++ ABI + NNAPI probe) and exynova_cli",
+    "Host build & CTest 4/4 passed; Android ARM64 build [20/20] succeeded"
+  ],
+  "open_tasks": [
+    "Reconnect Galaxy A56 via USB and run scripts/run_device_tests.ps1",
+    "Verify test_vulkan_compute, exynova_npu_probe, and exynova_cli bench on physical hardware",
+    "Build minimal Android Compose/JNI APK under android/ if ENN requires untrusted_app context"
+  ],
+  "build_status": {
+    "host_release": "PASS",
+    "android_arm64_release": "PASS (20/20)"
+  },
+  "test_status": {
+    "test_vulkan_probe": "PASS (38/38)",
+    "test_cpu_ref": "PASS",
+    "test_compiler_ir": "PASS (46/46)",
+    "test_sdk_e2e": "PASS (37/37)",
+    "spirv_val": "PASS (6/6 shaders)",
+    "nnc_inspect": "PASS (3/3 A56 models)",
+    "device_execution": "PENDING_USB_RECONNECT"
+  },
+  "blockers": [
+    "Galaxy A56 USB/ADB disconnected during final device-run step",
+    "No Vendor NNAPI HAL on Android 17 (SM-A566B)",
+    "SELinux Enforcing blocks direct /dev/vertex10 ioctl from shell/untrusted_app"
+  ],
+  "next_command": ".\\scripts\\run_device_tests.ps1"
+}
