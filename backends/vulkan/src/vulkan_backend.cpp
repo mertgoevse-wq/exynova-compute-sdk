@@ -52,6 +52,9 @@ void VulkanComputeBackend::shutdown() {
     caps_ = PhysicalDeviceCaps{};
 }
 
+void VulkanComputeBackend::clear_weight_cache() {
+}
+
 bool VulkanComputeBackend::is_initialized() const {
     return impl_ && impl_->initialized;
 }
@@ -90,6 +93,40 @@ bool VulkanComputeBackend::matmul(const float*, const float*, float*, uint32_t, 
     return false;
 }
 
+bool VulkanComputeBackend::rmsnorm(const float*, const float*, float*, uint32_t, uint32_t, float, double*, std::string* err, bool) {
+    set_error(err, "VulkanComputeBackend is not available on host");
+    return false;
+}
+
+bool VulkanComputeBackend::rope(const float*, float*, uint32_t, uint32_t, uint32_t, float, double*, std::string* err, uint32_t) {
+    set_error(err, "VulkanComputeBackend is not available on host");
+    return false;
+}
+
+bool VulkanComputeBackend::matvec_q8_0(const int32_t*, const float*, const float*, float*, uint32_t, uint32_t, double*, std::string* err, bool) {
+    set_error(err, "VulkanComputeBackend is not available on host");
+    return false;
+}
+
+bool VulkanComputeBackend::matvec_q4_0(const uint32_t*, const float*, const float*, float*, uint32_t, uint32_t, double*, std::string* err, bool) {
+    set_error(err, "VulkanComputeBackend is not available on host");
+    return false;
+}
+
+bool VulkanComputeBackend::matvec_f16(const uint32_t*, const float*, float*, uint32_t, uint32_t, double*, std::string* err, bool) {
+    set_error(err, "VulkanComputeBackend is not available on host");
+    return false;
+}
+
+bool VulkanComputeBackend::conv2d_nchw(const float*, const float*, const float*, float*,
+                                       uint32_t, uint32_t, uint32_t, uint32_t,
+                                       uint32_t, uint32_t, uint32_t,
+                                       uint32_t, uint32_t, uint32_t, uint32_t,
+                                       double*, std::string* err) {
+    set_error(err, "VulkanComputeBackend is not available on host");
+    return false;
+}
+
 #else  // EXYNOVA_ANDROID
 
 namespace {
@@ -101,6 +138,12 @@ enum class KernelId : uint32_t {
     Silu,
     Softmax,
     MatMul,
+    RMSNorm,
+    RoPE,
+    MatVecQ8_0,
+    MatVecQ4_0,
+    MatVecF16,
+    Conv2D,
 };
 
 struct KernelSpec {
@@ -124,6 +167,18 @@ KernelSpec get_kernel_spec(KernelId id) {
             return {spv::kShader_softmax, sizeof(spv::kShader_softmax), 2, 2 * sizeof(uint32_t)};
         case KernelId::MatMul:
             return {spv::kShader_matmul_f32, sizeof(spv::kShader_matmul_f32), 3, 3 * sizeof(uint32_t)};
+        case KernelId::RMSNorm:
+            return {spv::kShader_rmsnorm, sizeof(spv::kShader_rmsnorm), 3, 2 * sizeof(uint32_t)};
+        case KernelId::RoPE:
+            return {spv::kShader_rope_f32, sizeof(spv::kShader_rope_f32), 2, 5 * sizeof(uint32_t)};
+        case KernelId::MatVecQ8_0:
+            return {spv::kShader_matvec_q8_0, sizeof(spv::kShader_matvec_q8_0), 4, 2 * sizeof(uint32_t)};
+        case KernelId::MatVecQ4_0:
+            return {spv::kShader_matvec_q4_0, sizeof(spv::kShader_matvec_q4_0), 4, 2 * sizeof(uint32_t)};
+        case KernelId::MatVecF16:
+            return {spv::kShader_matvec_f16, sizeof(spv::kShader_matvec_f16), 3, 2 * sizeof(uint32_t)};
+        case KernelId::Conv2D:
+            return {spv::kShader_conv2d_f32, sizeof(spv::kShader_conv2d_f32), 4, 13 * sizeof(uint32_t)};
     }
     return {nullptr, 0, 0, 0};
 }
@@ -148,6 +203,7 @@ struct BufferBinding {
     const void*  upload_data   = nullptr;
     void*        download_data = nullptr;
     VkDeviceSize size_bytes    = 0;
+    bool         cache_upload  = false;
 };
 
 }  // namespace
@@ -168,10 +224,23 @@ struct VulkanComputeBackend::Impl {
     VkQueryPool                      query_pool           = VK_NULL_HANDLE;
     float                            timestamp_period_ns  = 0.0f;
     std::unordered_map<uint32_t, KernelPipeline> pipelines;
+    std::unordered_map<const void*, GpuBuffer>   weight_cache;
+    VkDeviceSize                                 cached_bytes = 0;
+
+    void clear_weight_cache() {
+        if (device != VK_NULL_HANDLE) {
+            for (auto& kv : weight_cache) {
+                destroy_buffer(kv.second);
+            }
+        }
+        weight_cache.clear();
+        cached_bytes = 0;
+    }
 
     void destroy_all() {
         if (device != VK_NULL_HANDLE) {
             vkDeviceWaitIdle(device);
+            clear_weight_cache();
             for (auto& kv : pipelines) {
                 KernelPipeline& kp = kv.second;
                 if (kp.pipeline != VK_NULL_HANDLE)
@@ -425,13 +494,34 @@ struct VulkanComputeBackend::Impl {
         }
 
         std::vector<GpuBuffer> gpu_bufs(binding_count);
+        std::vector<bool> is_cached(binding_count, false);
         auto cleanup_bufs = [&]() {
-            for (auto& b : gpu_bufs) {
-                destroy_buffer(b);
+            for (uint32_t i = 0; i < binding_count; ++i) {
+                if (!is_cached[i]) {
+                    destroy_buffer(gpu_bufs[i]);
+                }
             }
         };
 
         for (uint32_t i = 0; i < binding_count; ++i) {
+            if (bindings[i].cache_upload && bindings[i].upload_data && !bindings[i].download_data) {
+                auto it = weight_cache.find(bindings[i].upload_data);
+                if (it != weight_cache.end() && it->second.size == bindings[i].size_bytes) {
+                    gpu_bufs[i] = it->second;
+                    is_cached[i] = true;
+                    continue;
+                }
+                if (it != weight_cache.end()) {
+                    cached_bytes -= it->second.size;
+                    destroy_buffer(it->second);
+                    weight_cache.erase(it);
+                }
+                constexpr VkDeviceSize kMaxCacheBytes = 256ULL * 1024ULL * 1024ULL;
+                if (cached_bytes + bindings[i].size_bytes > kMaxCacheBytes) {
+                    clear_weight_cache();
+                }
+            }
+
             if (!create_buffer(bindings[i].size_bytes, gpu_bufs[i], err)) {
                 cleanup_bufs();
                 return false;
@@ -454,6 +544,12 @@ struct VulkanComputeBackend::Impl {
                     vkFlushMappedMemoryRanges(device, 1, &range);
                 }
                 vkUnmapMemory(device, gpu_bufs[i].memory);
+
+                if (bindings[i].cache_upload && !bindings[i].download_data) {
+                    weight_cache.emplace(bindings[i].upload_data, gpu_bufs[i]);
+                    cached_bytes += bindings[i].size_bytes;
+                    is_cached[i] = true;
+                }
             }
         }
 
@@ -796,6 +892,15 @@ void VulkanComputeBackend::shutdown() {
     caps_ = PhysicalDeviceCaps{};
 }
 
+void VulkanComputeBackend::clear_weight_cache() {
+    if (impl_ && impl_->initialized) {
+        if (impl_->device != VK_NULL_HANDLE) {
+            vkDeviceWaitIdle(impl_->device);
+        }
+        impl_->clear_weight_cache();
+    }
+}
+
 bool VulkanComputeBackend::is_initialized() const {
     return impl_ && impl_->initialized;
 }
@@ -935,6 +1040,226 @@ bool VulkanComputeBackend::matmul(const float* a, const float* b, float* c,
     const uint32_t gy = (M + 15u) / 16u;
     return impl_->dispatch_kernel(KernelId::MatMul, bindings, 3,
                                   pc, sizeof(pc), gx, gy, 1, gpu_us, err);
+}
+
+bool VulkanComputeBackend::rmsnorm(const float* x, const float* weight, float* out,
+                                   uint32_t rows, uint32_t cols, float eps,
+                                   double* gpu_us, std::string* err, bool cache_weights) {
+    if (rows == 0 || cols == 0) {
+        if (gpu_us) *gpu_us = 0.0;
+        return true;
+    }
+    if (!x || !weight || !out) {
+        set_error(err, "Null pointer passed to VulkanComputeBackend::rmsnorm");
+        return false;
+    }
+    const VkDeviceSize bytes_x = static_cast<VkDeviceSize>(rows) * cols * sizeof(float);
+    const VkDeviceSize bytes_w = static_cast<VkDeviceSize>(cols) * sizeof(float);
+    struct PushConst {
+        uint32_t cols;
+        float eps;
+    } pc{cols, eps};
+    const BufferBinding bindings[3] = {
+        {x, nullptr, bytes_x, false},
+        {weight, nullptr, bytes_w, cache_weights},
+        {nullptr, out, bytes_x, false},
+    };
+    return impl_->dispatch_kernel(KernelId::RMSNorm, bindings, 3,
+                                  &pc, sizeof(pc), rows, 1, 1, gpu_us, err);
+}
+
+bool VulkanComputeBackend::rope(const float* in, float* out,
+                                uint32_t num_heads, uint32_t head_dim, uint32_t pos,
+                                float theta_base, double* gpu_us, std::string* err,
+                                uint32_t rope_mode) {
+    if (num_heads == 0 || head_dim == 0) {
+        if (gpu_us) *gpu_us = 0.0;
+        return true;
+    }
+    if (!in || !out) {
+        set_error(err, "Null pointer passed to VulkanComputeBackend::rope");
+        return false;
+    }
+    const uint32_t half_dim = head_dim / 2u;
+    if (half_dim == 0) {
+        std::memcpy(out, in, static_cast<size_t>(num_heads) * sizeof(float));
+        if (gpu_us) *gpu_us = 0.0;
+        return true;
+    }
+    const VkDeviceSize bytes = static_cast<VkDeviceSize>(num_heads) * head_dim * sizeof(float);
+    struct PushConst {
+        uint32_t num_heads;
+        uint32_t head_dim;
+        uint32_t pos;
+        float theta_base;
+        uint32_t rope_mode;
+    } pc{num_heads, head_dim, pos, theta_base, rope_mode};
+    const BufferBinding bindings[2] = {
+        {in, nullptr, bytes, false},
+        {nullptr, out, bytes, false},
+    };
+    const uint32_t gx = (num_heads * half_dim + 255u) / 256u;
+    return impl_->dispatch_kernel(KernelId::RoPE, bindings, 2,
+                                  &pc, sizeof(pc), gx, 1, 1, gpu_us, err);
+}
+
+bool VulkanComputeBackend::matvec_q8_0(const int32_t* packed_i8, const float* scales,
+                                       const float* x, float* y,
+                                       uint32_t M, uint32_t K,
+                                       double* gpu_us, std::string* err,
+                                       bool cache_weights) {
+    if (M == 0 || K == 0) {
+        if (gpu_us) *gpu_us = 0.0;
+        return true;
+    }
+    if (!packed_i8 || !scales || !x || !y) {
+        set_error(err, "Null pointer passed to VulkanComputeBackend::matvec_q8_0");
+        return false;
+    }
+    if (K % 32u != 0u) {
+        set_error(err, "VulkanComputeBackend::matvec_q8_0 requires K to be a multiple of 32");
+        return false;
+    }
+    const VkDeviceSize bytes_w = static_cast<VkDeviceSize>(M) * (K / 4u) * sizeof(int32_t);
+    const VkDeviceSize bytes_s = static_cast<VkDeviceSize>(M) * (K / 32u) * sizeof(float);
+    const VkDeviceSize bytes_x = static_cast<VkDeviceSize>(K) * sizeof(float);
+    const VkDeviceSize bytes_y = static_cast<VkDeviceSize>(M) * sizeof(float);
+    const uint32_t pc[2] = {M, K};
+    const BufferBinding bindings[4] = {
+        {packed_i8, nullptr, bytes_w, cache_weights},
+        {scales, nullptr, bytes_s, cache_weights},
+        {x, nullptr, bytes_x, false},
+        {nullptr, y, bytes_y, false},
+    };
+    return impl_->dispatch_kernel(KernelId::MatVecQ8_0, bindings, 4,
+                                  pc, sizeof(pc), M, 1, 1, gpu_us, err);
+}
+
+bool VulkanComputeBackend::matvec_q4_0(const uint32_t* packed_q4, const float* scales,
+                                       const float* x, float* y,
+                                       uint32_t M, uint32_t K,
+                                       double* gpu_us, std::string* err,
+                                       bool cache_weights) {
+    if (M == 0 || K == 0) {
+        if (gpu_us) *gpu_us = 0.0;
+        return true;
+    }
+    if (!packed_q4 || !scales || !x || !y) {
+        set_error(err, "Null pointer passed to VulkanComputeBackend::matvec_q4_0");
+        return false;
+    }
+    if (K % 32u != 0u) {
+        set_error(err, "VulkanComputeBackend::matvec_q4_0 requires K to be a multiple of 32");
+        return false;
+    }
+    const VkDeviceSize bytes_w = static_cast<VkDeviceSize>(M) * (K / 8u) * sizeof(uint32_t);
+    const VkDeviceSize bytes_s = static_cast<VkDeviceSize>(M) * (K / 32u) * sizeof(float);
+    const VkDeviceSize bytes_x = static_cast<VkDeviceSize>(K) * sizeof(float);
+    const VkDeviceSize bytes_y = static_cast<VkDeviceSize>(M) * sizeof(float);
+    const uint32_t pc[2] = {M, K};
+    const BufferBinding bindings[4] = {
+        {packed_q4, nullptr, bytes_w, cache_weights},
+        {scales, nullptr, bytes_s, cache_weights},
+        {x, nullptr, bytes_x, false},
+        {nullptr, y, bytes_y, false},
+    };
+    return impl_->dispatch_kernel(KernelId::MatVecQ4_0, bindings, 4,
+                                  pc, sizeof(pc), M, 1, 1, gpu_us, err);
+}
+
+bool VulkanComputeBackend::matvec_f16(const uint32_t* packed_f16x2,
+                                      const float* x, float* y,
+                                      uint32_t M, uint32_t K,
+                                      double* gpu_us, std::string* err,
+                                      bool cache_weights) {
+    if (M == 0 || K == 0) {
+        if (gpu_us) *gpu_us = 0.0;
+        return true;
+    }
+    if (!packed_f16x2 || !x || !y) {
+        set_error(err, "Null pointer passed to VulkanComputeBackend::matvec_f16");
+        return false;
+    }
+    if (K % 2u != 0u) {
+        set_error(err, "VulkanComputeBackend::matvec_f16 requires K to be even");
+        return false;
+    }
+    const VkDeviceSize bytes_w = static_cast<VkDeviceSize>(M) * (K / 2u) * sizeof(uint32_t);
+    const VkDeviceSize bytes_x = static_cast<VkDeviceSize>(K) * sizeof(float);
+    const VkDeviceSize bytes_y = static_cast<VkDeviceSize>(M) * sizeof(float);
+    const uint32_t pc[2] = {M, K};
+    const BufferBinding bindings[3] = {
+        {packed_f16x2, nullptr, bytes_w, cache_weights},
+        {x, nullptr, bytes_x, false},
+        {nullptr, y, bytes_y, false},
+    };
+    return impl_->dispatch_kernel(KernelId::MatVecF16, bindings, 3,
+                                  pc, sizeof(pc), M, 1, 1, gpu_us, err);
+}
+
+bool VulkanComputeBackend::conv2d_nchw(const float* input, const float* weight, const float* bias, float* out,
+                                       uint32_t N, uint32_t C_in, uint32_t H_in, uint32_t W_in,
+                                       uint32_t C_out, uint32_t KH, uint32_t KW,
+                                       uint32_t stride_h, uint32_t stride_w,
+                                       uint32_t pad_h, uint32_t pad_w,
+                                       double* gpu_us, std::string* err) {
+    if (stride_h == 0 || stride_w == 0 || KH == 0 || KW == 0) {
+        set_error(err, "Invalid stride or kernel size in VulkanComputeBackend::conv2d_nchw");
+        return false;
+    }
+    if (H_in + 2u * pad_h < KH || W_in + 2u * pad_w < KW) {
+        set_error(err, "Kernel size exceeds padded input dimensions in conv2d_nchw");
+        return false;
+    }
+    const uint32_t H_out = (H_in + 2u * pad_h - KH) / stride_h + 1u;
+    const uint32_t W_out = (W_in + 2u * pad_w - KW) / stride_w + 1u;
+    if (N == 0 || C_in == 0 || C_out == 0 || H_out == 0 || W_out == 0) {
+        if (gpu_us) *gpu_us = 0.0;
+        return true;
+    }
+    if (!input || !weight || !out) {
+        set_error(err, "Null pointer passed to VulkanComputeBackend::conv2d_nchw");
+        return false;
+    }
+
+    std::vector<float> zero_bias;
+    const float* bias_ptr = bias;
+    if (!bias_ptr) {
+        zero_bias.assign(C_out, 0.0f);
+        bias_ptr = zero_bias.data();
+    }
+
+    const VkDeviceSize bytes_in = static_cast<VkDeviceSize>(N) * C_in * H_in * W_in * sizeof(float);
+    const VkDeviceSize bytes_w = static_cast<VkDeviceSize>(C_out) * C_in * KH * KW * sizeof(float);
+    const VkDeviceSize bytes_b = static_cast<VkDeviceSize>(C_out) * sizeof(float);
+    const VkDeviceSize bytes_out = static_cast<VkDeviceSize>(N) * C_out * H_out * W_out * sizeof(float);
+
+    struct PushConst {
+        uint32_t N;
+        uint32_t C_in;
+        uint32_t H_in;
+        uint32_t W_in;
+        uint32_t C_out;
+        uint32_t H_out;
+        uint32_t W_out;
+        uint32_t KH;
+        uint32_t KW;
+        uint32_t stride_h;
+        uint32_t stride_w;
+        uint32_t pad_h;
+        uint32_t pad_w;
+    } pc{N, C_in, H_in, W_in, C_out, H_out, W_out, KH, KW, stride_h, stride_w, pad_h, pad_w};
+
+    const BufferBinding bindings[4] = {
+        {input, nullptr, bytes_in},
+        {weight, nullptr, bytes_w},
+        {bias_ptr, nullptr, bytes_b},
+        {nullptr, out, bytes_out},
+    };
+    const uint32_t total_out = N * C_out * H_out * W_out;
+    const uint32_t gx = (total_out + 255u) / 256u;
+    return impl_->dispatch_kernel(KernelId::Conv2D, bindings, 4,
+                                  &pc, sizeof(pc), gx, 1, 1, gpu_us, err);
 }
 
 #endif  // EXYNOVA_ANDROID

@@ -2,6 +2,7 @@
 // Integration & benchmark test for ExyNova VulkanComputeBackend on Android (Xclipse 540).
 
 #include "exynova/cpu_ref.h"
+#include "exynova/llm_engine.h"
 #include "exynova/vulkan_backend.h"
 
 #include <algorithm>
@@ -110,6 +111,140 @@ void ref_matmul(const std::vector<float>& a, const std::vector<float>& b,
             float av = a[static_cast<size_t>(m) * K + k];
             for (uint32_t n = 0; n < N; ++n) {
                 c[static_cast<size_t>(m) * N + n] += av * b[static_cast<size_t>(k) * N + n];
+            }
+        }
+    }
+}
+
+void ref_rmsnorm(const std::vector<float>& x, const std::vector<float>& weight,
+                 std::vector<float>& out, uint32_t rows, uint32_t cols, float eps) {
+    out.resize(static_cast<size_t>(rows) * cols);
+    for (uint32_t r = 0; r < rows; ++r) {
+        const size_t base = static_cast<size_t>(r) * cols;
+        double sum_sq = 0.0;
+        for (uint32_t c = 0; c < cols; ++c) {
+            double v = static_cast<double>(x[base + c]);
+            sum_sq += v * v;
+        }
+        double scale = 1.0 / std::sqrt(sum_sq / static_cast<double>(cols) + static_cast<double>(eps));
+        for (uint32_t c = 0; c < cols; ++c) {
+            out[base + c] = static_cast<float>(static_cast<double>(x[base + c]) * scale *
+                                               static_cast<double>(weight[c]));
+        }
+    }
+}
+
+void ref_rope(const std::vector<float>& in, std::vector<float>& out,
+              uint32_t num_heads, uint32_t head_dim, uint32_t pos, float theta_base) {
+    out.resize(static_cast<size_t>(num_heads) * head_dim);
+    const uint32_t half_dim = head_dim / 2u;
+    for (uint32_t h = 0; h < num_heads; ++h) {
+        const size_t h_base = static_cast<size_t>(h) * head_dim;
+        for (uint32_t j = 0; j < half_dim; ++j) {
+            const size_t idx0 = h_base + 2u * j;
+            const size_t idx1 = idx0 + 1u;
+            double exponent = -2.0 * static_cast<double>(j) / static_cast<double>(head_dim);
+            double angle = static_cast<double>(pos) * std::pow(static_cast<double>(theta_base), exponent);
+            double c = std::cos(angle);
+            double s = std::sin(angle);
+            double x0 = static_cast<double>(in[idx0]);
+            double x1 = static_cast<double>(in[idx1]);
+            out[idx0] = static_cast<float>(x0 * c - x1 * s);
+            out[idx1] = static_cast<float>(x0 * s + x1 * c);
+        }
+        if ((head_dim & 1u) != 0u) {
+            out[h_base + head_dim - 1u] = in[h_base + head_dim - 1u];
+        }
+    }
+}
+
+void quantize_q8_0_ref(const std::vector<float>& src, uint32_t M, uint32_t K,
+                       std::vector<int32_t>& packed_i8, std::vector<float>& scales) {
+    const uint32_t words_per_row = K / 4u;
+    const uint32_t blocks_per_row = K / 32u;
+    packed_i8.assign(static_cast<size_t>(M) * words_per_row, 0);
+    scales.assign(static_cast<size_t>(M) * blocks_per_row, 0.0f);
+
+    for (uint32_t m = 0; m < M; ++m) {
+        for (uint32_t b = 0; b < blocks_per_row; ++b) {
+            const size_t src_base = static_cast<size_t>(m) * K + static_cast<size_t>(b) * 32u;
+            float amax = 0.0f;
+            for (uint32_t i = 0; i < 32u; ++i) {
+                amax = std::max(amax, std::fabs(src[src_base + i]));
+            }
+            const float scale = amax > 0.0f ? (amax / 127.0f) : 0.0f;
+            scales[static_cast<size_t>(m) * blocks_per_row + b] = scale;
+            const float inv_scale = scale > 0.0f ? (1.0f / scale) : 0.0f;
+
+            for (uint32_t g = 0; g < 8u; ++g) {
+                uint32_t word = 0u;
+                for (uint32_t byte_i = 0; byte_i < 4u; ++byte_i) {
+                    float v = src[src_base + g * 4u + byte_i] * inv_scale;
+                    long q = std::lround(v);
+                    q = std::max(-127L, std::min(127L, q));
+                    uint8_t u8 = static_cast<uint8_t>(static_cast<int8_t>(q));
+                    word |= (static_cast<uint32_t>(u8) << (byte_i * 8u));
+                }
+                packed_i8[static_cast<size_t>(m) * words_per_row + b * 8u + g] =
+                    static_cast<int32_t>(word);
+            }
+        }
+    }
+}
+
+void ref_matvec_q8_0(const std::vector<int32_t>& packed_i8, const std::vector<float>& scales,
+                     const std::vector<float>& x, std::vector<float>& y,
+                     uint32_t M, uint32_t K) {
+    const uint32_t words_per_row = K / 4u;
+    const uint32_t blocks_per_row = K / 32u;
+    y.assign(M, 0.0f);
+    for (uint32_t m = 0; m < M; ++m) {
+        double acc = 0.0;
+        for (uint32_t w = 0; w < words_per_row; ++w) {
+            uint32_t word = static_cast<uint32_t>(packed_i8[static_cast<size_t>(m) * words_per_row + w]);
+            uint32_t k_base = w * 4u;
+            float scale = scales[static_cast<size_t>(m) * blocks_per_row + (k_base / 32u)];
+            double dot4 = 0.0;
+            for (uint32_t b = 0; b < 4u; ++b) {
+                int8_t q = static_cast<int8_t>((word >> (b * 8u)) & 0xFFu);
+                dot4 += static_cast<double>(q) * static_cast<double>(x[k_base + b]);
+            }
+            acc += static_cast<double>(scale) * dot4;
+        }
+        y[m] = static_cast<float>(acc);
+    }
+}
+
+void ref_conv2d_nchw(const std::vector<float>& input, const std::vector<float>& weight,
+                     const std::vector<float>& bias, std::vector<float>& out,
+                     uint32_t N, uint32_t C_in, uint32_t H_in, uint32_t W_in,
+                     uint32_t C_out, uint32_t KH, uint32_t KW,
+                     uint32_t stride_h, uint32_t stride_w,
+                     uint32_t pad_h, uint32_t pad_w) {
+    const uint32_t H_out = (H_in + 2u * pad_h - KH) / stride_h + 1u;
+    const uint32_t W_out = (W_in + 2u * pad_w - KW) / stride_w + 1u;
+    out.assign(static_cast<size_t>(N) * C_out * H_out * W_out, 0.0f);
+    for (uint32_t n = 0; n < N; ++n) {
+        for (uint32_t oc = 0; oc < C_out; ++oc) {
+            for (uint32_t oh = 0; oh < H_out; ++oh) {
+                for (uint32_t ow = 0; ow < W_out; ++ow) {
+                    double acc = bias.empty() ? 0.0 : static_cast<double>(bias[oc]);
+                    for (uint32_t ic = 0; ic < C_in; ++ic) {
+                        for (uint32_t kh = 0; kh < KH; ++kh) {
+                            int32_t ih = static_cast<int32_t>(oh * stride_h + kh) - static_cast<int32_t>(pad_h);
+                            if (ih < 0 || ih >= static_cast<int32_t>(H_in)) continue;
+                            for (uint32_t kw = 0; kw < KW; ++kw) {
+                                int32_t iw = static_cast<int32_t>(ow * stride_w + kw) - static_cast<int32_t>(pad_w);
+                                if (iw < 0 || iw >= static_cast<int32_t>(W_in)) continue;
+                                size_t in_idx = ((static_cast<size_t>(n) * C_in + ic) * H_in + static_cast<size_t>(ih)) * W_in + static_cast<size_t>(iw);
+                                size_t w_idx = ((static_cast<size_t>(oc) * C_in + ic) * KH + kh) * KW + kw;
+                                acc += static_cast<double>(input[in_idx]) * static_cast<double>(weight[w_idx]);
+                            }
+                        }
+                    }
+                    size_t out_idx = ((static_cast<size_t>(n) * C_out + oc) * H_out + oh) * W_out + ow;
+                    out[out_idx] = static_cast<float>(acc);
+                }
             }
         }
     }
@@ -256,6 +391,107 @@ int main() {
             printf("  P50 latency: %.3f ms  (%.2f GFLOPS)\n", p50_ms, p50_gflops);
             printf("  P95 latency: %.3f ms  (%.2f GFLOPS)\n", p95_ms, p95_gflops);
         }
+    }
+
+    // 8. RMSNorm (16 x 256)
+    {
+        const uint32_t rows = 16, cols = 256;
+        const float eps = 1e-5f;
+        auto x = make_det_data(static_cast<size_t>(rows) * cols, 6.0f, -3.0f, 12u);
+        auto w = make_det_data(cols, 2.0f, 0.5f, 13u);
+        std::vector<float> out(static_cast<size_t>(rows) * cols), ref;
+        ref_rmsnorm(x, w, ref, rows, cols, eps);
+        bool ok = backend.rmsnorm(x.data(), w.data(), out.data(), rows, cols, eps, &gpu_us, &err);
+        if (!report_check("RMSNorm (16x256)", ok, max_abs_diff(out, ref), 1e-3f, gpu_us, err))
+            ++failures;
+    }
+
+    // 9. RoPE (8 heads x 64 dim, pos=17)
+    {
+        const uint32_t num_heads = 8, head_dim = 64, pos = 17;
+        const float theta_base = 10000.0f;
+        auto in = make_det_data(static_cast<size_t>(num_heads) * head_dim, 4.0f, -2.0f, 14u);
+        std::vector<float> out(static_cast<size_t>(num_heads) * head_dim), ref;
+        ref_rope(in, ref, num_heads, head_dim, pos, theta_base);
+        bool ok = backend.rope(in.data(), out.data(), num_heads, head_dim, pos, theta_base, &gpu_us, &err);
+        if (!report_check("RoPE (8x64, p=17)", ok, max_abs_diff(out, ref), 1e-3f, gpu_us, err))
+            ++failures;
+    }
+
+    // 10. MatVec Q8_0 (256 x 512)
+    {
+        const uint32_t M = 256, K = 512;
+        auto w_f32 = make_det_data(static_cast<size_t>(M) * K, 2.0f, -1.0f, 15u);
+        auto x = make_det_data(K, 2.0f, -1.0f, 16u);
+        std::vector<int32_t> packed_i8;
+        std::vector<float> scales;
+        quantize_q8_0_ref(w_f32, M, K, packed_i8, scales);
+        std::vector<float> y(M), ref;
+        ref_matvec_q8_0(packed_i8, scales, x, ref, M, K);
+        bool ok = backend.matvec_q8_0(packed_i8.data(), scales.data(), x.data(), y.data(), M, K, &gpu_us, &err);
+        if (!report_check("MatVec Q8_0 (256x512)", ok, max_abs_diff(y, ref), 1e-3f, gpu_us, err))
+            ++failures;
+    }
+
+    // 11. Conv2D NCHW (N=1, C_in=3, H=16, W=16, C_out=8, K=3x3, stride=1, pad=1)
+    {
+        const uint32_t N = 1, C_in = 3, H_in = 16, W_in = 16;
+        const uint32_t C_out = 8, KH = 3, KW = 3, stride_h = 1, stride_w = 1, pad_h = 1, pad_w = 1;
+        const uint32_t H_out = (H_in + 2u * pad_h - KH) / stride_h + 1u;
+        const uint32_t W_out = (W_in + 2u * pad_w - KW) / stride_w + 1u;
+        auto input = make_det_data(static_cast<size_t>(N) * C_in * H_in * W_in, 2.0f, -1.0f, 17u);
+        auto weight = make_det_data(static_cast<size_t>(C_out) * C_in * KH * KW, 1.0f, -0.5f, 18u);
+        auto bias = make_det_data(C_out, 1.0f, -0.5f, 19u);
+        std::vector<float> out(static_cast<size_t>(N) * C_out * H_out * W_out), ref;
+        ref_conv2d_nchw(input, weight, bias, ref, N, C_in, H_in, W_in, C_out, KH, KW,
+                        stride_h, stride_w, pad_h, pad_w);
+        bool ok = backend.conv2d_nchw(input.data(), weight.data(), bias.data(), out.data(),
+                                      N, C_in, H_in, W_in, C_out, KH, KW,
+                                      stride_h, stride_w, pad_h, pad_w, &gpu_us, &err);
+        if (!report_check("Conv2D (1x8x16x16)", ok, max_abs_diff(out, ref), 1e-3f, gpu_us, err))
+            ++failures;
+    }
+
+    // 12. MatVec Q4_0 (256 x 512)
+    {
+        const uint32_t M = 256, K = 512;
+        auto w_f32 = make_det_data(static_cast<size_t>(M) * K, 2.0f, -1.0f, 20u);
+        auto x = make_det_data(K, 2.0f, -1.0f, 21u);
+        auto q4 = exynova::llm::quantize_q4_0(w_f32.data(), M, K);
+        auto w_deq = exynova::llm::dequantize_q4_0(q4);
+        std::vector<float> ref(M, 0.0f);
+        for (uint32_t m = 0; m < M; ++m) {
+            double acc = 0.0;
+            for (uint32_t k = 0; k < K; ++k) {
+                acc += static_cast<double>(w_deq[static_cast<size_t>(m) * K + k]) * static_cast<double>(x[k]);
+            }
+            ref[m] = static_cast<float>(acc);
+        }
+        std::vector<float> y(M);
+        bool ok = backend.matvec_q4_0(q4.packed_q4.data(), q4.scales.data(), x.data(), y.data(), M, K, &gpu_us, &err);
+        if (!report_check("MatVec Q4_0 (256x512)", ok, max_abs_diff(y, ref), 1e-3f, gpu_us, err))
+            ++failures;
+    }
+
+    // 13. MatVec FP16 (256 x 512)
+    {
+        const uint32_t M = 256, K = 512;
+        auto w_f32 = make_det_data(static_cast<size_t>(M) * K, 2.0f, -1.0f, 22u);
+        auto x = make_det_data(K, 2.0f, -1.0f, 23u);
+        auto f16 = exynova::llm::quantize_f16(w_f32.data(), M, K);
+        auto w_deq = exynova::llm::dequantize_f16(f16);
+        std::vector<float> ref(M, 0.0f);
+        for (uint32_t m = 0; m < M; ++m) {
+            double acc = 0.0;
+            for (uint32_t k = 0; k < K; ++k) {
+                acc += static_cast<double>(w_deq[static_cast<size_t>(m) * K + k]) * static_cast<double>(x[k]);
+            }
+            ref[m] = static_cast<float>(acc);
+        }
+        std::vector<float> y(M);
+        bool ok = backend.matvec_f16(f16.packed_f16.data(), x.data(), y.data(), M, K, &gpu_us, &err);
+        if (!report_check("MatVec FP16 (256x512)", ok, max_abs_diff(y, ref), 1e-3f, gpu_us, err))
+            ++failures;
     }
 
     backend.shutdown();

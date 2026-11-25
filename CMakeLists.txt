@@ -20,6 +20,7 @@ add_library(exynova_compiler STATIC
     compiler/src/ir.cpp
     compiler/src/partitioner.cpp
     compiler/src/artifact.cpp
+    compiler/src/nnc_converter.cpp
 )
 target_include_directories(exynova_compiler PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/compiler/include
@@ -48,6 +49,7 @@ if(EXYNOVA_BUILD_HOST_TOOLS)
     add_library(exynova_host_runtime STATIC
         runtime/src/vulkan_probe.cpp
         runtime/src/runtime_executors.cpp
+        runtime/src/llm_engine.cpp
         backends/vulkan/src/vulkan_backend.cpp
         backends/npu_enn/src/enn_backend.cpp
     )
@@ -88,6 +90,18 @@ if(EXYNOVA_BUILD_HOST_TOOLS)
     target_link_libraries(test_sdk_e2e PRIVATE exynova_sdk)
     add_test(NAME test_sdk_e2e COMMAND test_sdk_e2e)
 
+    add_executable(test_llm_engine
+        tests/test_llm_engine.cpp
+    )
+    target_link_libraries(test_llm_engine PRIVATE exynova_host_runtime)
+    add_test(NAME test_llm_engine COMMAND test_llm_engine)
+
+    add_executable(flappy_bird_ai_bench
+        examples/flappy_bird_ai/flappy_bird_ai_bench.cpp
+    )
+    target_link_libraries(flappy_bird_ai_bench PRIVATE exynova_host_runtime)
+    add_test(NAME flappy_bird_ai_bench COMMAND flappy_bird_ai_bench)
+
     add_executable(exynova_cli
         tools/exynova_cli.cpp
     )
@@ -109,6 +123,7 @@ if(EXYNOVA_BUILD_ANDROID AND DEFINED CMAKE_TOOLCHAIN_FILE)
         runtime/src/vulkan_probe.cpp
         runtime/src/cpu_ref.cpp
         runtime/src/runtime_executors.cpp
+        runtime/src/llm_engine.cpp
         backends/vulkan/src/vulkan_backend.cpp
         backends/npu_enn/src/enn_backend.cpp
     )

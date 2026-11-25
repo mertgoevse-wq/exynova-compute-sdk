@@ -1,0 +1,111 @@
+{
+  "schema_version": 1,
+  "platform": "Samsung Galaxy A56 (Exynos 1580 / S5E8855)",
+  "skills": [
+    {
+      "id": "exynos-npu-optimizer",
+      "name": "Exynos NPU Optimizer",
+      "category": "NPU / ENN 2.3.30",
+      "version": "1.0.0",
+      "enabled_by_default": true,
+      "hardware_targets": [
+        "S5E8855 NPU (Rose / Quadra)",
+        "ENN 2.3.30 (/dev/vertex10)",
+        "libenn_public_api_cpp.so"
+      ],
+      "tags": ["enn", "nnc", "s5e8855", "rose", "quadra", "custom_mode_config"],
+      "summary": "Optimize Samsung ENN 2.3.30 inference latency and memory reuse for Rose/Quadra .nnc graphs on Exynos 1580.",
+      "prompt_injection": "Apply Exynos 1580 (S5E8855) ENN 2.3.30 best practices: target Rose/Quadra ENNC FlatBuffer .nnc containers with INT8/UINT8 quantized tensors; configure custom_mode_config.json with the 1066 MHz high-performance NPU preset and low-latency preference mode when thermal headroom allows; allocate EnnBufferSet / ION DMA-BUF descriptors once outside the inference loop; verify EnnInitialize() -> EnnOpenModel() -> EnnAllocateAllBuffers() -> EnnExecuteModelId() return codes without assuming /dev/vertex10 direct rw permissions in untrusted_app.",
+      "checklist": [
+        "Verify EnnInitialize() == ENN_RET_SUCCESS (0) via libenn_public_api_cpp.so",
+        "Inspect custom_mode_config.json for 1066 MHz NPU clock & DVFS lock profiles",
+        "Pre-allocate and reuse EnnBufferPtr input/output buffers across frames",
+        "Validate NCP v26/v27 magic (0x0C0FFEE0..0xC0DEC0DE) and SOC_TYPE=s5e8855 metadata"
+      ]
+    },
+    {
+      "id": "vulkan-shader-architect",
+      "name": "Vulkan Shader Architect",
+      "category": "GPU / Xclipse 540",
+      "version": "1.0.0",
+      "enabled_by_default": true,
+      "hardware_targets": [
+        "Samsung Xclipse 540 (RDNA mobile)",
+        "SPAL Driver 25.3.21",
+        "Vulkan 1.3 Compute"
+      ],
+      "tags": ["vulkan", "rdna", "xclipse540", "subgroup64", "lds", "q8_0"],
+      "summary": "Design high-throughput Vulkan SPIR-V compute kernels tuned for Xclipse 540 Wave64 subgroups, 32 KB LDS, and Q8_0 matvec.",
+      "prompt_injection": "Design Vulkan compute shaders for Samsung Xclipse 540 (RDNA architecture): match subgroup_size=64 (Wave64) with local_size_x multiples of 64; use GL_KHR_shader_subgroup_arithmetic (subgroupAdd) for reduction before LDS writes; keep shared memory allocations strictly within 32768 bytes (32 KB LDS) per workgroup with +1 stride padding to avoid bank conflicts; for Q8_0 quantized matvec, pack 32 INT8 weights + FP16/FP32 block scale per group and accumulate in int32/fp32 registers to saturate memory bandwidth.",
+      "checklist": [
+        "Align workgroup local_size_x to subgroup_size=64 (Wave64)",
+        "Keep shared float/int LDS footprint <= 32768 bytes per workgroup",
+        "Use subgroupAdd() reductions for Q8_0 matvec dot products",
+        "Compare GPU output against CPU reference with max_abs_err check"
+      ]
+    },
+    {
+      "id": "android-game-ai",
+      "name": "Android Game AI Integrator",
+      "category": "NDK / Game AI",
+      "version": "1.0.0",
+      "enabled_by_default": true,
+      "hardware_targets": [
+        "Android NDK 27 (arm64-v8a)",
+        "C++17 / C11 exynova_game_ai.h",
+        "Hybrid GPU + ENN NPU"
+      ],
+      "tags": ["game-ai", "ndk", "cpp17", "c11", "frame-budget", "npc", "vision"],
+      "summary": "Integrate frame-budgeted NPC behavior and Vision AI using exynova_game_ai.h without stalling the 60/120 Hz render thread.",
+      "prompt_injection": "When integrating NPC or Vision AI via exynova_game_ai.h (C++17/C11 NDK): enforce strict frame budgets (<= 2.5 ms GPU or async NPU double-buffered ring queue for 60 FPS / 16.6 ms frames); keep render thread lock-free using pre-warmed sessions and ping-pong input/output buffers; partition image resize/normalization onto Vulkan compute and INT8 segmentation/detection .nnc graphs onto ENN NPU.",
+      "checklist": [
+        "Pre-warm exynova_game_ai context and sessions during level/scene load",
+        "Use double-buffered async inference queues to protect 16.6 ms frame budget",
+        "Keep zero heap allocations inside per-frame tick/infer paths",
+        "Pin APK native .so alignment to 16 KB page boundaries (zipalign -P 16)"
+      ]
+    },
+    {
+      "id": "nnc-model-porter",
+      "name": "NNC Model Porter",
+      "category": "Compiler / Quantization",
+      "version": "1.0.0",
+      "enabled_by_default": true,
+      "hardware_targets": [
+        "TFLite TFL3 FlatBuffer",
+        "Samsung ENNC .nnc",
+        "ExyNova IR v1"
+      ],
+      "tags": ["tflite", "tfl3", "ennc", "nnc", "quantization", "int8"],
+      "summary": "Convert and validate TFLite (TFL3) models into Samsung ENN (.nnc / ENNC) containers with INT8 quantization checks.",
+      "prompt_injection": "Follow the TFL3 -> ENNC model porting workflow: inspect the source .tflite FlatBuffer magic (TFL3), tensor shapes, and quantization parameters (INT8/UINT8 zero-point and scale); convert via tools/model_to_nnc.py or on-device ExyNovaNative.nativeConvertTfliteToNncJson(); inspect the resulting .nnc with tools/nnc_inspect.py to confirm ENNC magic, ENN_NPUOptions FlexBuffer metadata, and valid tensor buffers; verify live execution on ENN (ret_code=0 ENN_RET_SUCCESS, out_nonzero=true, deterministic out_fnv1a).",
+      "checklist": [
+        "Verify source FlatBuffer magic bytes [4:8] == 'TFL3'",
+        "Convert to 'ENNC' container and embed ENN_NPUOptions metadata",
+        "Inspect output .nnc structure with tools/nnc_inspect.py --json",
+        "Run live EnnExecuteModelId verification and record exec_ms + out_fnv1a"
+      ]
+    },
+    {
+      "id": "deep-code-auditor",
+      "name": "Deep Code & Telemetry Auditor",
+      "category": "Verification / QA",
+      "version": "1.0.0",
+      "enabled_by_default": true,
+      "hardware_targets": [
+        "ExyNova Runtime & Compiler",
+        "exynova_app_report.json",
+        "Host & On-Device CTest"
+      ],
+      "tags": ["evidence", "audit", "no-fake-metrics", "fallback", "verification"],
+      "summary": "Enforce evidence-driven debugging, zero fake metrics, and strict CPU fallback inspection across ExyNova backends.",
+      "prompt_injection": "Enforce ExyNova Deep Code Auditor rules: never fabricate, extrapolate, or mock tok/s, GFLOPS, latency, or NPU pass statuses; report exact observed tool/JNI fields only; always inspect ExecutionReport::any_fallback and per-node actual backend traces (GPU_VULKAN vs CPU_REFERENCE vs NPU_ENN); explicitly surface any ENN or Vulkan error codes and distinguish Host-getestet, Kompiliert, Auf Geraet ausgefuehrt, and Hardwareverifiziert.",
+      "checklist": [
+        "Confirm no silent CPU fallback (inspect any_fallback and per-node traces)",
+        "Verify max_abs_err and output hashes (out_nonzero, out_fnv1a) on hardware",
+        "Report exact probe/JNI error strings when hardware access is restricted",
+        "Cite only directly observed measurements from files or tool output"
+      ]
+    }
+  ]
+}

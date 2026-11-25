@@ -14,4 +14,20 @@ public final class ExyNovaNative {
     public static native String nativeRunGpuBenchJson(int dim, int iters);
     public static native String nativeRunNpuTestJson(String nncPath);
     public static native String nativeRunCompilerDemoJson();
+    public static native String nativeRunLlmBenchJson(String prompt, int maxTokens);
+    public static native String nativeConvertTfliteToNncJson(String tflitePath, String outNncPath, boolean runOnNpu);
+
+    // Multi-quantization benchmark & real .exyllm + BPE LLM runner
+    public static native String nativeRunQuantBenchJson(int mDim, int kDim, int iters);
+    public static native String nativeRunLlmModelJson(String modelPath, String prompt, int maxTokens,
+                                                      float temperature, int quantType, boolean hybridNpuContext);
+
+    // 4-Mode Flappy Bird AI (0=NPU, 1=NPU+GPU, 2=GPU, 3=GPU+NPU)
+    public static native String nativeInitFlappyAiJson(String nncPath);
+    public static native String nativeStepFlappyAiJson(int mode, float birdY, float birdVel,
+                                                       float pipeDx, float gapCenterY, float gapHalfH);
+    public static native String nativeBenchFlappyAllModesJson(int framesPerMode, String nncPath);
+
+    // ENN custom synthesized TargetHw FlatBuffer probe
+    public static native String nativeTestEnnCustomGraphsJson(String modelsDir);
 }

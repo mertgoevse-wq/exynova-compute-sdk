@@ -1,36 +1,28 @@
 {
   "project": "ExyNova Compute SDK",
-  "updated_at": "2026-11-25T17:42:30+01:00",
+  "updated_at": "2026-11-25T20:28:00+01:00",
   "branch": "main",
-  "current_phase": "Hardwareverifizierung auf Galaxy A56 abgeschlossen (CPU, Vulkan Xclipse 540, OpenCL Probe, ENN NPU via APK)",
+  "current_phase": "Phase 14 — Hardwareverifizierte Multi-Quant-LLMs (Q4_0/Q8_0/FP16), Flappy Bird 4-Modi AI, Lab v3 & Public exynova-kernels Launch",
   "target_device": {
     "model": "SM-A566B",
     "soc": "Exynos 1580 (S5E8855 / erd8855)",
     "os": "Android 17 (SDK 37)",
     "adb_status": "connected_authorized"
   },
-  "toolchain": {
-    "host_generator": "Visual Studio 17 2022 (x64)",
-    "android_ndk": "27.2.12479018",
-    "android_abi": "arm64-v8a",
-    "android_platform": "android-34",
-    "android_stl": "c++_static",
-    "apk_build_tools": "36.0.0 (aapt2 + javac 17 + d8 + zipalign -P 16 + apksigner)"
-  },
   "build_status": {
-    "host_release": "PASS",
+    "host_release": "PASS (6/6 CTest suites)",
     "android_arm64_release": "PASS",
-    "android_apk": "PASS (ExyNovaHardwareLab-debug.apk, 6.82 MB)"
+    "android_apk": "PASS (ExyNovaHardwareLab-debug.apk v3, 8.50 MB)",
+    "exynova_kernels_standalone": "PASS (3/3 CTest suites)"
   },
   "test_status": {
-    "host_ctest": "PASS (4/4: test_vulkan_probe 38/38, test_cpu_ref, test_compiler_ir 46/46, test_sdk_e2e 37/37)",
-    "spirv_val": "PASS (6/6 shaders)",
-    "nnc_inspect": "PASS (3/3 A56 models)",
-    "device_vulkan_compute": "PASS (7/7 kernels, MatMul 256x256 P50=1.751ms / 19.16 GFLOPS CLI; 1.447ms / 23.19 GFLOPS App)",
-    "device_opencl_probe": "PASS (Samsung Xclipse 540, driver 3.546, 1cda690147)",
-    "device_cli_gpu_strict": "PASS (4/4 nodes GPU_VULKAN, 23.45ms, fallback=NO)",
-    "device_enn_npu_shell": "BLOCKED_BY_BINDER_EPERM (-1 Operation not permitted in u:r:shell:s0)",
-    "device_enn_npu_apk": "PASS (EnnInitialize=0, open=13.64ms, exec=7.03ms, ENN_RET_SUCCESS, NpuUserDriver::CommitSubGraph)"
+    "host_ctest": "PASS (6/6: test_vulkan_probe, test_cpu_ref, test_compiler_ir, test_sdk_e2e, test_llm_engine, flappy_bird_ai_bench)",
+    "spirv_val": "PASS (12/12 shaders)",
+    "device_vulkan_compute": "PASS (13/13 kernels including Q4_0 & FP16)",
+    "device_quant_bench_512": "PASS (Q4_0 46.37us 6.97x speedup, Q8_0 51.37us 6.29x, FP16 82.50us 3.92x)",
+    "device_hf_llm_tinystories15m_q4_0": "PASS (7.12 tok/s coherent BPE generation + 7.19ms NPU context)",
+    "device_flappy_4modes_50f": "PASS (NPU 6.40ms, NPU+GPU 9.94ms, GPU 6.07ms, GPU+NPU 9.89ms; 1 pipe cleared, 0 crashes)",
+    "device_enn_custom_targethw": "ENN_RET_FAILED(1) without vendor NCP v26 payload (SRIB .nnc verified 7.21ms ENN_RET_SUCCESS)"
   },
-  "next_command": ".\\scripts\\run_device_tests.ps1"
+  "public_kernel_repo": "https://github.com/mertgoevse-wq/exynova-kernels"
 }

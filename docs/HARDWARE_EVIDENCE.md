@@ -1,6 +1,6 @@
 # Hardware-Evidenz – Samsung Galaxy A56 5G (`SM-A566B`)
 
-Alle Angaben stammen direkt aus Messungen auf dem verbundenen Samsung Galaxy A56 5G (`<REDACTED_SERIAL>`, Android 17 SDK 37, Kernel `6.6.127-android15-8-abA566BXXSFDZK1-4k`) sowie dem Host-Testlauf unter Windows 11.
+Alle Angaben stammen direkt aus Messungen auf dem verbundenen Samsung Galaxy A56 5G (`<REDACTED_SERIAL>`, Android 17 SDK 37, Kernel `6.6.127-android15-8-abA566BXXSFDZK1-4k`) sowie den Host-Tests unter Windows 11.
 
 ---
 
@@ -8,60 +8,65 @@ Alle Angaben stammen direkt aus Messungen auf dem verbundenen Samsung Galaxy A56
 
 ### 1.1 Vulkan Capabilities (`test_vulkan_compute`)
 
-| Eigenschaft | Gemessener Wert |
-|---|---|
-| **Device Name** | `Samsung Xclipse 540` (`0x144D` / `0x2300100`) |
-| **Vulkan API / Driver** | `1.3.304` · Driver `1.4.1.1` (`SPAL Driver version: 25.3.21, git hash: df95828232`) |
-| **Subgroup / Shared Mem** | Subgroup `64` · Shared Memory `32.768 Bytes` |
-| **Workgroup Limits** | Max Size `[1024, 1024, 1024]`, Max Count `[65535, 65535, 65535]`, Max Invocations `1024` |
-| **Memory** | Device Local `6564.0 MB` · Host Visible `6500.0 MB` |
-| **Extensions / FP16+Int8** | `171` Extensions · `VK_KHR_shader_float16_int8 = true` |
-| **Timestamp Period** | `39.062 ns` |
+- **Device:** `Samsung Xclipse 540` (`0x144D` / `0x2300100`), API `1.3.304`, Driver `SPAL 25.3.21` (`1.4.1.1`)
+- **Subgroup / Shared Mem:** Subgroup `64`, Shared Memory `32.768 B`, `171` Extensions, `VK_KHR_shader_float16_int8 = true`, Device Local `6564.0 MB`, Timestamp Period `39.062 ns`
 
-### 1.2 Vulkan Compute Kernel Verification (`test_vulkan_compute`, 0 Fehler)
+### 1.2 Alle 13 Vulkan Compute Kernel Tests (`test_vulkan_compute`, 0 Fehler)
 
-| Kernel | Größe | `max_abs_err` vs CPU | GPU-Zeit |
-|---|---|---|---|
-| `Add` | `65.536` | `0.000e+00` (`tol 1e-4`) | `57.85 µs` |
-| `Mul` | `65.536` | `0.000e+00` (`tol 1e-4`) | `55.74 µs` |
-| `Relu` | `65.536` | `0.000e+00` (`tol 1e-4`) | `61.56 µs` |
-| `SiLU` | `16.384` | `9.537e-07` (`tol 1e-4`) | `13.28 µs` |
-| `Softmax` | `64 × 256` | `3.725e-09` (`tol 1e-4`) | `27.73 µs` |
-| `MatMul` | `128 × 128` | `0.000e+00` (`tol 1e-4`) | `229.61 µs` |
-| `MatMul` | `256 × 256` | `0.000e+00` (`tol 1e-3`) | `1753.20 µs` (`1.751 ms` P50 / `19.16 GFLOPS`) |
+| # | Kernel | Größe / Parameter | `max_abs_err` vs CPU | GPU-Zeit |
+|---|---|---|---|---|
+| 1 | `Add` | `65.536` | `0.000e+00` (`tol 1e-4`) | `121.91 µs` |
+| 2 | `Mul` | `65.536` | `0.000e+00` (`tol 1e-4`) | `56.17 µs` |
+| 3 | `Relu` | `65.536` | `0.000e+00` (`tol 1e-4`) | `37.11 µs` |
+| 4 | `SiLU` | `16.384` | `9.537e-07` (`tol 1e-4`) | `13.55 µs` |
+| 5 | `Softmax` | `64 × 256` | `3.725e-09` (`tol 1e-4`) | `28.01 µs` |
+| 6 | `MatMul` | `128 × 128` | `0.000e+00` (`tol 1e-4`) | `229.14 µs` |
+| 7 | `MatMul` | `256 × 256` | `0.000e+00` (`tol 1e-3`) | `0.684 ms` (`49.03 GFLOPS`) / App P50 `1.753 ms` (`19.14 GFLOPS`, `29.25×`) |
+| 8 | `RMSNorm` | `16 × 256` | `4.768e-07` (`tol 1e-3`) | `15.74 µs` |
+| 9 | `RoPE` | `8 × 64 (pos=17)` | `1.371e-06` (`tol 1e-3`) | `9.18 µs` |
+| 10 | `MatVec Q8_0` | `256 × 512` (INT8 block-32) | `1.526e-05` (`tol 1e-3`) | `27.50 µs` |
+| 11 | `Conv2D NCHW` | `1 × 8 × 16 × 16` | `3.576e-07` (`tol 1e-3`) | `24.73 µs` |
+| 12 | `MatVec Q4_0` | `256 × 512` (4-Bit block-32) | `1.526e-05` (`tol 1e-3`) | `26.91 µs` |
+| 13 | `MatVec FP16` | `256 × 512` (IEEE FP16x2) | `1.526e-05` (`tol 1e-3`) | `38.59 µs` |
 
-### 1.3 MatMul `256×256` Benchmark (CPU vs. Xclipse 540 Vulkan)
+### 1.3 Quantisierungs-Vergleich mit persistentem Weight-Cache (`512×512` MatVec in App v3)
 
-- **CLI (`exynova_cli bench --size 256 --iters 10`):** CPU P50 `47.07 ms` (`0.713 GFLOPS`) vs. Vulkan GPU P50 `1.754 ms` (`19.128 GFLOPS`, `max_err = 0.00e+00`, **26.8×** Speedup).
-- **Android App (`ExyNovaHardwareLab-debug.apk`):** CPU `50.04 ms` (`0.671 GFLOPS`) vs. Vulkan GPU P50 `1.447 ms` / P95 `1.449 ms` (**23.186 GFLOPS**, **34.58×** Speedup, `max_abs_err = 0`).
+| Backend / Format | P50 Latenz | Speicher | Komprimierung | Speedup vs CPU FP32 | Max Abs Error |
+|---|---|---|---|---|---|
+| **CPU FP32** | `323.047 µs` | `1,048,576 B` | `1.00×` | `1.00×` | `0.000` |
+| **Vulkan FP32** | `463.047 µs` | `1,048,576 B` | `1.00×` | `0.70×` | `0.000` |
+| **Vulkan FP16** | `82.500 µs` | `524,288 B` | `2.00×` | `3.92×` | `0.000` |
+| **Vulkan Q8_0** | `51.367 µs` | `294,912 B` | `3.56×` | `6.29×` | `0.008` |
+| **Vulkan Q4_0** | **`46.367 µs`** | **`163,840 B`** | **`6.40×`** | **`6.97×`** | `0.260` |
 
-### 1.4 OpenCL Probe (`Hardwareverifiziert`)
+### 1.4 Echtes HuggingFace-LLM (`TinyStories-15M Q4_0`) + NPU-Vorlauf (`ExyNovaHardwareLab` v3)
 
-- `/vendor/etc/public.libraries.txt` führt `libOpenCL.so` explizit als Public Library.
-- Live-Probe über `/vendor/lib64/libOpenCL.so` (`libSGPUOpenCL.so`): `1` Plattform (`Samsung Mobile GPU Platform`), `1` GPU (`Samsung Xclipse 540`), Treiber `3.546, 1cda690147`.
-
----
-
-## 2. Samsung NPU (Exynos 1580) — ENN vs. NNAPI (`Hardwareverifiziert`)
-
-### 2.1 NNAPI-Status (Android 17)
-
-- `dumpsys neuralnetworks`: Service fehlt.
-- `probe_nnapi()` über `libneuralnetworks.so`: liefert nur `1` Gerät (`nnapi-reference`, `type=CPU(2)`, `ver=A566BXXSFDZK1`) — **kein** NPU-Hardware-Accelerator verfügbar.
-
-### 2.2 Samsung ENN (`libenn_public_api_cpp.so`, `ENN_VERSION_2.3.30`)
-
-| Ausführungskontext | `EnnInitialize()` | Modell-Ausführung (`SRIB_HumanSegVideoLite_INT8_V101_ex8845_enn225k.nnc`) | Logcat / Kernel-Diagnose |
-|---|---|---|---|
-| **ADB Shell (`u:r:shell:s0`)** | ❌ `ENN_RET_FAILED (1)` | Nicht möglich (`BR_FAILED_REPLY: -1 Operation not permitted`) | Weckt Lazy-Service `IEnnInterfaceAidl/default`, Binder lehnt Callback/Init für `shell` ab |
-| **Android App (`com.exynova.lab`, `untrusted_app`)** | ✅ `ENN_RET_SUCCESS (0)` (`Meta[0x70]="302"`) | ✅ Geöffnet (`13.64 ms`), Puffer allokiert, ausgeführt (`7.03 ms`, `ENN_RET_SUCCESS`, nicht-leerer Output `FNV1a=0xf8602fe576a395bb`) | `ENN_FRAMEWORK` (HAL PID 5364): `NPU/DSP UD, validate fd(25/26)`, `NpuUserDriver::CommitSubGraph()`, `Unload Accelerator(1)` + `Accelerator(4)` |
-
-**Wichtige Transparenz-Notiz:** Während `ENN_FRAMEWORK` im Lazy-HAL nachweislich `NpuUserDriver::CommitSubGraph()` und `Accelerator(1)/(4)` loggt, blieb `/proc/interrupts` Eintrag `319: GICv3 341 exynos-npu` während des Laufs auf `0` (dieser Treiberpfad nutzt entweder den Mailbox-Interrupt ohne GICv3-341-Zählung oder ein Polling/Sub-Unit-Schema). Weitere `.nnc`-Modelle (`B2BSFNet.nnc`, `SRIBMidas_aiCLARITY_2X_V200_INT16_rose.nnc`) sowie `custom_mode_config.json` (Profil `100010`: NPU `1066 MHz`, DNC `800 MHz`, `2048 KB` LLC) sind per `tools/nnc_inspect.py` dokumentiert.
+- **Modell:** `karpathy/tinyllamas/stories15M.bin` konvertiert zu `stories15m_q4_0.exyllm` (`44.22 MiB`) + `32.000`-BPE-Vokabular (`.tok`).
+- **Gemessen:** `dim=288`, `layers=6`, `vocab=32000`, `Q4_0`, `used_vulkan_gpu=true`, `used_bpe_vocab=true`, `npu_context_ok=true` (`7.19 ms`), Prefill `558.04 ms`, Decode `4495.16 ms` (`7.12 tokens/s`).
+- **Output auf `"Once upon a time"`:** `", there was a little girl named Lily. She loved to play outside and explore the world around her. One day, she saw a big, scary"`
 
 ---
 
-## 3. ExyNova Compiler & Heterogeneous Runtime (`Hardwareverifiziert` + `Host-getestet`)
+## 2. Flappy Bird KI — 4 Hardware-Modi (50-Frame-Bench auf `SM-A566B`)
 
-- **A56 Strict `GPU_ONLY` (`exynova_cli run demo.exyn gpu`):** 4/4 Knoten (`matmul_1`, `bias_1`, `relu_1`, `matmul_2`) auf `GPU_VULKAN` ausgeführt (`23.45 ms`, `fallback=NO`).
-- **A56 Heterogen `AUTO` (in `ExyNovaHardwareLab` App):** `matmul_1` (`9231.33 µs`) & `matmul_2` (`863.32 µs`) auf `GPU_VULKAN`; `bias_1` (`2.19 µs`) & `relu_1` (`0.43 µs`) auf `CPU_REFERENCE`, gesamt `10.10 ms`, `any_fallback=false`.
-- **Host CTest (`MSVC Release`):** `4/4` Test-Suites bestanden (`test_vulkan_probe` 38/38, `test_cpu_ref`, `test_compiler_ir` 46/46, `test_sdk_e2e` 37/37).
+| Modus | Ø Gesamtzeit | P50 | Max KI-Hz | NPU (`ENN`) | GPU (`Vulkan`) | Röhren passiert |
+|---|---|---|---|---|---|---|
+| `NPU` | `6.403 ms` | `6.231 ms` | `156.18 Hz` | `6.252 ms` | `0.000 ms` | `1` (`0` Crashes) |
+| `NPU+GPU` | `9.938 ms` | `9.887 ms` | `100.63 Hz` | `6.039 ms` | `0.029 ms` | `1` (`0` Crashes) |
+| `GPU` | `6.067 ms` | `6.438 ms` | `164.84 Hz` | `0.000 ms` | `0.048 ms` | `1` (`0` Crashes) |
+| `GPU+NPU` | `9.891 ms` | `9.743 ms` | `101.11 Hz` | `6.277 ms` | `0.029 ms` | `1` (`0` Crashes) |
+
+---
+
+## 3. Samsung ENN (`2.3.30`) & Custom `TargetHw` Experiment (`Hardwareverifiziert` / `Analysiert`)
+
+- **`SRIB_HumanSegVideoLite_INT8_V101_ex8845_enn225k.nnc`:** `EnnInitialize()=0`, Open `8.833 ms`, Execute `7.209 ms` (`ENN_RET_SUCCESS`, `out_nonzero=true`, `FNV1a=0xf8602fe576a395bb`).
+- **Synthetisierte/konvertierte `ENNC` v211 mit `Operator.TargetHw` Slot `9`:** `add_gpu_hw2.nnc` (`TargetHw=2`), `mlp_gpu_hw2.nnc` (`TargetHw=2`), `mlp_npu_hw1.nnc` (`TargetHw=1`) und `mlcata.tflite->converted_add.nnc` liefern allesamt `ENN_RET_FAILED (1)` aus `EnnOpenModel()`. Der Samsung-Vendor-Loader akzeptiert nur vollständig mit Samsung `nncontainer-gen` / `NCP v26` signierte & gelowerte `.nnc`-Container.
+
+---
+
+## 4. Host & Standalone `exynova-kernels`
+
+- **ExyNova Host CTest (`MSVC Release`):** `6/6` Suites bestanden (`test_vulkan_probe`, `test_cpu_ref`, `test_compiler_ir`, `test_sdk_e2e`, `test_llm_engine`, `flappy_bird_ai_bench`).
+- **OpenCL Probe:** `Samsung Mobile GPU Platform` · `Samsung Xclipse 540` · Driver `3.546, 1cda690147`.
+- **NNAPI (Android 17):** Nur `nnapi-reference` (`CPU`, `type=2`).

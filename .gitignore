@@ -26,4 +26,6 @@ _spv_*.txt
 *.zip
 *.gguf
 *.safetensors
+*.exyllm
+*.tok
 local.properties

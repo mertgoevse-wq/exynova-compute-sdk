@@ -102,6 +102,15 @@ struct EnnNpuBackend::EnnSymbols {
     abi::FnGetMetaInfo EnnGetMetaInfo = nullptr;
 };
 
+struct EnnNpuBackend::OpenSessionState {
+    bool open = false;
+    abi::EnnModelId model_id = 0;
+    abi::_ennBuffer** bufs = nullptr;
+    abi::_NumberOfBuffersInfo alloc_info{};
+    size_t in0_size = 0;
+    size_t out0_size = 0;
+};
+
 namespace {
 
 uint64_t fnv1a_64(const uint8_t* data, size_t len) {
@@ -200,10 +209,13 @@ NnapiProbeReport probe_nnapi() {
 #endif
 }
 
-EnnNpuBackend::EnnNpuBackend() : syms_(new EnnSymbols()) {}
+EnnNpuBackend::EnnNpuBackend()
+    : syms_(new EnnSymbols()), session_(new OpenSessionState()) {}
 
 EnnNpuBackend::~EnnNpuBackend() {
     shutdown();
+    delete session_;
+    session_ = nullptr;
     delete syms_;
     syms_ = nullptr;
 }
@@ -324,6 +336,7 @@ EnnProbeReport EnnNpuBackend::probe_and_initialize(bool set_perf_mode) {
 }
 
 void EnnNpuBackend::shutdown() {
+    close_session();
 #ifdef EXYNOVA_ANDROID
     if (initialized_ && syms_ && syms_->EnnDeinitialize) {
         syms_->EnnDeinitialize();
@@ -335,6 +348,160 @@ void EnnNpuBackend::shutdown() {
     }
 #else
     initialized_ = false;
+#endif
+}
+
+bool EnnNpuBackend::has_open_session() const {
+    return session_ && session_->open;
+}
+
+size_t EnnNpuBackend::session_input_size() const {
+    return session_ ? session_->in0_size : 0u;
+}
+
+size_t EnnNpuBackend::session_output_size() const {
+    return session_ ? session_->out0_size : 0u;
+}
+
+void EnnNpuBackend::close_session() {
+#ifdef EXYNOVA_ANDROID
+    if (!session_ || !session_->open) {
+        return;
+    }
+    if (syms_ && syms_->EnnReleaseBuffers && session_->bufs) {
+        const int total = static_cast<int>(session_->alloc_info.n_in_buf + session_->alloc_info.n_out_buf);
+        syms_->EnnReleaseBuffers(session_->bufs, total);
+    }
+    if (syms_ && syms_->EnnCloseModel && session_->model_id != 0) {
+        syms_->EnnCloseModel(session_->model_id);
+    }
+    session_->open = false;
+    session_->model_id = 0;
+    session_->bufs = nullptr;
+    session_->alloc_info = abi::_NumberOfBuffersInfo{};
+    session_->in0_size = 0;
+    session_->out0_size = 0;
+#else
+    if (session_) {
+        session_->open = false;
+    }
+#endif
+}
+
+bool EnnNpuBackend::open_session(const std::string& nnc_path, std::string* err,
+                                 uint32_t perf_preset_id) {
+#ifndef EXYNOVA_ANDROID
+    (void)nnc_path;
+    (void)perf_preset_id;
+    if (err) *err = "ENN persistent session requires Android device";
+    return false;
+#else
+    close_session();
+    if (!initialized_ && !probe_and_initialize(false).initialized) {
+        if (err) *err = probe_report_.error_msg.empty() ? "EnnInitialize failed" : probe_report_.error_msg;
+        return false;
+    }
+    if (perf_preset_id > 0 && syms_->EnnSetPreferencePresetId) {
+        syms_->EnnSetPreferencePresetId(perf_preset_id);
+    }
+
+    abi::EnnModelId model_id = 0;
+    int32_t rc = syms_->EnnOpenModel(nnc_path.c_str(), &model_id);
+    if (rc != 0 && syms_->EnnOpenModelFromMemory) {
+        std::ifstream ifs(nnc_path, std::ios::binary | std::ios::ate);
+        if (ifs.is_open()) {
+            const std::streamsize sz = ifs.tellg();
+            if (sz > 0) {
+                ifs.seekg(0, std::ios::beg);
+                std::vector<char> mem_buf(static_cast<size_t>(sz));
+                if (ifs.read(mem_buf.data(), sz)) {
+                    rc = syms_->EnnOpenModelFromMemory(
+                        mem_buf.data(), static_cast<uint32_t>(mem_buf.size()), &model_id);
+                }
+            }
+        }
+    }
+    if (rc != 0) {
+        if (err) *err = "EnnOpenModel failed: " + std::string(enn_status_to_string(rc)) + " (" + std::to_string(rc) + ")";
+        return false;
+    }
+
+    abi::_ennBuffer** bufs = nullptr;
+    abi::_NumberOfBuffersInfo alloc_info{};
+    rc = syms_->EnnAllocateAllBuffers(model_id, &bufs, &alloc_info, 0, true);
+    if (rc != 0 || !bufs) {
+        syms_->EnnCloseModel(model_id);
+        if (err) *err = "EnnAllocateAllBuffers failed: " + std::string(enn_status_to_string(rc)) + " (" + std::to_string(rc) + ")";
+        return false;
+    }
+
+    session_->open = true;
+    session_->model_id = model_id;
+    session_->bufs = bufs;
+    session_->alloc_info = alloc_info;
+    session_->in0_size = (alloc_info.n_in_buf > 0 && bufs[0]) ? bufs[0]->size : 0u;
+    session_->out0_size = (alloc_info.n_out_buf > 0 && bufs[alloc_info.n_in_buf])
+        ? bufs[alloc_info.n_in_buf]->size : 0u;
+    return true;
+#endif
+}
+
+bool EnnNpuBackend::execute_session(const void* in_bytes, size_t in_len,
+                                    std::vector<uint8_t>* out_bytes,
+                                    double* exec_ms,
+                                    std::string* err) {
+#ifndef EXYNOVA_ANDROID
+    (void)in_bytes;
+    (void)in_len;
+    (void)out_bytes;
+    (void)exec_ms;
+    if (err) *err = "ENN persistent session requires Android device";
+    return false;
+#else
+    if (!session_ || !session_->open || !session_->bufs) {
+        if (err) *err = "No open ENN session";
+        return false;
+    }
+    const auto& info = session_->alloc_info;
+    if (info.n_in_buf > 0 && session_->bufs[0] && session_->bufs[0]->va) {
+        uint8_t* dst = static_cast<uint8_t*>(session_->bufs[0]->va);
+        const size_t dst_sz = session_->bufs[0]->size;
+        if (in_bytes && in_len > 0) {
+            const size_t copy_n = (in_len < dst_sz) ? in_len : dst_sz;
+            std::memcpy(dst, in_bytes, copy_n);
+            if (copy_n < dst_sz) {
+                std::memset(dst + copy_n, 0, dst_sz - copy_n);
+            }
+        } else {
+            for (size_t b = 0; b < dst_sz; ++b) {
+                dst[b] = static_cast<uint8_t>((b % 13u) + 1u);
+            }
+        }
+    }
+    for (uint32_t i = info.n_in_buf; i < info.n_in_buf + info.n_out_buf; ++i) {
+        if (session_->bufs[i] && session_->bufs[i]->va && session_->bufs[i]->size > 0) {
+            std::memset(session_->bufs[i]->va, 0, session_->bufs[i]->size);
+        }
+    }
+
+    const auto t0 = std::chrono::steady_clock::now();
+    const int32_t rc = syms_->EnnExecuteModel(session_->model_id, 0);
+    const auto t1 = std::chrono::steady_clock::now();
+    if (exec_ms) {
+        *exec_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    }
+    if (rc != 0) {
+        if (err) *err = "EnnExecuteModel failed: " + std::string(enn_status_to_string(rc)) + " (" + std::to_string(rc) + ")";
+        return false;
+    }
+    if (out_bytes && info.n_out_buf > 0 && session_->bufs[info.n_in_buf] &&
+        session_->bufs[info.n_in_buf]->va) {
+        const abi::_ennBuffer* ob = session_->bufs[info.n_in_buf];
+        const uint8_t* src = static_cast<const uint8_t*>(ob->va);
+        out_bytes->assign(src, src + ob->size);
+    }
+    probe_report_.status = runtime::CapabilityStatus::EXECUTION_VERIFIED;
+    return true;
 #endif
 }
 

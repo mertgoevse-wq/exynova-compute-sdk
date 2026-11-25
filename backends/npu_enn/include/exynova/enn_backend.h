@@ -128,9 +128,22 @@ public:
                                             bool execute_inference = true,
                                             uint32_t perf_preset_id = 0);
 
+    bool open_session(const std::string& nnc_path, std::string* err = nullptr,
+                      uint32_t perf_preset_id = 0);
+    bool execute_session(const void* in_bytes, size_t in_len,
+                         std::vector<uint8_t>* out_bytes,
+                         double* exec_ms = nullptr,
+                         std::string* err = nullptr);
+    void close_session();
+    bool has_open_session() const;
+    size_t session_input_size() const;
+    size_t session_output_size() const;
+
 private:
     struct EnnSymbols;
+    struct OpenSessionState;
     EnnSymbols* syms_ = nullptr;
+    OpenSessionState* session_ = nullptr;
     void* lib_handle_ = nullptr;
     bool initialized_ = false;
     EnnProbeReport probe_report_;

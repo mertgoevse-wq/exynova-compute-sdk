@@ -323,3 +323,18 @@ Mit [nnc_inspect.py](file:///c:/Users/Win11%20Pro/Projects/ExyNova/tools/nnc_ins
    - Mit `<uses-native-library android:name="libenn_public_api_cpp.so" android:required="false"/>` im Manifest liefert `EnnInitialize()` den Status `0` (`ENN_RET_SUCCESS`) und `EnnGetMetaInfo(0x70)` = `"302"`.
    - `/vendor/etc/portrait_data/SRIB_HumanSegVideoLite_INT8_V101_ex8845_enn225k.nnc` wurde direkt im App-Prozess in `13.636 ms` geöffnet, Puffer allokiert (`fd(25)=331776 B`, `fd(26)=165888 B`) und in `7.031 ms` mit `ENN_RET_SUCCESS` ausgeführt (`out_nonzero=true`, `FNV1a=0xf8602fe576a395bb`).
    - Im HAL-Log (`ENN_FRAMEWORK` PID 5364) protokolliert der Dienst `NpuUserDriver::CommitSubGraph()` sowie `Unload Accelerator(1)` und `Accelerator(4)`.
+
+---
+
+## 9. `libenn_model.so` (`NncParseStrategy`) & `.tflite → .nnc` Übersetzungsbefunde [Hardwareverifiziert]
+
+1. **Schema-Version-Check (`parser.cc:58`):**
+   - Ein reines Umschreiben von `"TFL3"` → `"ENNC"` wird von `ENN_FRAMEWORK` mit `TFlite schema version is wrong(3) vs required(200)` abgelehnt (`open_ms = 5.27 ms`).
+   - Das Patchen von Root-Table-Slot `0` (`Model.version`) auf `211` passiert `parser.cc:58` vollständig und lädt den Graphen in `NncParseStrategy` (z. B. `mlcata.tflite`: `graph_version = 211, model_version = 101`, `Operator[0..2] FULLY_CONNECTED`, `Operator[3] SOFTMAX`).
+2. **`Operator` `TargetHw`-Feld (Slot `9`, VTable-Offset `0x16`):**
+   - Disassemblierung von `enn::model::NncParseStrategy::parse_operators_impl` (`0x3ac70..0x3ac9c`) zeigt, dass jeder TFLite-`Operator` am VTable-Offset `0x16` (Slot `9`) das Feld `int8 TargetHw` trägt und an `get_suitable_accelerator(idx, BuiltinOperator, TargetHw)` (`0x3b430`) übergibt:
+     - `0`: CPU (`Accelerator(0)`) — im Lazy-HAL `vendor.samsung_slsi.hardware.enn_aidl-service` **nicht** registriert (`Not supported Target Device to Open / Failed to Dispatch Open User Driver : 0`).
+     - `1`: NPU (`Accelerator(1)`, `NpuUserDriver`, erfordert eingebettetes `NCP v26` Binary via `ENN_NPU (1013)`).
+     - `2`: GPU (`Accelerator(2)`, `GpuUserDriver::Initialize(+)` ist im HAL aktiv!).
+     - `3`: DSP (`Accelerator(3)`, auf S5E8855 im HAL als `not valid` gemeldet).
+   - **Schlussfolgerung:** Standard-`.tflite`-Modelle ohne Slot `9` erhalten den Defaultwert `hw: 0` (CPU) und scheitern am fehlenden CPU-UserDriver im AIDL-HAL. Eine vollständige NPU-Neukompilierung eigener Graphen erfordert daher weiterhin `NCP v26`-Codegen (`nncontainer-gen` / `AiLiteCore`), während unsere `VulkanComputeBackend`-Pipeline (`10` SPIR-V-Shader inkl. `Conv2D`, `RMSNorm`, `RoPE`, `MatVec Q8_0`) direkt bis **49.03 GFLOPS** ohne `TargetHw`-Beschränkung liefert.

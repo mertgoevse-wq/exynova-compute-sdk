@@ -24,8 +24,10 @@ if (-not (Test-Path "build-android\build.ninja")) {
       -DCMAKE_BUILD_TYPE=Release `
       -DEXYNOVA_BUILD_HOST_TOOLS=OFF `
       -DEXYNOVA_BUILD_ANDROID=ON
+    if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
 }
 cmake --build build-android -j 4
+if ($LASTEXITCODE -ne 0) { throw "CMake build failed" }
 
 $JniSo = "build-android\libexynova_jni.so"
 if (-not (Test-Path $JniSo)) { throw "Missing $JniSo" }
@@ -42,18 +44,22 @@ New-Item -ItemType Directory -Force -Path "$Stage\gen", "$Stage\classes", "$Stag
     --min-sdk-version 34 `
     --target-sdk-version 35 `
     --auto-add-overlay
+if ($LASTEXITCODE -ne 0) { throw "aapt2 link failed" }
 
 # Convert proto APK -> standard binary APK via aapt2 convert
 & $Aapt2 convert --output-format binary -o "$Stage\unaligned.apk" "$Stage\base_proto.apk"
+if ($LASTEXITCODE -ne 0) { throw "aapt2 convert failed" }
 
 Write-Output "`n=== [3/5] Compile Java Sources & Dex with d8 ==="
 $JavaFiles = Get-ChildItem -Recurse -Path "android\src" -Filter "*.java" | Select-Object -ExpandProperty FullName
 $GenFiles  = Get-ChildItem -Recurse -Path "$Stage\gen" -Filter "*.java" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
 $AllJava   = @($JavaFiles) + @($GenFiles)
 & javac --release 17 -cp $Platform -d "$Stage\classes" @AllJava
+if ($LASTEXITCODE -ne 0) { throw "javac failed" }
 
 $ClassFiles = Get-ChildItem -Recurse -Path "$Stage\classes" -Filter "*.class" | Select-Object -ExpandProperty FullName
 & $D8 --min-api 34 --lib $Platform --output "$Stage\dex" @ClassFiles
+if ($LASTEXITCODE -ne 0) { throw "d8 failed" }
 
 Write-Output "`n=== [4/5] Package classes.dex & libexynova_jni.so (STORE / uncompressed for extractNativeLibs=false) ==="
 Add-Type -AssemblyName System.IO.Compression
