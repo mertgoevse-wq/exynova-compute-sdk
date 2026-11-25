@@ -1,0 +1,153 @@
+{
+  "metadata": {
+    "created": "2026-11-25",
+    "version": "1.0",
+    "project": "ExyNova Compute SDK"
+  },
+  "repositories": [
+    {
+      "name": "a56-kernel",
+      "url": "https://github.com/Anouarbery/sm-a566b_kernel.git",
+      "sha": "abf5b0a17a270b1bb9f77ed380c100d966b3beb2",
+      "license": "unknown",
+      "added": "2026-11-25",
+      "purpose": "Kernel-Quellen für Galaxy A56 (SM-A566B), Exynos 1580 NPU/GPU/Treiber",
+      "priority": "high",
+      "notes": "Sparse checkout für NPU-Gerätebaum und Kernel-Module erforderlich"
+    },
+    {
+      "name": "a55-kernel",
+      "url": "https://github.com/exynos1480/android_kernel_samsung_a55x.git",
+      "sha": "a12a5903e563f8f02b44cb6a18d23fac29a64438",
+      "license": "unknown",
+      "added": "2026-11-25",
+      "purpose": "Vergleichskernel Exynos 1480 (Galaxy A55) – NPU/Device Tree historisch",
+      "priority": "medium",
+      "notes": "Historischer Kontext für Exynos NPU-Entwicklung"
+    },
+    {
+      "name": "a56-device",
+      "url": "https://github.com/angepacreu12/android_device_samsung_essi.git",
+      "sha": "0a4707a3a9556dd13081eb67f300d124dc8aa69b",
+      "license": "unknown",
+      "added": "2026-11-25",
+      "purpose": "Device Tree, Board-Konfiguration, Vendor-Properties für SM-A566B",
+      "priority": "high",
+      "notes": "Device Tree für NPU-Geräteknoten analysieren"
+    },
+    {
+      "name": "enn",
+      "url": "https://github.com/Samsung/ENNDelegate.git",
+      "sha": "977585f75811a22814735f9fc9c806c088b59813",
+      "license": "Apache-2.0",
+      "added": "2026-11-25",
+      "purpose": "Samsung ENN (Exynos Neural Network) Delegate für TensorFlow Lite",
+      "priority": "high",
+      "notes": "Primärer NPU-Integrationspfad – API und Modellformat analysieren"
+    },
+    {
+      "name": "litert",
+      "url": "https://github.com/google-ai-edge/LiteRT.git",
+      "sha": "fc64b4d2854efe06f3fb5accdb331a673d4cebb8",
+      "license": "Apache-2.0",
+      "added": "2026-11-25",
+      "purpose": "Google AI LiteRT (TensorFlow Lite Nachfolger) – NPU Backend Research",
+      "priority": "medium",
+      "notes": "Exynos 2500/2600 supportiert – Kompatibilität zu 1580 prüfen"
+    },
+    {
+      "name": "executorch",
+      "url": "https://github.com/pytorch/executorch.git",
+      "sha": "0c19c955a619beb5fbdd86522cd6a735d9d8de55",
+      "license": "BSD-3-Clause",
+      "added": "2026-11-25",
+      "purpose": "PyTorch ExecuTorch – Samsung NPU Backend Analyse",
+      "priority": "medium",
+      "notes": "ENN Partitioner und Backend Registry untersuchen"
+    },
+    {
+      "name": "iree",
+      "url": "https://github.com/iree-org/iree.git",
+      "sha": "2bb62ac9c65e3e4d820623cd8e4f9a85ed3315bb",
+      "license": "Apache-2.0",
+      "added": "2026-11-25",
+      "purpose": "IREE Compiler/Runtime – Referenzarchitektur für eigene IR",
+      "priority": "low",
+      "notes": "Methodische Referenz, kein direktes Target"
+    },
+    {
+      "name": "llama-cpp",
+      "url": "https://github.com/ggml-org/llama.cpp.git",
+      "sha": "79c69f4b06805fe53c91596de6c958f86dbbdf41",
+      "license": "MIT",
+      "added": "2026-11-25",
+      "purpose": "GGUF/LLM Runtime – Referenz für CPU und GPU Backends",
+      "priority": "low",
+      "notes": " Vulkan-Backend als Referenz für GPU-Implementierung"
+    },
+    {
+      "name": "vulkan",
+      "url": "https://github.com/KhronosGroup/Vulkan-Samples.git",
+      "sha": "979aefaa5f2f4bd30efe035ca5a39444cc24ab9f",
+      "license": "MIT",
+      "added": "2026-11-25",
+      "purpose": "Vulkan Compute Samples – Referenz für GPU-Shader-Implementierung",
+      "priority": "medium",
+      "notes": "Compute-Pipeline Muster extrahieren"
+    },
+    {
+      "name": "perfetto",
+      "url": "https://github.com/google/perfetto.git",
+      "sha": "e6a2946f0b3e0d604db6eeec82328e2b293e32e6",
+      "license": "BSD-3-Clause",
+      "added": "2026-11-25",
+      "purpose": "Perfetto Tracing – Hardware-Metriken und Performance-Analyse",
+      "priority": "low",
+      "notes": "Für Benchmarking und Profiling nützlich"
+    }
+  ],
+  "external_resources": [
+    {
+      "name": "Samsung ONE",
+      "url": "https://github.com/Samsung/ONE",
+      "license": "Apache-2.0",
+      "relevance": "Samsung AI Framework – NPU Compiler Pipeline",
+      "checked": false
+    },
+    {
+      "name": "RADV-Xclipse",
+      "url": "https://github.com/JimVulkan/radv-xclipse",
+      "license": "unknown",
+      "relevance": "Open-Source Vulkan-Treiber für Xclipse GPUs",
+      "checked": false
+    },
+    {
+      "name": "Apache TVM",
+      "url": "https://github.com/apache/tvm",
+      "license": "Apache-2.0",
+      "relevance": "Compiler-Framework – IR und Backend-Architektur Referenz",
+      "checked": false
+    },
+    {
+      "name": "LLVM Project",
+      "url": "https://github.com/llvm/llvm-project",
+      "license": "Apache-2.0 w/ LLVM exception",
+      "relevance": "Compiler-Infrastruktur, MLIR für IR-Design",
+      "checked": false
+    },
+    {
+      "name": "ncnn",
+      "url": "https://github.com/Tencent/ncnn",
+      "license": "BSD-3-Clause",
+      "relevance": "High-performance CNN inference framework – Operator-Referenz",
+      "checked": false
+    },
+    {
+      "name": "MNN",
+      "url": "https://github.com/alibaba/MNN",
+      "license": "Apache-2.0",
+      "relevance": "Alibaba Mobile NN inference engine – NPU Backend Referenz",
+      "checked": false
+    }
+  ]
+}
