@@ -494,6 +494,32 @@ int main() {
             ++failures;
     }
 
+    // 14. MatVec Q4_0 Large Vocab (M=70000 > 65535 workgroup limit -> 2D dispatch test)
+    {
+        const uint32_t M = 70000, K = 64;
+        auto w_f32 = make_det_data(static_cast<size_t>(M) * K, 1.5f, -0.75f, 29u);
+        auto x = make_det_data(K, 1.5f, -0.75f, 31u);
+        auto q4 = exynova::llm::quantize_q4_0(w_f32.data(), M, K);
+        auto w_deq = exynova::llm::dequantize_q4_0(q4);
+        std::vector<float> ref(M, 0.0f);
+        for (uint32_t m = 0; m < M; ++m) {
+            double acc = 0.0;
+            for (uint32_t k = 0; k < K; ++k) {
+                acc += static_cast<double>(w_deq[static_cast<size_t>(m) * K + k]) * static_cast<double>(x[k]);
+            }
+            ref[m] = static_cast<float>(acc);
+        }
+        std::vector<float> y(M, 0.0f);
+        bool ok = backend.matvec_q4_0(q4.packed_q4.data(), q4.scales.data(), x.data(), y.data(), M, K, &gpu_us, &err, false);
+        float max_e = max_abs_diff(y, ref);
+        float tail_e = 0.0f;
+        for (uint32_t m = 65535; m < M; ++m) {
+            tail_e = std::max(tail_e, std::fabs(y[m] - ref[m]));
+        }
+        if (!report_check("MatVec Q4_0 Vocab (70000x64)", ok && tail_e <= 1e-3f, std::max(max_e, tail_e), 1e-3f, gpu_us, err))
+            ++failures;
+    }
+
     backend.shutdown();
 
     printf("\nSummary: %d failure(s)\n", failures);

@@ -1,51 +1,19 @@
-# ExyNova Compute SDK
+# CLAUDE.md — ExyNova Compute SDK Project Guide
 
-Autonomes Hardware-Research-, Compiler- und Runtime-Projekt für Samsung Exynos 1580.
+This repository (`ExyNova`) develops an open-source heterogeneous compute SDK & Android lab targeting **Samsung Galaxy A56 5G (`SM-A566B`, Exynos 1580 / `s5e8855`)**: **Xclipse 540 GPU (Vulkan 1.3)** and **Samsung ENN 2.3.30 NPU (`/dev/vertex10`)**.
 
-## Schnellstart
-
-```bash
-# Feature-Branch
-git checkout feat/exynova-hardware-research
-
-# Toolchain setzen (Windows)
-$env:ANDROID_SDK_ROOT = "C:\Users\Win11 Pro\Android\Sdk"
-$env:ANDROID_NDK_HOME = "C:\Users\Win11 Pro\Android\Sdk\ndk\27.2.12479018"
-$env:PATH += ";C:\Users\Win11 Pro\Android\Sdk\cmake\3.22.1\bin"
-
-# Device-Profil sammeln
-.\tools\collect_device_profile.ps1
-
-# Host-Builds
-cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=$env:ANDROID_NDK_HOME\build\cmake\android.toolchain.cmake
-cmake --build build -j4
-```
-
-## Dokumentation
-
-- [HOST_ENVIRONMENT.md](docs/HOST_ENVIRONMENT.md)
-- [BUILD_REQUIREMENTS.md](docs/BUILD_REQUIREMENTS.md)
-- [PROJECT_STATUS.md](docs/PROJECT_STATUS.md)
-- [HANDOFF.md](docs/HANDOFF.md)
-
-## Phasen
-
-0. Bootstrap & Bestandsaufnahme
-1. Tiefgehende Geräteanalyse
-2. Vergleichende Exynos-Forschung
-3. Erweiterte Quellen und Skills
-4. NPU Reverse Engineering
-5. GPU Engineering (Xclipse 540)
-6. ExyNova Compiler
-7. Heterogeneous Runtime
-8. SDK & Android Native API
-9. Hardware Lab App
-10. Windows Compute Lab
-11. Wissenschaftliche Hardwareverifikation
-12. Hypothesengetrieben Try & Error
-13. Ressourcen- und Tokenoptimierung
-14. GitHub, CI und Open Source
-
-## Agenten-Rollen
-
-Siehe [AGENTS.md](AGENTS.md) für die multidisziplinären Forschungsrollen.
+## Build & Test Rules (Windows 11 + Android NDK)
+- **Host CMake + Tests:**
+  - `cmake --build build-host --config Release -j 4`
+  - `ctest --test-dir build-host -C Release --output-on-failure`
+- **Android APK + ARM64 binaries:**
+  - Use `powershell -ExecutionPolicy Bypass -File scripts/build_android_apk.ps1` (outputs `local_artifacts\ExyNovaHardwareLab-debug.apk` and builds `build-android\test_vulkan_compute`, `build-android\exynova_cli`, `libexynova_jni.so`).
+  - **NEVER** run host and Android builds concurrently (`-j 4` max on 16 GB RAM host).
+- **SPIR-V Shaders (`backends/vulkan/shaders/*.comp`):**
+  - Always run `python tools/compile_shaders.py` after editing any `.comp` shader to regenerate & `spirv-val` validate `backends/vulkan/generated/shaders_spv.h`.
+- **Android 15 SELinux:**
+  - Store app-readable `.exyllm` / `.tok` / `.nnc` files under `/sdcard/Android/data/com.exynova.lab/files/` (not only `/data/local/tmp/`).
+- **Git & Public Hygiene:**
+  - NEVER commit device serials, `.apk`, `.keystore`, `.exyllm`, `.tok`, `.nnc`, `.png`, or `local_artifacts/`.
+  - Public mirror repo lives at `C:\Users\Win11 Pro\Projects\exynova-kernels` -> `https://github.com/mertgoevse-wq/exynova-kernels`.
+  - See `HANDOFF_CONTEXT.md` for live benchmarks, hardware findings, and exact next steps.

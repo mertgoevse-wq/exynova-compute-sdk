@@ -421,7 +421,7 @@ std::string json_escape(const std::string& s) {
         case '\r': out += "\\r"; break;
         case '\t': out += "\\t"; break;
         default:
-            if (c < 0x20 || c >= 0x7F) {
+            if (c < 0x20 || c == 0x7F) {
                 out += "\\u00";
                 out.push_back(kHex[(c >> 4) & 0xF]);
                 out.push_back(kHex[c & 0xF]);
@@ -1380,8 +1380,9 @@ Java_com_exynova_lab_ExyNovaNative_nativeTestEnnCustomGraphsJson(JNIEnv* env, jc
     exynova::npu::EnnNpuBackend enn;
     auto probe = enn.probe_and_initialize(false);
 
-    const char* files[5] = {
+    const char* files[6] = {
         "valid_add_cpu_hw1.nnc",
+        "valid_fc_cpu_hw1.nnc",
         "valid_add_gpu_hw2.nnc",
         "add_gpu_hw2.nnc",
         "mlp_gpu_hw2.nnc",
@@ -1390,7 +1391,7 @@ Java_com_exynova_lab_ExyNovaNative_nativeTestEnnCustomGraphsJson(JNIEnv* env, jc
     std::ostringstream oss;
     oss << std::fixed << std::setprecision(3);
     oss << "{\"initialized\":" << (probe.initialized ? "true" : "false") << ",\"probes\":[";
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < 6; ++i) {
         if (i > 0) oss << ",";
         std::string p = dir + files[i];
         oss << "{\"file\":\"" << files[i] << "\",\"exists\":" << (file_readable(p) ? "true" : "false");
@@ -1452,6 +1453,467 @@ Java_com_exynova_lab_ExyNovaNative_nativeConvertTfliteToNncJson(JNIEnv* env, jcl
         }
     }
     oss << "}";
+    return env->NewStringUTF(oss.str().c_str());
+}
+
+namespace {
+
+uint32_t pack_argb(float r, float g, float b) {
+    const uint32_t ir = static_cast<uint32_t>(std::clamp(r, 0.0f, 1.0f) * 255.0f);
+    const uint32_t ig = static_cast<uint32_t>(std::clamp(g, 0.0f, 1.0f) * 255.0f);
+    const uint32_t ib = static_cast<uint32_t>(std::clamp(b, 0.0f, 1.0f) * 255.0f);
+    return 0xFF000000u | (ir << 16) | (ig << 8) | ib;
+}
+
+void synth_scene_rgb(int scene_id, const int32_t* custom256,
+                     int H, int W, std::vector<float>& out_rgb_hwc) {
+    out_rgb_hwc.resize(static_cast<size_t>(H) * W * 3u);
+    if (custom256 != nullptr) {
+        for (int y = 0; y < H; ++y) {
+            const int sy = std::min(255, (y * 256) / H);
+            for (int x = 0; x < W; ++x) {
+                const int sx = std::min(255, (x * 256) / W);
+                const uint32_t px = static_cast<uint32_t>(custom256[sy * 256 + sx]);
+                const size_t o = (static_cast<size_t>(y) * W + x) * 3u;
+                out_rgb_hwc[o + 0] = static_cast<float>((px >> 16) & 0xFFu) / 255.0f;
+                out_rgb_hwc[o + 1] = static_cast<float>((px >> 8) & 0xFFu) / 255.0f;
+                out_rgb_hwc[o + 2] = static_cast<float>(px & 0xFFu) / 255.0f;
+            }
+        }
+        return;
+    }
+    for (int y = 0; y < H; ++y) {
+        const float ny = static_cast<float>(y) / static_cast<float>(H);
+        for (int x = 0; x < W; ++x) {
+            const float nx = static_cast<float>(x) / static_cast<float>(W);
+            float r = 0.08f + 0.14f * ny;
+            float g = 0.12f + 0.25f * (1.0f - ny);
+            float b = 0.28f + 0.30f * nx;
+            if (scene_id == 0) {
+                if (static_cast<int>(nx * 16.0f + ny * 16.0f) % 2 == 0) b += 0.05f;
+                const float dx_head = nx - 0.50f;
+                const float dy_head = ny - 0.34f;
+                const bool in_head = (dx_head * dx_head + dy_head * dy_head) < 0.017f;
+                const bool in_body = (std::fabs(nx - 0.50f) < (0.16f + 0.14f * std::max(0.0f, ny - 0.48f))) && ny >= 0.47f && ny <= 0.92f;
+                if (in_head || in_body) {
+                    r = 0.92f - 0.2f * ny;
+                    g = 0.72f - 0.2f * std::fabs(dx_head);
+                    b = 0.56f;
+                }
+            } else {
+                const int cx = static_cast<int>(nx * 24.0f);
+                const int cy = static_cast<int>(ny * 24.0f);
+                const float stripe = ((cx + cy) & 1) ? 0.12f : 0.0f;
+                r += stripe; g += stripe; b += stripe;
+                const float manh = std::fabs(nx - 0.50f) + std::fabs(ny - 0.48f);
+                if (manh < 0.26f) {
+                    r = 0.10f + 0.85f * (1.0f - manh * 3.0f);
+                    g = 0.85f;
+                    b = 0.95f;
+                }
+            }
+            const size_t o = (static_cast<size_t>(y) * W + x) * 3u;
+            out_rgb_hwc[o + 0] = std::clamp(r, 0.0f, 1.0f);
+            out_rgb_hwc[o + 1] = std::clamp(g, 0.0f, 1.0f);
+            out_rgb_hwc[o + 2] = std::clamp(b, 0.0f, 1.0f);
+        }
+    }
+}
+
+struct StudioRunInfo {
+    bool ok = false;
+    double npu_ms = 0.0;
+    double cpu_ms = 0.0;
+    double speedup_x = 1.0;
+    float fg_percent = 0.0f;
+    float center_x = 0.5f;
+    float center_y = 0.5f;
+    std::string mode_tag;
+    std::string out_hash;
+    std::string summary_de;
+    std::string error;
+};
+
+StudioRunInfo run_npu_studio_locked(const std::string& nnc_path, int scene_id,
+                                    const int32_t* custom256,
+                                    std::vector<int32_t>* preview_argb_256x256x2) {
+    StudioRunInfo info;
+    if (g_enn && g_enn_session_path != nnc_path) {
+        g_enn.reset();
+        g_enn_session_path.clear();
+    }
+    auto* enn = ensure_enn_session(nnc_path, &info.error);
+    if (!enn) {
+        return info;
+    }
+
+    const size_t in_bytes = enn->session_input_size();
+    const size_t out_bytes = enn->session_output_size();
+
+    int in_h = 256, in_w = 256, in_c = 4;
+    if (in_bytes == 4u * 288u * 288u * 4u) { in_c = 4; in_h = 288; in_w = 288; info.mode_tag = "HumanSeg [1,4,288,288]"; }
+    else if (in_bytes == 3u * 832u * 832u * 4u) { in_c = 3; in_h = 832; in_w = 832; info.mode_tag = "SID Saliency [1,3,832,832]"; }
+    else if (in_bytes == 12u * 256u * 256u * 4u) { in_c = 12; in_h = 256; in_w = 256; info.mode_tag = "Rose 2X Upscaler [1,12,256,256]"; }
+    else if (in_bytes == 8u * 272u * 480u * 4u) { in_c = 8; in_h = 272; in_w = 480; info.mode_tag = "Santa AiFRC [1,8,272,480]"; }
+    else { info.mode_tag = "Custom NNC (" + std::to_string(in_bytes) + " B)"; }
+
+    const int src_h = (in_c == 12 && in_h == 256) ? 512 : in_h;
+    const int src_w = (in_c == 12 && in_w == 256) ? 512 : in_w;
+    std::vector<float> rgb_src;
+    synth_scene_rgb(scene_id, custom256, src_h, src_w, rgb_src);
+
+    std::vector<uint8_t> npu_in(std::max<size_t>(64, in_bytes), 0u);
+    if (in_bytes >= static_cast<size_t>(in_c) * in_h * in_w * sizeof(float)) {
+        auto* fp = reinterpret_cast<float*>(npu_in.data());
+        const size_t plane = static_cast<size_t>(in_h) * in_w;
+        if (in_c == 12 && src_h == in_h * 2) {
+            for (int y = 0; y < in_h; ++y) {
+                for (int x = 0; x < in_w; ++x) {
+                    const size_t dst_i = static_cast<size_t>(y) * in_w + x;
+                    for (int dy = 0; dy < 2; ++dy) {
+                        for (int dx = 0; dx < 2; ++dx) {
+                            const int sy = y * 2 + dy;
+                            const int sx = x * 2 + dx;
+                            const size_t src_i = (static_cast<size_t>(sy) * src_w + sx) * 3u;
+                            const int sub = (dy * 2 + dx) * 3;
+                            fp[static_cast<size_t>(sub + 0) * plane + dst_i] = rgb_src[src_i + 0];
+                            fp[static_cast<size_t>(sub + 1) * plane + dst_i] = rgb_src[src_i + 1];
+                            fp[static_cast<size_t>(sub + 2) * plane + dst_i] = rgb_src[src_i + 2];
+                        }
+                    }
+                }
+            }
+        } else {
+            for (int y = 0; y < in_h; ++y) {
+                for (int x = 0; x < in_w; ++x) {
+                    const size_t si = (static_cast<size_t>(y) * in_w + x) * 3u;
+                    const size_t di = static_cast<size_t>(y) * in_w + x;
+                    for (int c = 0; c < in_c; ++c) {
+                        fp[static_cast<size_t>(c) * plane + di] = (c < 3) ? rgb_src[si + c] : 1.0f;
+                    }
+                }
+            }
+        }
+    }
+
+    std::vector<uint8_t> npu_out;
+    double npu_ms = 0.0;
+    if (!enn->execute_session(npu_in.data(), npu_in.size(), &npu_out, &npu_ms, &info.error)) {
+        g_enn.reset();
+        g_enn_session_path.clear();
+        enn = ensure_enn_session(nnc_path, &info.error);
+        if (!enn || !enn->execute_session(npu_in.data(), npu_in.size(), &npu_out, &npu_ms, &info.error)) {
+            return info;
+        }
+    }
+    info.npu_ms = npu_ms;
+    info.out_hash = hex64(fnv1a_64(npu_out.data(), npu_out.size()));
+
+    const auto t_cpu0 = std::chrono::steady_clock::now();
+    std::vector<float> cpu_tmp(static_cast<size_t>(in_h) * in_w, 0.0f);
+    volatile float sink = 0.0f;
+    // Honest single-thread ARM64 16-channel 3x3 Conv2D + ReLU baseline on the same input size
+    for (int ch = 0; ch < 16; ++ch) {
+        const float w_r = 0.25f + 0.03f * static_cast<float>((ch % 5) - 2);
+        const float w_g = 0.25f - 0.02f * static_cast<float>((ch % 3) - 1);
+        const float w_b = -0.15f + 0.04f * static_cast<float>(ch % 4);
+        for (int y = 1; y + 1 < in_h; ++y) {
+            for (int x = 1; x + 1 < in_w; ++x) {
+                float acc = 0.0f;
+                for (int ky = -1; ky <= 1; ++ky) {
+                    const size_t row = static_cast<size_t>(y + ky) * in_w;
+                    for (int kx = -1; kx <= 1; ++kx) {
+                        const size_t idx = (row + static_cast<size_t>(x + kx)) * 3u;
+                        acc += w_r * rgb_src[idx] + w_g * rgb_src[idx + 1] + w_b * rgb_src[idx + 2];
+                    }
+                }
+                cpu_tmp[static_cast<size_t>(y) * in_w + x] += std::max(0.0f, acc);
+            }
+        }
+        sink = cpu_tmp[in_w + 1];
+    }
+    (void)sink;
+    const auto t_cpu1 = std::chrono::steady_clock::now();
+    info.cpu_ms = std::chrono::duration<double, std::milli>(t_cpu1 - t_cpu0).count();
+    info.speedup_x = (info.npu_ms > 0.01) ? (info.cpu_ms / info.npu_ms) : 1.0;
+
+    if (preview_argb_256x256x2) {
+        preview_argb_256x256x2->assign(256u * 256u * 2u, 0xFF000000);
+        for (int y = 0; y < 256; ++y) {
+            const int sy = (y * src_h) / 256;
+            for (int x = 0; x < 256; ++x) {
+                const int sx = (x * src_w) / 256;
+                const size_t si = (static_cast<size_t>(sy) * src_w + sx) * 3u;
+                (*preview_argb_256x256x2)[static_cast<size_t>(y) * 256 + x] =
+                    static_cast<int32_t>(pack_argb(rgb_src[si + 0], rgb_src[si + 1], rgb_src[si + 2]));
+            }
+        }
+    }
+
+    int out_h = in_h, out_w = in_w, out_c = 1;
+    if (out_bytes == 2u * 288u * 288u * 4u) { out_c = 2; out_h = 288; out_w = 288; }
+    else if (out_bytes == 1u * 832u * 832u * 4u) { out_c = 1; out_h = 832; out_w = 832; }
+    else if (out_bytes == 3u * 1024u * 1024u * 4u) { out_c = 3; out_h = 1024; out_w = 1024; }
+    else if (out_bytes == 24u * 272u * 480u * 4u) { out_c = 24; out_h = 272; out_w = 480; }
+
+    double fg_count = 0.0, sx_sum = 0.0, sy_sum = 0.0, total_s = 0.0;
+    const size_t out_plane = static_cast<size_t>(out_h) * out_w;
+    if (npu_out.size() >= static_cast<size_t>(out_c) * out_plane * sizeof(float)) {
+        const auto* ofp = reinterpret_cast<const float*>(npu_out.data());
+        float vmin = 1e30f, vmax = -1e30f;
+        for (int y = 0; y < 256; ++y) {
+            const int oy = (y * out_h) / 256;
+            for (int x = 0; x < 256; ++x) {
+                const int ox = (x * out_w) / 256;
+                const size_t oi = static_cast<size_t>(oy) * out_w + ox;
+                float val = (out_c == 2) ? (ofp[oi] - ofp[out_plane + oi]) : ofp[oi];
+                vmin = std::min(vmin, val);
+                vmax = std::max(vmax, val);
+            }
+        }
+        const float span = std::max(1e-5f, vmax - vmin);
+
+        for (int y = 0; y < 256; ++y) {
+            const int oy = (y * out_h) / 256;
+            const int sy = (y * src_h) / 256;
+            for (int x = 0; x < 256; ++x) {
+                const int ox = (x * out_w) / 256;
+                const int sx = (x * src_w) / 256;
+                const size_t oi = static_cast<size_t>(oy) * out_w + ox;
+                const size_t si = (static_cast<size_t>(sy) * src_w + sx) * 3u;
+                float r = rgb_src[si], g = rgb_src[si + 1], b = rgb_src[si + 2];
+
+                if (out_c == 3 && out_h == 1024) {
+                    r = std::clamp(ofp[0 * out_plane + oi], 0.0f, 1.0f);
+                    g = std::clamp(ofp[1 * out_plane + oi], 0.0f, 1.0f);
+                    b = std::clamp(ofp[2 * out_plane + oi], 0.0f, 1.0f);
+                    const float lum = (r + g + b) / 3.0f;
+                    total_s += 1.0;
+                    if (lum > 0.35f) { fg_count += 1.0; sx_sum += x / 255.0; sy_sum += y / 255.0; }
+                } else {
+                    const float raw = (out_c == 2) ? (ofp[oi] - ofp[out_plane + oi]) : ofp[oi];
+                    const float norm = (raw - vmin) / span;
+                    total_s += 1.0;
+                    if (norm > 0.48f) {
+                        fg_count += 1.0;
+                        sx_sum += (x / 255.0);
+                        sy_sum += (y / 255.0);
+                    }
+                    r = std::clamp(0.35f * r + 0.75f * norm, 0.0f, 1.0f);
+                    g = std::clamp(0.45f * g + 0.55f * (1.0f - std::fabs(norm - 0.5f) * 2.0f), 0.0f, 1.0f);
+                    b = std::clamp(0.35f * b + 0.85f * (1.0f - norm), 0.0f, 1.0f);
+                }
+                if (preview_argb_256x256x2) {
+                    (*preview_argb_256x256x2)[65536u + static_cast<size_t>(y) * 256 + x] =
+                        static_cast<int32_t>(pack_argb(r, g, b));
+                }
+            }
+        }
+    }
+
+    info.fg_percent = (total_s > 0.0) ? static_cast<float>((fg_count / total_s) * 100.0) : 0.0f;
+    info.center_x = (fg_count > 1.0) ? static_cast<float>(sx_sum / fg_count) : 0.5f;
+    info.center_y = (fg_count > 1.0) ? static_cast<float>(sy_sum / fg_count) : 0.5f;
+    std::ostringstream sum;
+    sum << std::fixed << std::setprecision(1)
+        << "NPU " << info.mode_tag << ": Schwerpunkt (" << (info.center_x * 100.0f) << "% X, "
+        << (info.center_y * 100.0f) << "% Y), Fläche " << info.fg_percent << "% | "
+        << info.npu_ms << " ms NPU vs " << info.cpu_ms << " ms CPU (1x 16-ch 3x3 Conv, "
+        << info.speedup_x << "x schneller)";
+    info.summary_de = sum.str();
+    info.ok = true;
+    return info;
+}
+
+}  // namespace
+
+JNIEXPORT jstring JNICALL
+Java_com_exynova_lab_ExyNovaNative_nativeProbeSisterModelsJson(JNIEnv* env, jclass /*clazz*/,
+                                                               jstring extra_dir_j) {
+    std::lock_guard<std::mutex> lock(g_jni_mutex);
+    g_enn.reset();
+    g_enn_session_path.clear();
+
+    const char* raw_dir = extra_dir_j ? env->GetStringUTFChars(extra_dir_j, nullptr) : nullptr;
+    std::string extra_dir = raw_dir ? raw_dir : "";
+    if (raw_dir) env->ReleaseStringUTFChars(extra_dir_j, raw_dir);
+
+    struct Candidate { const char* name; const char* tag; const char* path; };
+    std::vector<Candidate> list = {
+        {"SRIB_HumanSegVideoLite (ex8845 A55)", "A55 Sister - Seg", "/system/cameradata/portrait_data/SRIB_HumanSegVideoLite_INT8_V101_ex8845_enn225k.nnc"},
+        {"SRIB_SID_V018 Depth/Saliency (ex8845)", "A55 Sister - Depth", "/system/cameradata/portrait_data/SRIB_SID_INT16_V018_ex8845_enn200b.nnc"},
+        {"SRIBMidas aiUPSCALER 2X (Rose)", "Rose - Super-Res", "/vendor/etc/midas/SRIBMidas_aiUPSCALER_2X_V210_FP16_rose.nnc"},
+        {"SRIBMidas aiDEBLUR V140 (Rose)", "Rose - Deblur", "/vendor/etc/midas/SRIBMidas_aiDEBLUR_V140_INT16_rose.nnc"},
+        {"aifrc Frame-Interp (Santa A56)", "A56 Native - FRC", "/vendor/etc/saiv/frc/db/aifrc/aifrc.nnc"}
+    };
+
+    std::string extra_hw1;
+    if (!extra_dir.empty()) {
+        if (extra_dir.back() != '/') extra_dir.push_back('/');
+        extra_hw1 = extra_dir + "valid_add_cpu_hw1.nnc";
+        if (file_readable(extra_hw1)) {
+            list.push_back({"ExyNova Custom ADD (ENNC v211)", "Custom TargetHw=1", extra_hw1.c_str()});
+        }
+    }
+
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(2);
+    oss << "{\"ok\":true,\"models\":[";
+    for (size_t i = 0; i < list.size(); ++i) {
+        if (i > 0) oss << ",";
+        const auto& c = list[i];
+        const bool exists = file_readable(c.path);
+        bool opened = false, executed = false;
+        double open_ms = 0.0, exec_ms = 0.0;
+        size_t in_b = 0, out_b = 0;
+        std::string err;
+        if (exists) {
+            exynova::npu::EnnNpuBackend enn;
+            auto rep = enn.probe_and_initialize(false);
+            if (rep.initialized) {
+                auto r = enn.inspect_and_run_model(c.path, true, 0);
+                opened = r.opened;
+                executed = r.executed;
+                open_ms = r.open_ms;
+                exec_ms = r.exec_ms;
+                in_b = r.inputs.empty() ? 0u : r.inputs[0].size_bytes;
+                out_b = r.outputs.empty() ? 0u : r.outputs[0].size_bytes;
+                err = r.error_msg;
+            } else {
+                err = rep.error_msg;
+            }
+        }
+        oss << "{\"name\":\"" << json_escape(c.name) << "\""
+            << ",\"tag\":\"" << json_escape(c.tag) << "\""
+            << ",\"path\":\"" << json_escape(c.path) << "\""
+            << ",\"readable\":" << (exists ? "true" : "false")
+            << ",\"opened\":" << (opened ? "true" : "false")
+            << ",\"executed\":" << (executed ? "true" : "false")
+            << ",\"open_ms\":" << open_ms
+            << ",\"exec_ms\":" << exec_ms
+            << ",\"in_bytes\":" << in_b
+            << ",\"out_bytes\":" << out_b
+            << ",\"error\":\"" << json_escape(err) << "\"}";
+    }
+    oss << "]}";
+    return env->NewStringUTF(oss.str().c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_exynova_lab_ExyNovaNative_nativeRunNpuImageStudioJson(JNIEnv* env, jclass /*clazz*/,
+                                                               jstring nnc_path_j,
+                                                               jint scene_id,
+                                                               jintArray custom_input_j,
+                                                               jintArray out_argb_j) {
+    std::lock_guard<std::mutex> lock(g_jni_mutex);
+    const char* raw = nnc_path_j ? env->GetStringUTFChars(nnc_path_j, nullptr) : nullptr;
+    std::string nnc_path = (raw && raw[0])
+        ? raw : "/system/cameradata/portrait_data/SRIB_HumanSegVideoLite_INT8_V101_ex8845_enn225k.nnc";
+    if (raw) env->ReleaseStringUTFChars(nnc_path_j, raw);
+
+    std::vector<int32_t> custom_vec;
+    if (custom_input_j != nullptr && env->GetArrayLength(custom_input_j) >= 65536) {
+        custom_vec.resize(65536);
+        env->GetIntArrayRegion(custom_input_j, 0, 65536, custom_vec.data());
+    }
+
+    std::vector<int32_t> preview;
+    auto info = run_npu_studio_locked(nnc_path, static_cast<int>(scene_id),
+                                      custom_vec.empty() ? nullptr : custom_vec.data(),
+                                      (out_argb_j != nullptr) ? &preview : nullptr);
+
+    if (info.ok && out_argb_j != nullptr && preview.size() >= 131072 &&
+        env->GetArrayLength(out_argb_j) >= 131072) {
+        env->SetIntArrayRegion(out_argb_j, 0, 131072, preview.data());
+    }
+
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(2);
+    oss << "{\"ok\":" << (info.ok ? "true" : "false")
+        << ",\"mode_tag\":\"" << json_escape(info.mode_tag) << "\""
+        << ",\"npu_ms\":" << info.npu_ms
+        << ",\"cpu_ms\":" << info.cpu_ms
+        << ",\"speedup_x\":" << info.speedup_x
+        << ",\"fg_percent\":" << info.fg_percent
+        << ",\"center_x\":" << info.center_x
+        << ",\"center_y\":" << info.center_y
+        << ",\"out_hash\":\"" << json_escape(info.out_hash) << "\""
+        << ",\"summary_de\":\"" << json_escape(info.summary_de) << "\""
+        << ",\"error\":\"" << json_escape(info.error) << "\"}";
+    return env->NewStringUTF(oss.str().c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_exynova_lab_ExyNovaNative_nativeRunNpuVisionChatJson(JNIEnv* env, jclass /*clazz*/,
+                                                              jstring nnc_path_j,
+                                                              jstring llm_path_j,
+                                                              jint scene_id,
+                                                              jstring question_j,
+                                                              jint max_tokens_j,
+                                                              jfloat temp_j) {
+    std::lock_guard<std::mutex> lock(g_jni_mutex);
+    const char* raw_nnc = nnc_path_j ? env->GetStringUTFChars(nnc_path_j, nullptr) : nullptr;
+    std::string nnc_path = (raw_nnc && raw_nnc[0])
+        ? raw_nnc : "/system/cameradata/portrait_data/SRIB_HumanSegVideoLite_INT8_V101_ex8845_enn225k.nnc";
+    if (raw_nnc) env->ReleaseStringUTFChars(nnc_path_j, raw_nnc);
+
+    const char* raw_llm = llm_path_j ? env->GetStringUTFChars(llm_path_j, nullptr) : nullptr;
+    std::string llm_path = raw_llm ? raw_llm : "";
+    if (raw_llm) env->ReleaseStringUTFChars(llm_path_j, raw_llm);
+
+    const char* raw_q = question_j ? env->GetStringUTFChars(question_j, nullptr) : nullptr;
+    std::string question = raw_q ? raw_q : "Beschreibe was die NPU erkannt hat.";
+    if (raw_q) env->ReleaseStringUTFChars(question_j, raw_q);
+
+    auto studio = run_npu_studio_locked(nnc_path, static_cast<int>(scene_id), nullptr, nullptr);
+    if (!studio.ok) {
+        std::ostringstream o;
+        o << "{\"ok\":false,\"error\":\"" << json_escape(studio.error) << "\"}";
+        return env->NewStringUTF(o.str().c_str());
+    }
+
+    std::string err;
+    auto* vk_ptr = ensure_vk(&err);
+    if (!g_llm) g_llm = std::make_unique<exynova::llm::LlmEngine>();
+    if (!llm_path.empty() && file_readable(llm_path)) {
+        if (!g_llm->is_initialized() || g_llm_loaded_path != llm_path) {
+            if (!g_llm->load_exyllm_file(llm_path, vk_ptr, &err)) {
+                std::ostringstream o;
+                o << "{\"ok\":false,\"error\":\"" << json_escape(err) << "\"}";
+                return env->NewStringUTF(o.str().c_str());
+            }
+            g_llm_loaded_path = llm_path;
+            g_llm_loaded_quant = static_cast<int>(g_llm->quant_type());
+        }
+    } else if (!g_llm->is_initialized()) {
+        std::ostringstream o;
+        o << "{\"ok\":false,\"error\":\"Kein LLM-Modell geladen\"}";
+        return env->NewStringUTF(o.str().c_str());
+    }
+
+    const bool use_chatml = llm_path.find("stories") == std::string::npos && !llm_path.empty();
+    std::string full_prompt = use_chatml
+        ? ("<|im_start|>system\nDu analysierst Live-Sensordaten der Samsung NPU (/dev/vertex10) auf Deutsch. Antworte klar und in 2-3 ganzen Sätzen.<|im_end|>\n"
+           "<|im_start|>user\nMessung von /dev/vertex10: " + studio.summary_de +
+           "\nFrage: " + question + "<|im_end|>\n<|im_start|>assistant\n")
+        : question;
+
+    const uint32_t max_tok = (max_tokens_j > 0 && max_tokens_j <= 256) ? static_cast<uint32_t>(max_tokens_j) : 140u;
+    auto res = g_llm->generate(full_prompt, max_tok, static_cast<float>(temp_j));
+
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(2);
+    oss << "{\"ok\":true"
+        << ",\"npu_ms\":" << studio.npu_ms
+        << ",\"cpu_ms\":" << studio.cpu_ms
+        << ",\"speedup_x\":" << studio.speedup_x
+        << ",\"npu_summary\":\"" << json_escape(studio.summary_de) << "\""
+        << ",\"npu_hash\":\"" << json_escape(studio.out_hash) << "\""
+        << ",\"used_vulkan_gpu\":" << (res.used_vulkan_gpu ? "true" : "false")
+        << ",\"tokens_generated\":" << res.tokens_generated
+        << ",\"decode_ms\":" << res.decode_ms
+        << ",\"tokens_per_sec\":" << res.tokens_per_sec
+        << ",\"text\":\"" << json_escape(res.text) << "\"}";
     return env->NewStringUTF(oss.str().c_str());
 }
 

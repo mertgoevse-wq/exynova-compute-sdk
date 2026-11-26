@@ -78,12 +78,12 @@ public final class HuggingFaceCatalog {
                 "", "smollm2_360m_q4_0.exyllm", false));
 
         list.add(new ModelEntry(
-                "Qwen2.5-0.5B-Instruct (Q4_0 / Q8_0)",
-                "Qwen/Qwen2.5-0.5B-Instruct-GGUF",
-                "GPU_LLM", "GPU", "Q4_0 / Q4_K_M / Q8_0",
-                "~350–530 MB", "~750 MB RAM", "7–14 tok/s",
+                "Qwen2.5-0.5B-Instruct (Q8_0 / Q4_0)",
+                "Qwen/Qwen2.5-0.5B-Instruct",
+                "GPU_LLM", "GPU", "Q8_0 / Q4_0",
+                "619–790 MB", "~1.1 GB RAM", "2–5 tok/s",
                 "Mehrsprachiges Qwen-Modell (inkl. Deutsch!) für lokale Chat-Antworten auf Xclipse 540.",
-                "", "qwen2.5_0.5b_q4_0.exyllm", false));
+                "", "qwen25_05b_q8_0.exyllm", false));
 
         list.add(new ModelEntry(
                 "Qwen2.5-Coder-0.5B-Instruct (Q4_K_M)",
@@ -102,12 +102,12 @@ public final class HuggingFaceCatalog {
                 "", "llama3.2_1b_q4_0.exyllm", false));
 
         list.add(new ModelEntry(
-                "Qwen2.5-1.5B-Instruct (Q4_0)",
-                "Qwen/Qwen2.5-1.5B-Instruct-GGUF",
-                "GPU_LLM", "GPU", "Q4_0 / Q4_K_M",
-                "~980 MB", "~1.8 GB RAM", "3–6 tok/s",
-                "Starke Logik & Deutsch-Qualität; empfohlen mit Q4_0 auf Xclipse 540.",
-                "", "qwen2.5_1.5b_q4_0.exyllm", false));
+                "Qwen2.5-1.5B-Instruct (Q4_0 + Q8 Head)",
+                "Qwen/Qwen2.5-1.5B-Instruct",
+                "GPU_LLM", "GPU", "Q4_0 + FP16 Emb",
+                "1.44 GB", "~1.8 GB RAM", "1.5–3 tok/s",
+                "Starke Logik & Deutsch-Qualität; komprimiert mit FP16-Emb + Q8_0 Output-Head auf Xclipse 540.",
+                "", "qwen25_15b_q4_0.exyllm", false));
 
         list.add(new ModelEntry(
                 "Gemma-3-1B-IT (Q4_0 / FP16)",

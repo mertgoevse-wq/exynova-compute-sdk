@@ -31,6 +31,15 @@ public final class ExyNovaNative {
     // Real dynamic NPU execution proof (Scene A vs Scene B output hash & centroid diff)
     public static native String nativeVerifyNpuDynamicJson(String nncPath);
 
+    // Sister & Rose .nnc Model Zoo Probe + Real NPU Image Studio + NPU->GPU Vision Chat
+    public static native String nativeProbeSisterModelsJson(String extraDir);
+    public static native String nativeRunNpuImageStudioJson(String nncPath, int sceneId,
+                                                            int[] customInput256,
+                                                            int[] outBeforeAfterArgb);
+    public static native String nativeRunNpuVisionChatJson(String nncPath, String llmPath,
+                                                           int sceneId, String userQuestion,
+                                                           int maxTokens, float temperature);
+
     // 2nd Game: 128-Agent Neon Swarm on Vulkan GPU (+ optional ENN NPU hazard scan)
     // Returns float[5 + 128*4]: [gpuMs, npuMs, totalMs, npuActive, hazardY, x0,y0,vx0,vy0, ...]
     public static native float[] nativeStepNeonSwarm(boolean reset, boolean useNpuHazard,

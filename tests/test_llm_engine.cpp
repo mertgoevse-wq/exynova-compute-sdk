@@ -415,6 +415,121 @@ void test_exyllm_v3_qkv_bias_and_chatml() {
           "ELLM v3 QKV-bias & ChatML atomic tokens", err);
 }
 
+void test_exyllm_v3_fp16_emb_word_split() {
+    exynova::llm::LlmConfig cfg;
+    cfg.vocab_size = 64;
+    cfg.dim = 32;
+    cfg.hidden_dim = 64;
+    cfg.n_layers = 1;
+    cfg.n_heads = 2;
+    cfg.n_kv_heads = 2;
+    cfg.max_seq_len = 32;
+    cfg.has_qkv_bias = true;
+    cfg.eos_token_id = 62;
+    cfg.alt_eos_token_id = 61;
+
+    const std::filesystem::path tmp_path =
+        std::filesystem::temp_directory_path() / "exynova_test_v3_mix.exyllm";
+    const std::filesystem::path tok_path =
+        std::filesystem::temp_directory_path() / "exynova_test_v3_mix.exyllm.tok";
+    {
+        std::ofstream ofs(tmp_path, std::ios::binary);
+        ofs.write("ELLM", 4);
+        const uint32_t version = 3;
+        const uint32_t quant_type = 2;  // Q4_0 body
+        const uint32_t rope_mode = 1;
+        const uint32_t flags = 1u | 2u | 4u;  // qkv_bias + fp16_emb + q8_0 lm_head
+        write_pod(ofs, version);
+        write_pod(ofs, cfg.vocab_size);
+        write_pod(ofs, cfg.dim);
+        write_pod(ofs, cfg.hidden_dim);
+        write_pod(ofs, cfg.n_layers);
+        write_pod(ofs, cfg.n_heads);
+        write_pod(ofs, cfg.n_kv_heads);
+        write_pod(ofs, cfg.max_seq_len);
+        write_pod(ofs, cfg.rms_eps);
+        write_pod(ofs, cfg.rope_theta);
+        write_pod(ofs, quant_type);
+        write_pod(ofs, rope_mode);
+        write_pod(ofs, cfg.bos_token_id);
+        write_pod(ofs, cfg.eos_token_id);
+        write_pod(ofs, flags);
+        write_pod(ofs, cfg.alt_eos_token_id);
+
+        uint32_t seed = 500;
+        const auto emb_f32 = make_det_weights(static_cast<size_t>(cfg.vocab_size) * cfg.dim, 0.2f, seed++);
+        const auto emb_f16 = exynova::llm::quantize_f16(emb_f32.data(), cfg.vocab_size, cfg.dim);
+        // Write raw uint16 row-major FP16
+        for (uint32_t w : emb_f16.packed_f16) {
+            uint16_t h0 = static_cast<uint16_t>(w & 0xFFFFu);
+            uint16_t h1 = static_cast<uint16_t>((w >> 16) & 0xFFFFu);
+            write_pod(ofs, h0);
+            write_pod(ofs, h1);
+        }
+        auto write_q4 = [&](uint32_t r, uint32_t c) {
+            auto w = make_det_weights(static_cast<size_t>(r) * c, 0.1f, seed++);
+            auto q4 = exynova::llm::quantize_q4_0(w.data(), r, c);
+            ofs.write(reinterpret_cast<const char*>(q4.packed_q4.data()), q4.packed_q4.size() * sizeof(uint32_t));
+            ofs.write(reinterpret_cast<const char*>(q4.scales.data()), q4.scales.size() * sizeof(float));
+        };
+        write_f32_vec(ofs, std::vector<float>(cfg.dim, 1.0f));
+        write_q4(cfg.dim, cfg.dim);
+        write_q4(cfg.dim, cfg.dim);
+        write_q4(cfg.dim, cfg.dim);
+        write_f32_vec(ofs, make_det_weights(cfg.dim, 0.05f, seed++));
+        write_f32_vec(ofs, make_det_weights(cfg.dim, 0.05f, seed++));
+        write_f32_vec(ofs, make_det_weights(cfg.dim, 0.05f, seed++));
+        write_q4(cfg.dim, cfg.dim);
+        write_f32_vec(ofs, std::vector<float>(cfg.dim, 1.0f));
+        write_q4(cfg.hidden_dim, cfg.dim);
+        write_q4(cfg.dim, cfg.hidden_dim);
+        write_q4(cfg.hidden_dim, cfg.dim);
+        write_f32_vec(ofs, std::vector<float>(cfg.dim, 1.0f));
+        // Q8_0 lm_head (flags & 4)
+        auto wcls = make_det_weights(static_cast<size_t>(cfg.vocab_size) * cfg.dim, 0.1f, seed++);
+        auto q8 = exynova::llm::quantize_q8_0(wcls.data(), cfg.vocab_size, cfg.dim);
+        ofs.write(reinterpret_cast<const char*>(q8.packed_i8.data()), q8.packed_i8.size() * sizeof(int32_t));
+        ofs.write(reinterpret_cast<const char*>(q8.scales.data()), q8.scales.size() * sizeof(float));
+    }
+    {
+        std::ofstream tofs(tok_path, std::ios::binary);
+        tofs.write("ETOK", 4);
+        const uint32_t tok_ver = 1, tok_style = 2;
+        write_pod(tofs, tok_ver);
+        write_pod(tofs, cfg.vocab_size);
+        write_pod(tofs, cfg.bos_token_id);
+        write_pod(tofs, cfg.eos_token_id);
+        write_pod(tofs, tok_style);
+        for (uint32_t i = 0; i < cfg.vocab_size; ++i) {
+            std::string piece;
+            float score = 0.0f;
+            if (i == 62) piece = "<|im_end|>";
+            else if (i == 26) { piece = "ab"; score = 10.0f; }
+            else if (i == 27) { piece = "ba"; score = 99.0f; }  // must NOT merge across word boundary
+            else if (i == 28) piece = " ";
+            else piece = std::string(1, static_cast<char>('a' + (i % 26)));
+            const uint32_t len = static_cast<uint32_t>(piece.size());
+            write_pod(tofs, score);
+            write_pod(tofs, len);
+            tofs.write(piece.data(), static_cast<std::streamsize>(len));
+        }
+    }
+
+    exynova::llm::LlmEngine engine;
+    std::string err;
+    const bool loaded = engine.load_exyllm_file(tmp_path.string(), nullptr, &err);
+    const auto ids = engine.encode_prompt("ab a");  // words "ab" and " a"
+    const bool no_cross_merge = loaded && std::find(ids.begin(), ids.end(), 27u) == ids.end();
+    std::vector<float> logits;
+    const bool fwd_ok = loaded && engine.forward_token(26u, 0u, logits, &err) && std::isfinite(logits[0]);
+    std::error_code ec;
+    std::filesystem::remove(tmp_path, ec);
+    std::filesystem::remove(tok_path, ec);
+
+    check(loaded && no_cross_merge && fwd_ok,
+          "ELLM v3 FP16 emb + Q8 head + word-boundary BPE", err);
+}
+
 }  // namespace
 
 int main() {
@@ -425,6 +540,7 @@ int main() {
     test_kv_cache_consistency_and_gqa();
     test_exyllm_binary_loader();
     test_exyllm_v3_qkv_bias_and_chatml();
+    test_exyllm_v3_fp16_emb_word_split();
     printf("\nSummary: %d failure(s)\n", g_failures);
     return g_failures == 0 ? 0 : 1;
 }
