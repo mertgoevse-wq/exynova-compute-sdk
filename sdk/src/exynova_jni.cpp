@@ -15,6 +15,7 @@
 
 #include <jni.h>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -37,6 +38,7 @@ std::string g_enn_session_path;
 std::unique_ptr<exynova::llm::LlmEngine> g_llm;
 std::string g_llm_loaded_path;
 int g_llm_loaded_quant = -1;
+std::atomic<bool> g_cancel_llm{false};
 
 // Persistent buffers for Flappy Bird 64-agent AI policy & 16x16 obstacle sensor
 bool g_flappy_weights_ready = false;
@@ -1914,6 +1916,320 @@ Java_com_exynova_lab_ExyNovaNative_nativeRunNpuVisionChatJson(JNIEnv* env, jclas
         << ",\"decode_ms\":" << res.decode_ms
         << ",\"tokens_per_sec\":" << res.tokens_per_sec
         << ",\"text\":\"" << json_escape(res.text) << "\"}";
+    return env->NewStringUTF(oss.str().c_str());
+}
+
+} // extern "C"
+
+namespace {
+
+std::string build_llm_json(const exynova::llm::GenerationResult& res,
+                           const exynova::llm::LlmConfig& cfg,
+                           const std::string& model_label) {
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(2);
+    oss << "{\"ok\":true"
+        << ",\"used_vulkan_gpu\":" << (res.used_vulkan_gpu ? "true" : "false")
+        << ",\"is_demo_weights\":" << (res.is_demo_weights ? "true" : "false")
+        << ",\"used_bpe_vocab\":" << (res.used_bpe_vocab ? "true" : "false")
+        << ",\"stopped_early\":" << (res.stopped_early ? "true" : "false")
+        << ",\"cached_prefix_tokens\":" << res.cached_prefix_tokens
+        << ",\"quant\":\"" << json_escape(res.quant_name) << "\""
+        << ",\"model_path\":\"" << json_escape(model_label) << "\""
+        << ",\"model_mb\":" << (static_cast<double>(res.model_bytes) / (1024.0 * 1024.0))
+        << ",\"tokens_generated\":" << res.tokens_generated
+        << ",\"prefill_ms\":" << res.prefill_ms
+        << ",\"decode_ms\":" << res.decode_ms
+        << ",\"tokens_per_sec\":" << res.tokens_per_sec
+        << ",\"dim\":" << cfg.dim
+        << ",\"layers\":" << cfg.n_layers
+        << ",\"vocab\":" << cfg.vocab_size
+        << ",\"text\":\"" << json_escape(res.text) << "\"}";
+    return oss.str();
+}
+
+exynova::llm::StreamCallback make_jni_stream_callback(JNIEnv* env, jobject listener) {
+    jmethodID mid = nullptr;
+    if (listener != nullptr) {
+        jclass cls = env->GetObjectClass(listener);
+        if (cls != nullptr) {
+            mid = env->GetMethodID(cls, "onToken", "(Ljava/lang/String;I)V");
+            env->DeleteLocalRef(cls);
+        }
+    }
+    return [env, listener, mid](const std::string& piece, uint32_t count) -> bool {
+        if (g_cancel_llm.load(std::memory_order_relaxed)) {
+            return false;
+        }
+        if (listener != nullptr && mid != nullptr && !piece.empty()) {
+            jstring jp = env->NewStringUTF(piece.c_str());
+            if (jp != nullptr) {
+                env->CallVoidMethod(listener, mid, jp, static_cast<jint>(count));
+                env->DeleteLocalRef(jp);
+                if (env->ExceptionCheck()) {
+                    env->ExceptionClear();
+                    return false;
+                }
+            }
+        }
+        return !g_cancel_llm.load(std::memory_order_relaxed);
+    };
+}
+
+std::string summarize_custom_image_256(const int32_t* px256) {
+    if (!px256) return "";
+    double sum_r = 0.0, sum_g = 0.0, sum_b = 0.0, edge_acc = 0.0;
+    const int N = 256 * 256;
+    for (int y = 0; y < 256; ++y) {
+        for (int x = 0; x < 256; ++x) {
+            const uint32_t c = static_cast<uint32_t>(px256[y * 256 + x]);
+            const float r = static_cast<float>((c >> 16) & 0xFFu) / 255.0f;
+            const float g = static_cast<float>((c >> 8) & 0xFFu) / 255.0f;
+            const float b = static_cast<float>(c & 0xFFu) / 255.0f;
+            sum_r += r;
+            sum_g += g;
+            sum_b += b;
+            if (x > 0) {
+                const uint32_t p = static_cast<uint32_t>(px256[y * 256 + (x - 1)]);
+                const float lum = 0.299f * r + 0.587f * g + 0.114f * b;
+                const float plum = 0.299f * (((p >> 16) & 0xFFu) / 255.0f) +
+                                   0.587f * (((p >> 8) & 0xFFu) / 255.0f) +
+                                   0.114f * ((p & 0xFFu) / 255.0f);
+                edge_acc += std::fabs(lum - plum);
+            }
+        }
+    }
+    const double mr = (sum_r / N) * 100.0;
+    const double mg = (sum_g / N) * 100.0;
+    const double mb = (sum_b / N) * 100.0;
+    const double lum = 0.299 * mr + 0.587 * mg + 0.114 * mb;
+    const double detail = std::min(100.0, (edge_acc / N) * 400.0);
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(1)
+        << "Eigenfoto (256x256): Helligkeit " << lum << "%, RGB ("
+        << mr << "%/" << mg << "%/" << mb << "%), Kantenkontrast " << detail << "%";
+    return oss.str();
+}
+
+}  // namespace
+
+extern "C" {
+
+JNIEXPORT void JNICALL
+Java_com_exynova_lab_ExyNovaNative_nativeCancelLlm(JNIEnv* /*env*/, jclass /*clazz*/) {
+    g_cancel_llm.store(true, std::memory_order_relaxed);
+}
+
+JNIEXPORT void JNICALL
+Java_com_exynova_lab_ExyNovaNative_nativeResetChatKvCache(JNIEnv* /*env*/, jclass /*clazz*/) {
+    std::lock_guard<std::mutex> lock(g_jni_mutex);
+    if (g_llm) {
+        g_llm->reset_kv_cache();
+    }
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_exynova_lab_ExyNovaNative_nativeStreamLlmModelJson(JNIEnv* env, jclass /*clazz*/,
+                                                            jstring model_path_j,
+                                                            jstring prompt_j,
+                                                            jint max_tokens_j,
+                                                            jfloat temp_j,
+                                                            jint quant_type_j,
+                                                            jobject listener) {
+    std::lock_guard<std::mutex> lock(g_jni_mutex);
+    g_cancel_llm.store(false, std::memory_order_relaxed);
+
+    const char* raw_mp = model_path_j ? env->GetStringUTFChars(model_path_j, nullptr) : nullptr;
+    std::string model_path = raw_mp ? raw_mp : "";
+    if (raw_mp) env->ReleaseStringUTFChars(model_path_j, raw_mp);
+
+    const char* raw_prompt = prompt_j ? env->GetStringUTFChars(prompt_j, nullptr) : nullptr;
+    std::string prompt = raw_prompt ? raw_prompt : "Hallo";
+    if (raw_prompt) env->ReleaseStringUTFChars(prompt_j, raw_prompt);
+
+    const uint32_t max_tok = (max_tokens_j > 0 && max_tokens_j <= 512)
+        ? static_cast<uint32_t>(max_tokens_j) : 160u;
+    const int q_sel = (quant_type_j >= 0 && quant_type_j <= 3) ? static_cast<int>(quant_type_j) : 1;
+    const bool use_real_file = !model_path.empty() && file_readable(model_path);
+
+    std::string err;
+    auto* vk_ptr = ensure_vk(&err);
+    if (!g_llm) {
+        g_llm = std::make_unique<exynova::llm::LlmEngine>();
+    }
+    if (use_real_file) {
+        if (!g_llm->is_initialized() || g_llm_loaded_path != model_path) {
+            if (!g_llm->load_exyllm_file(model_path, vk_ptr, &err)) {
+                std::ostringstream o;
+                o << "{\"ok\":false,\"error\":\"" << json_escape(err) << "\"}";
+                return env->NewStringUTF(o.str().c_str());
+            }
+            g_llm_loaded_path = model_path;
+            g_llm_loaded_quant = static_cast<int>(g_llm->quant_type());
+        }
+    } else {
+        if (!g_llm->is_initialized() || !g_llm->is_demo_weights() || g_llm_loaded_quant != q_sel) {
+            exynova::llm::LlmConfig cfg;
+            cfg.vocab_size = 256;
+            cfg.dim = 128;
+            cfg.hidden_dim = 256;
+            cfg.n_layers = 2;
+            cfg.n_heads = 4;
+            cfg.n_kv_heads = 4;
+            cfg.max_seq_len = 128;
+            if (!g_llm->init_demo_tiny_lm(cfg, vk_ptr, &err,
+                                          static_cast<exynova::llm::QuantType>(q_sel))) {
+                std::ostringstream o;
+                o << "{\"ok\":false,\"error\":\"" << json_escape(err) << "\"}";
+                return env->NewStringUTF(o.str().c_str());
+            }
+            g_llm_loaded_path.clear();
+            g_llm_loaded_quant = q_sel;
+        }
+    }
+
+    auto cb = make_jni_stream_callback(env, listener);
+    auto res = g_llm->generate(prompt, max_tok, static_cast<float>(temp_j), cb);
+    return env->NewStringUTF(build_llm_json(res, g_llm->config(), use_real_file ? model_path : "builtin_demo_tiny").c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_exynova_lab_ExyNovaNative_nativeStreamNpuVisionChatJson(JNIEnv* env, jclass /*clazz*/,
+                                                                 jstring nnc_path_j,
+                                                                 jstring llm_path_j,
+                                                                 jint scene_id,
+                                                                 jintArray custom_input_j,
+                                                                 jstring system_extra_j,
+                                                                 jstring question_j,
+                                                                 jint max_tokens_j,
+                                                                 jfloat temp_j,
+                                                                 jobject listener) {
+    std::lock_guard<std::mutex> lock(g_jni_mutex);
+    g_cancel_llm.store(false, std::memory_order_relaxed);
+
+    const char* raw_nnc = nnc_path_j ? env->GetStringUTFChars(nnc_path_j, nullptr) : nullptr;
+    std::string nnc_path = (raw_nnc && raw_nnc[0])
+        ? raw_nnc : "/system/cameradata/portrait_data/SRIB_HumanSegVideoLite_INT8_V101_ex8845_enn225k.nnc";
+    if (raw_nnc) env->ReleaseStringUTFChars(nnc_path_j, raw_nnc);
+
+    const char* raw_llm = llm_path_j ? env->GetStringUTFChars(llm_path_j, nullptr) : nullptr;
+    std::string llm_path = raw_llm ? raw_llm : "";
+    if (raw_llm) env->ReleaseStringUTFChars(llm_path_j, raw_llm);
+
+    const char* raw_sys = system_extra_j ? env->GetStringUTFChars(system_extra_j, nullptr) : nullptr;
+    std::string sys_extra = raw_sys ? raw_sys : "";
+    if (raw_sys) env->ReleaseStringUTFChars(system_extra_j, raw_sys);
+
+    const char* raw_q = question_j ? env->GetStringUTFChars(question_j, nullptr) : nullptr;
+    std::string question = raw_q ? raw_q : "Beschreibe was die NPU erkannt hat.";
+    if (raw_q) env->ReleaseStringUTFChars(question_j, raw_q);
+
+    std::vector<int32_t> custom_vec;
+    if (custom_input_j != nullptr && env->GetArrayLength(custom_input_j) >= 65536) {
+        custom_vec.resize(65536);
+        env->GetIntArrayRegion(custom_input_j, 0, 65536, custom_vec.data());
+    }
+
+    auto studio = run_npu_studio_locked(nnc_path, static_cast<int>(scene_id),
+                                      custom_vec.empty() ? nullptr : custom_vec.data(), nullptr);
+    if (!studio.ok) {
+        std::ostringstream o;
+        o << "{\"ok\":false,\"error\":\"" << json_escape(studio.error) << "\"}";
+        return env->NewStringUTF(o.str().c_str());
+    }
+
+    std::string err;
+    auto* vk_ptr = ensure_vk(&err);
+    if (!g_llm) g_llm = std::make_unique<exynova::llm::LlmEngine>();
+    if (!llm_path.empty() && file_readable(llm_path)) {
+        if (!g_llm->is_initialized() || g_llm_loaded_path != llm_path) {
+            if (!g_llm->load_exyllm_file(llm_path, vk_ptr, &err)) {
+                std::ostringstream o;
+                o << "{\"ok\":false,\"error\":\"" << json_escape(err) << "\"}";
+                return env->NewStringUTF(o.str().c_str());
+            }
+            g_llm_loaded_path = llm_path;
+            g_llm_loaded_quant = static_cast<int>(g_llm->quant_type());
+        }
+    } else if (!g_llm->is_initialized()) {
+        std::ostringstream o;
+        o << "{\"ok\":false,\"error\":\"Kein LLM-Modell geladen\"}";
+        return env->NewStringUTF(o.str().c_str());
+    }
+
+    const std::string img_stats = custom_vec.empty()
+        ? ""
+        : ("\n" + summarize_custom_image_256(custom_vec.data()));
+    const bool use_chatml = llm_path.find("stories") == std::string::npos && !llm_path.empty();
+    std::string full_prompt = use_chatml
+        ? ("<|im_start|>system\nDu analysierst Live-Sensordaten der Samsung NPU (/dev/vertex10) auf Deutsch. Antworte klar und strukturiert."
+           + (sys_extra.empty() ? "" : ("\n" + sys_extra))
+           + "<|im_end|>\n<|im_start|>user\nMessung von /dev/vertex10: " + studio.summary_de + img_stats +
+           "\nFrage: " + question + "<|im_end|>\n<|im_start|>assistant\n")
+        : question;
+
+    const uint32_t max_tok = (max_tokens_j > 0 && max_tokens_j <= 512)
+        ? static_cast<uint32_t>(max_tokens_j) : 160u;
+    auto cb = make_jni_stream_callback(env, listener);
+    auto res = g_llm->generate(full_prompt, max_tok, static_cast<float>(temp_j), cb);
+
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(2);
+    oss << "{\"ok\":true"
+        << ",\"npu_ms\":" << studio.npu_ms
+        << ",\"cpu_ms\":" << studio.cpu_ms
+        << ",\"speedup_x\":" << studio.speedup_x
+        << ",\"npu_summary\":\"" << json_escape(studio.summary_de) << "\""
+        << ",\"npu_hash\":\"" << json_escape(studio.out_hash) << "\""
+        << ",\"used_vulkan_gpu\":" << (res.used_vulkan_gpu ? "true" : "false")
+        << ",\"stopped_early\":" << (res.stopped_early ? "true" : "false")
+        << ",\"cached_prefix_tokens\":" << res.cached_prefix_tokens
+        << ",\"tokens_generated\":" << res.tokens_generated
+        << ",\"decode_ms\":" << res.decode_ms
+        << ",\"tokens_per_sec\":" << res.tokens_per_sec
+        << ",\"text\":\"" << json_escape(res.text) << "\"}";
+    return env->NewStringUTF(oss.str().c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_exynova_lab_ExyNovaNative_nativeConvertKarpathyBinToExyllmJson(JNIEnv* env, jclass /*clazz*/,
+                                                                        jstring bin_path_j,
+                                                                        jstring tok_bin_path_j,
+                                                                        jstring out_path_j,
+                                                                        jint quant_type_j) {
+    std::lock_guard<std::mutex> lock(g_jni_mutex);
+    const char* raw_b = bin_path_j ? env->GetStringUTFChars(bin_path_j, nullptr) : nullptr;
+    std::string bin_path = raw_b ? raw_b : "";
+    if (raw_b) env->ReleaseStringUTFChars(bin_path_j, raw_b);
+
+    const char* raw_t = tok_bin_path_j ? env->GetStringUTFChars(tok_bin_path_j, nullptr) : nullptr;
+    std::string tok_path = raw_t ? raw_t : "";
+    if (raw_t) env->ReleaseStringUTFChars(tok_bin_path_j, raw_t);
+
+    const char* raw_o = out_path_j ? env->GetStringUTFChars(out_path_j, nullptr) : nullptr;
+    std::string out_path = raw_o ? raw_o : "";
+    if (raw_o) env->ReleaseStringUTFChars(out_path_j, raw_o);
+
+    exynova::llm::QuantType qt = exynova::llm::QuantType::Q4_0;
+    if (quant_type_j == 1) qt = exynova::llm::QuantType::Q8_0;
+    else if (quant_type_j == 3) qt = exynova::llm::QuantType::FP16;
+    else if (quant_type_j == 0) qt = exynova::llm::QuantType::F32;
+
+    std::string err;
+    const bool ok = exynova::llm::convert_karpathy_bin_to_exyllm(bin_path, tok_path, out_path, qt, &err);
+    double size_mb = 0.0;
+    if (ok) {
+        std::ifstream ifs(out_path, std::ios::binary | std::ios::ate);
+        if (ifs.is_open()) {
+            size_mb = static_cast<double>(ifs.tellg()) / (1024.0 * 1024.0);
+        }
+    }
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(2);
+    oss << "{\"ok\":" << (ok ? "true" : "false")
+        << ",\"out_path\":\"" << json_escape(out_path) << "\""
+        << ",\"size_mb\":" << size_mb
+        << ",\"error\":\"" << json_escape(err) << "\"}";
     return env->NewStringUTF(oss.str().c_str());
 }
 

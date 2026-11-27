@@ -86,11 +86,11 @@ flowchart LR
 | Komponente | Pfad / Artefakt | Status | Gemessene Hardware-Evidenz |
 |---|---|---|---|
 | **Xclipse 540 GPU (Vulkan 1.3.304)** | `backends/vulkan/` (`12` Shader, `14` Tests) | `Hardwareverifiziert` | **14/14** Kernels bestanden (inkl. **`MatVec Q4_0 Vocab 70000x64` `max_abs_err=9.537e-07`, `2537.19 µs`**); `960 MiB` Cache; `Q4_0` **5.29×** schneller (`38.83 µs`) & **6.40×** kleiner als CPU |
-| **Multi-LLM ChatML (`LlmEngine v3`)** | `runtime/src/llm_engine.cpp`, `tools/download_hf_llm.py` | `Hardwareverifiziert` | **`Qwen2.5-1.5B Q4_0` `1.56 tok/s`** im **NPU+GPU Hybrid-Chat** (`1.29 tok/s` CLI), **`Qwen2.5-0.5B Q8_0` `2.60 tok/s`**, `SmolLM2-135M` `3.43 tok/s`, `TinyStories-15M` `18.38 tok/s` |
+| **Multi-LLM ChatML (`LlmEngine v3`)** | `runtime/src/llm_engine.cpp`, `tools/download_hf_llm.py` | `Hardwareverifiziert` + `Host-getestet` (Streaming/KV-Reuse) | **`Qwen2.5-1.5B Q4_0` `1.56 tok/s`** im Hybrid-Chat (`1.29 tok/s` CLI), **`Qwen2.5-0.5B Q8_0` `2.60 tok/s`** (`2.07 tok/s` Windows Host CLI); neu: **UTF-8 Token-Streaming, Cancel, KV-Prefix-Reuse & `.bin`-Konverter** (`Host-getestet`) |
 | **Samsung ENN NPU & Sister `.nnc`-Zoo** | `backends/npu_enn/`, `tools/nnc_sister_zoo.py` | `Hardwareverifiziert` | **5/5** `ex8845` (A55), `Rose` & `Santa` `.nnc` Modelle laufen live auf `/dev/vertex10` (`HumanSeg 12.05 ms`, `SID 61.84 ms`, `aiUPSCALER 200.35 ms`, `aiDEBLUR 145.41 ms`, `aifrc 14.14 ms`) + `valid_add_cpu_hw1.nnc` `0.23 ms` (`ENN_RET_SUCCESS`) |
 | **Flappy AI & Neon Swarm (`128x KI`)** | `FlappyBirdView.java`, `NeonSwarmView.java` | `Hardwareverifiziert` | Flappy `GPU` `0.80 ms` (`1258 Hz`) / `NPU` `6.36 ms` (`157 Hz`); Neon Swarm `128x` `0.90 ms` (`1109 Hz` GPU) / `8.58 ms` (`GPU+NPU`) |
-| **ExyNova Lab Control Center (4 Tabs)** | `android/`, `windows/exynova_desktop.py` | `Hardwareverifiziert` | `Chat` (+ `NPU+GPU` Bridge), `Bild & NPU` Studio (Vorher/Nachher + Eigenes Foto), `Spiele`, `System` — saubere UTF-8-Umlaute |
-| **Host-Test-Suite (`ctest`)** | `CMakeLists.txt` | `Host-getestet` | **6/6** Test-Suites bestanden (`test_vulkan_probe`, `test_cpu_ref`, `test_compiler_ir`, `test_sdk_e2e`, `test_llm_engine`, `flappy_bird_ai_bench`) |
+| **ExyNova Lab (ChatGPT-UI + Desktop)** | `android/`, `windows/exynova_desktop.py` | `Kompiliert` / `Host-getestet` | ChatGPT-Mobil-Layout (Sidebar-Drawer, Chat-Verlauf, Live-Streaming + Stopp-Knopf, In-App-Downloader, Foto-Vision) & Windows Desktop `.exyllm`-Chat (**APK `9.34 MB` bereit für A56** via `scripts/install_when_connected.ps1`) |
+| **Host-Test-Suite (`ctest`)** | `CMakeLists.txt` | `Host-getestet` | **6/6** Test-Suites bestanden (`0.53 s`) + Desktop Self-Test (`PASS`, `63.98 tok/s` TinyStories-15M auf Host-CPU) |
 
 ---
 
@@ -102,13 +102,15 @@ cmake -S . -B build-host -G "Visual Studio 17 2022" -A x64 -DEXYNOVA_BUILD_HOST_
 cmake --build build-host --config Release -j 4
 ctest --test-dir build-host -C Release --output-on-failure
 
-# 2. HuggingFace-LLM herunterladen & in Q4_0 / Q8_0 konvertieren
-python tools/download_hf_llm.py --preset tinystories-15m --quant q4_0 q8_0 --out-dir local_artifacts/models
+# 2. Windows Desktop Workstation (mit echtem Qwen2.5 .exyllm Host-Chat!)
+python windows/exynova_desktop.py
 
-# 3. Android APK v3 bauen, installieren & starten
+# 3. HuggingFace-LLM herunterladen & in Q4_0 / Q8_0 konvertieren (inkl. Coder & Safety-Presets)
+python tools/download_hf_llm.py --preset qwen2.5-0.5b --quant q8_0 --out-dir local_artifacts/models
+
+# 4. Android APK bauen & automatisch installieren sobald das Galaxy A56 verbunden ist
 .\scripts\build_android_apk.ps1
-adb install -r local_artifacts\ExyNovaHardwareLab-debug.apk
-adb shell am start -W -S -n com.exynova.lab/.MainActivity
+.\scripts\install_when_connected.ps1
 ```
 
 ---

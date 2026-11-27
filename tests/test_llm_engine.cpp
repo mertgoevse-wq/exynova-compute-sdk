@@ -530,6 +530,105 @@ void test_exyllm_v3_fp16_emb_word_split() {
           "ELLM v3 FP16 emb + Q8 head + word-boundary BPE", err);
 }
 
+void test_streaming_cancel_kv_reuse_and_karpathy_bin() {
+    exynova::llm::LlmConfig cfg;
+    cfg.vocab_size = 256;
+    cfg.dim = 64;
+    cfg.hidden_dim = 128;
+    cfg.n_layers = 2;
+    cfg.n_heads = 4;
+    cfg.n_kv_heads = 2;
+    cfg.max_seq_len = 64;
+
+    exynova::llm::LlmEngine eng;
+    std::string err;
+    check(eng.init_demo_tiny_lm(cfg, nullptr, &err, exynova::llm::QuantType::Q8_0),
+          "Streaming/KV reuse init", err);
+
+    // 1. Streaming full generation + early cancel
+    std::string streamed;
+    uint32_t callbacks = 0;
+    auto full = eng.generate("AB", 6, 0.0f, [&](const std::string& piece, uint32_t) {
+        streamed += piece;
+        ++callbacks;
+        return true;
+    });
+    check(!full.stopped_early && full.tokens_generated == 6 && streamed == full.text && callbacks == 6,
+          "StreamCallback full match");
+
+    auto cancelled = eng.generate("XY", 10, 0.0f, [&](const std::string&, uint32_t step) {
+        return step < 3u;  // stop on 3rd emitted token
+    });
+    check(cancelled.stopped_early && cancelled.tokens_generated == 3,
+          "StreamCallback early cancel");
+
+    // 2. Multi-turn KV-cache prefix reuse parity
+    eng.reset_kv_cache();
+    eng.generate("AB", 3, 0.0f);
+    auto r_reused = eng.generate("ABCD", 5, 0.0f);
+    eng.reset_kv_cache();
+    auto r_fresh = eng.generate("ABCD", 5, 0.0f);
+    check(r_reused.cached_prefix_tokens >= 2u && r_reused.text == r_fresh.text && r_fresh.cached_prefix_tokens == 0u,
+          "Multi-turn KV-cache prefix reuse parity",
+          "cached=" + std::to_string(r_reused.cached_prefix_tokens));
+
+    // 3. Karpathy .bin + tokenizer.bin -> .exyllm v3 + .tok converter
+    const auto tmp_dir = std::filesystem::temp_directory_path();
+    const auto bin_path = tmp_dir / "exynova_test_karpathy.bin";
+    const auto tok_bin_path = tmp_dir / "exynova_test_karpathy_tok.bin";
+    const auto out_exy = tmp_dir / "exynova_test_karpathy.exyllm";
+    const auto out_tok = std::filesystem::path(out_exy.string() + ".tok");
+    {
+        const int32_t dim = 32, hidden = 64, layers = 1, heads = 4, kv_heads = 2, vocab = 16, seq = 32;
+        const int32_t head_dim = dim / heads;
+        const int32_t kv_dim = kv_heads * head_dim;
+        std::ofstream bofs(bin_path, std::ios::binary);
+        for (int32_t v : {dim, hidden, layers, heads, kv_heads, vocab, seq}) {
+            write_pod(bofs, v);
+        }
+        uint32_t seed = 91u;
+        write_f32_vec(bofs, make_det_weights(static_cast<size_t>(vocab) * dim, 0.2f, seed++));      // emb (shared)
+        write_f32_vec(bofs, std::vector<float>(static_cast<size_t>(layers) * dim, 1.0f));          // rms_att
+        write_f32_vec(bofs, make_det_weights(static_cast<size_t>(layers) * dim * dim, 0.1f, seed++));
+        write_f32_vec(bofs, make_det_weights(static_cast<size_t>(layers) * kv_dim * dim, 0.1f, seed++));
+        write_f32_vec(bofs, make_det_weights(static_cast<size_t>(layers) * kv_dim * dim, 0.1f, seed++));
+        write_f32_vec(bofs, make_det_weights(static_cast<size_t>(layers) * dim * dim, 0.1f, seed++));
+        write_f32_vec(bofs, std::vector<float>(static_cast<size_t>(layers) * dim, 1.0f));          // rms_ffn
+        write_f32_vec(bofs, make_det_weights(static_cast<size_t>(layers) * hidden * dim, 0.1f, seed++));
+        write_f32_vec(bofs, make_det_weights(static_cast<size_t>(layers) * dim * hidden, 0.1f, seed++));
+        write_f32_vec(bofs, make_det_weights(static_cast<size_t>(layers) * hidden * dim, 0.1f, seed++));
+        write_f32_vec(bofs, std::vector<float>(dim, 1.0f));                                        // rms_final
+        write_f32_vec(bofs, std::vector<float>(static_cast<size_t>(seq) * head_dim, 0.0f));        // freq_cis
+
+        std::ofstream tofs(tok_bin_path, std::ios::binary);
+        const int32_t max_len = 8;
+        write_pod(tofs, max_len);
+        for (int32_t i = 0; i < vocab; ++i) {
+            const float sc = static_cast<float>(i);
+            std::string piece = (i == 1) ? "<s>" : (i == 2 ? "</s>" : std::string(1, static_cast<char>('a' + i)));
+            const int32_t slen = static_cast<int32_t>(piece.size());
+            write_pod(tofs, sc);
+            write_pod(tofs, slen);
+            tofs.write(piece.data(), slen);
+        }
+    }
+
+    exynova::llm::LlmEngine converted_eng;
+    const bool conv_ok = exynova::llm::convert_karpathy_bin_to_exyllm(
+        bin_path.string(), tok_bin_path.string(), out_exy.string(),
+        exynova::llm::QuantType::Q4_0, &err);
+    const bool load_conv_ok = conv_ok && converted_eng.load_exyllm_file(out_exy.string(), nullptr, &err);
+    const auto conv_gen = load_conv_ok ? converted_eng.generate("de", 4, 0.0f) : exynova::llm::GenerationResult{};
+    check(conv_ok && load_conv_ok && converted_eng.has_vocab() && conv_gen.tokens_generated > 0u,
+          "convert_karpathy_bin_to_exyllm roundtrip", err);
+
+    std::error_code ec;
+    std::filesystem::remove(bin_path, ec);
+    std::filesystem::remove(tok_bin_path, ec);
+    std::filesystem::remove(out_exy, ec);
+    std::filesystem::remove(out_tok, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -541,6 +640,7 @@ int main() {
     test_exyllm_binary_loader();
     test_exyllm_v3_qkv_bias_and_chatml();
     test_exyllm_v3_fp16_emb_word_split();
+    test_streaming_cancel_kv_reuse_and_karpathy_bin();
     printf("\nSummary: %d failure(s)\n", g_failures);
     return g_failures == 0 ? 0 : 1;
 }

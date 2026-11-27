@@ -18,9 +18,18 @@ public final class ExyNovaNative {
     public static native String nativeConvertTfliteToNncJson(String tflitePath, String outNncPath, boolean runOnNpu);
 
     // Multi-quantization benchmark & real .exyllm + BPE LLM runner
+    public interface StreamListener {
+        void onToken(String piece, int count);
+    }
+
     public static native String nativeRunQuantBenchJson(int mDim, int kDim, int iters);
     public static native String nativeRunLlmModelJson(String modelPath, String prompt, int maxTokens,
                                                       float temperature, int quantType, boolean hybridNpuContext);
+    public static native String nativeStreamLlmModelJson(String modelPath, String prompt, int maxTokens,
+                                                         float temperature, int quantType,
+                                                         StreamListener listener);
+    public static native void nativeCancelLlm();
+    public static native void nativeResetChatKvCache();
 
     // 4-Mode Flappy Bird AI (0=NPU, 1=NPU+GPU, 2=GPU, 3=GPU+NPU)
     public static native String nativeInitFlappyAiJson(String nncPath);
@@ -39,6 +48,13 @@ public final class ExyNovaNative {
     public static native String nativeRunNpuVisionChatJson(String nncPath, String llmPath,
                                                            int sceneId, String userQuestion,
                                                            int maxTokens, float temperature);
+    public static native String nativeStreamNpuVisionChatJson(String nncPath, String llmPath,
+                                                              int sceneId, int[] customInput256,
+                                                              String systemExtra, String userQuestion,
+                                                              int maxTokens, float temperature,
+                                                              StreamListener listener);
+    public static native String nativeConvertKarpathyBinToExyllmJson(String binPath, String tokBinPath,
+                                                                     String outExyllmPath, int quantType);
 
     // 2nd Game: 128-Agent Neon Swarm on Vulkan GPU (+ optional ENN NPU hazard scan)
     // Returns float[5 + 128*4]: [gpuMs, npuMs, totalMs, npuActive, hazardY, x0,y0,vx0,vy0, ...]

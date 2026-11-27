@@ -34,9 +34,36 @@ SKILLS_FILE = ROOT_DIR / "skills" / "builtin_skills.json"
 LOCAL_ARTIFACTS = ROOT_DIR / "local_artifacts"
 USER_SKILLS_FILE = LOCAL_ARTIFACTS / "user_skills.json"
 APP_REPORT_FILE = LOCAL_ARTIFACTS / "exynova_app_report.json"
+LIVE_REPORT_FILE = LOCAL_ARTIFACTS / "live_report.json"
 BENCH_RESULTS_FILE = LOCAL_ARTIFACTS / "a56_bench_results.json"
 DEVICE_PROFILE_FILE = LOCAL_ARTIFACTS / "device_profile.json"
 MODEL_TO_NNC_SCRIPT = ROOT_DIR / "tools" / "model_to_nnc.py"
+
+
+def _find_exynova_cli() -> Path | None:
+    for cand in (
+        ROOT_DIR / "build-host" / "Release" / "exynova_cli.exe",
+        ROOT_DIR / "build-host" / "exynova_cli.exe",
+        ROOT_DIR / "build-host" / "exynova_cli",
+    ):
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _list_exyllm_models() -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    mdir = LOCAL_ARTIFACTS / "models"
+    if mdir.is_dir():
+        for p in sorted(mdir.glob("*.exyllm")):
+            out.append(
+                {
+                    "name": p.name,
+                    "path": str(p.relative_to(ROOT_DIR)).replace("\\", "/"),
+                    "size_mb": round(p.stat().st_size / (1024.0 * 1024.0), 1),
+                }
+            )
+    return out
 
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
@@ -400,10 +427,12 @@ def _convert_tflite_to_nnc(payload: dict[str, Any]) -> dict[str, Any]:
 
 def _collect_status() -> dict[str, Any]:
     app_report = _read_json_safe(APP_REPORT_FILE)
+    live_report = _read_json_safe(LIVE_REPORT_FILE)
     bench = _read_json_safe(BENCH_RESULTS_FILE)
     profile = _read_json_safe(DEVICE_PROFILE_FILE)
     skills = _load_skills_state()
     adb_exe = shutil.which("adb")
+    cli_exe = _find_exynova_cli()
     return {
         "ok": True,
         "workspace": str(ROOT_DIR),
@@ -411,10 +440,13 @@ def _collect_status() -> dict[str, Any]:
         "has_model_to_nnc": MODEL_TO_NNC_SCRIPT.is_file(),
         "has_adb": adb_exe is not None,
         "adb_path": adb_exe or "",
+        "has_cli": cli_exe is not None,
+        "exyllm_models": _list_exyllm_models(),
         "nnc_files": _list_nnc_files(),
         "active_skills": skills["active_count"],
         "total_skills": len(skills["skills"]),
         "app_report": app_report,
+        "live_report": live_report,
         "bench_results": bench,
         "device_profile": profile,
     }
@@ -507,6 +539,61 @@ def _handle_chat(payload: dict[str, Any]) -> dict[str, Any]:
     skill_lines = "\n".join(
         f"- [{s['id']}] {s.get('prompt_injection', '')}" for s in enabled_skills
     )
+
+    if mode == "exyllm":
+        cli_exe = _find_exynova_cli()
+        if not cli_exe:
+            return {"ok": False, "error": "build-host/Release/exynova_cli.exe not built yet"}
+        rel_model = str(payload.get("model_path", "")).strip()
+        models = _list_exyllm_models()
+        if not rel_model and models:
+            rel_model = models[0]["path"]
+        model_file = _resolve_repo_path(rel_model) if rel_model else None
+        if not model_file or not model_file.is_file():
+            return {"ok": False, "error": f".exyllm model not found: {rel_model or 'none'}"}
+
+        max_tok = int(payload.get("max_tokens", 80) or 80)
+        is_chatml = not model_file.name.startswith("stories")
+        full_prompt = (
+            f"<|im_start|>system\nDu bist {persona} in ExyNova Desktop (Windows Host CPU). Antworte klar.\n{skill_lines}<|im_end|>\n"
+            f"<|im_start|>user\n{prompt}<|im_end|>\n<|im_start|>assistant\n"
+            if is_chatml
+            else prompt
+        )
+        LOCAL_ARTIFACTS.mkdir(parents=True, exist_ok=True)
+        tmp_prompt = LOCAL_ARTIFACTS / "_desktop_prompt_tmp.txt"
+        tmp_prompt.write_text(full_prompt, encoding="utf-8")
+        try:
+            proc = subprocess.run(
+                [str(cli_exe), "llm", str(model_file), "--prompt-file", str(tmp_prompt), str(max_tok), "--json"],
+                cwd=str(ROOT_DIR),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=120,
+            )
+            if proc.returncode != 0:
+                return {"ok": False, "error": proc.stderr.strip() or proc.stdout.strip()}
+            data = json.loads(proc.stdout)
+            if not data.get("ok", False):
+                return {"ok": False, "error": data.get("error", "LLM inference failed")}
+            text = str(data.get("text", "")).replace("<|im_end|>", "").replace("<|endoftext|>", "").strip()
+            return {
+                "ok": True,
+                "mode": "exyllm",
+                "persona": persona,
+                "thought": f"Host CPU {data.get('quant', '')} | {model_file.name} | {len(enabled_skills)} skills",
+                "reply": text or "(Keine Ausgabe)",
+                "meta": f"Host CPU {data.get('tokens_per_sec', 0.0):.2f} tok/s · {data.get('tokens_generated', 0)} Tokens · {model_file.name}",
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        finally:
+            try:
+                tmp_prompt.unlink(missing_ok=True)
+            except Exception:
+                pass
 
     if mode == "gateway":
         gw_url = str(payload.get("gateway_url", "")).strip()
@@ -874,9 +961,11 @@ INDEX_HTML = r"""<!doctype html>
           <span class="pill" id="chatSkillBadge" onclick="switchTab('skills')" style="cursor:pointer">5 Skills Active</span>
         </div>
         <div class="row">
-          <button id="modeLocalBtn" class="active" onclick="setChatMode('local')">On-Device / Telemetry</button>
-          <button id="modeGwBtn" onclick="setChatMode('gateway')">External Gateway</button>
-          <button onclick="document.getElementById('gwDialog').showModal()">API Config</button>
+          <select id="exyllmSelect" style="width:auto;max-width:210px;"></select>
+          <button id="modeExyBtn" onclick="setChatMode('exyllm')">Local .exyllm</button>
+          <button id="modeLocalBtn" class="active" onclick="setChatMode('local')">Telemetry</button>
+          <button id="modeGwBtn" onclick="setChatMode('gateway')">Gateway</button>
+          <button onclick="document.getElementById('gwDialog').showModal()">API</button>
         </div>
       </div>
       <div class="chat-log" id="chatLog"></div>
@@ -1039,14 +1128,14 @@ const PERSONAS = {
   }
 };
 
-let currentPersona = localStorage.getItem("exynova_persona") || "antigravity";
+let currentPersona = localStorage.getItem("exynova_persona") || "codex";
 let proMode = localStorage.getItem("exynova_pro") === "1";
 let chatMode = "local";
 const chatMessages = [{
   user: false,
   mode: "local",
-  thought: "Loaded ExyNova Lab v2 desktop server & local telemetry.",
-  body: "ExyNova Lab v2 Desktop ready. Switch personas above or inspect Galaxy A56 Vulkan/ENN reports.",
+  thought: "Loaded ExyNova Lab v3 desktop server & local .exyllm + telemetry.",
+  body: "ExyNova Lab Desktop ready (ChatGPT-Dark UI). Select a local .exyllm model or inspect Galaxy A56 live_report telemetry.",
   meta: "Ready"
 }];
 
@@ -1094,6 +1183,7 @@ function switchTab(tab) {
 
 function setChatMode(m) {
   chatMode = m;
+  document.getElementById("modeExyBtn").classList.toggle("active", m === "exyllm");
   document.getElementById("modeLocalBtn").classList.toggle("active", m === "local");
   document.getElementById("modeGwBtn").classList.toggle("active", m === "gateway");
 }
@@ -1149,6 +1239,7 @@ async function sendChat() {
     prompt,
     persona: currentPersona,
     mode: chatMode,
+    model_path: (document.getElementById("exyllmSelect") && document.getElementById("exyllmSelect").value) || "",
     gateway_url: localStorage.getItem("exynova_gw_url") || document.getElementById("gwUrl").value,
     gateway_key: localStorage.getItem("exynova_gw_key") || document.getElementById("gwKey").value,
     gateway_model: localStorage.getItem("exynova_gw_model") || document.getElementById("gwModel").value
@@ -1181,11 +1272,26 @@ async function loadStatusAndSkills() {
     opt.value = f; opt.textContent = f;
     sel.appendChild(opt);
   });
+  const esel = document.getElementById("exyllmSelect");
+  if (esel) {
+    const prev = esel.value;
+    esel.innerHTML = "";
+    (st.exyllm_models || []).forEach(m => {
+      const opt = document.createElement("option");
+      opt.value = m.path; opt.textContent = `${m.name} (${m.size_mb} MB)`;
+      esel.appendChild(opt);
+    });
+    if (prev) esel.value = prev;
+    if (st.has_cli && (st.exyllm_models || []).length > 0 && !window._autoExySelected) {
+      window._autoExySelected = true;
+      setChatMode("exyllm");
+    }
+  }
   document.getElementById("hwPill").textContent =
-    `Skills ${sk.active_count}/${sk.skills.length} · ${(st.nnc_files || []).length} .nnc`;
+    `Skills ${sk.active_count}/${sk.skills.length} · ${(st.exyllm_models || []).length} .exyllm · ${(st.nnc_files || []).length} .nnc`;
   document.getElementById("chatSkillBadge").textContent = `${sk.active_count} Skills Active`;
   renderSkills(sk.skills);
-  renderTelemetry(st.app_report, st.bench_results);
+  renderTelemetry(st.live_report || st.app_report, st.bench_results);
 }
 
 function renderSkills(skills) {
@@ -1259,7 +1365,20 @@ function pushSelectedNnc() {
 function renderTelemetry(app, bench) {
   const appEl = document.getElementById("appReportKv");
   if (!app) {
-    appEl.innerHTML = '<div class="brand-sub">No local_artifacts/exynova_app_report.json found.</div>';
+    appEl.innerHTML = '<div class="brand-sub">No local_artifacts/live_report.json or exynova_app_report.json found.</div>';
+  } else if (app.quant_bench && app.sister_probe) {
+    const qb = (app.quant_bench.results || []).slice(-1)[0] || {};
+    const sis = (app.sister_probe.models || []).filter(m => m.executed).length;
+    const tot = (app.sister_probe.models || []).length;
+    const flGpu = ((app.games_bench || {}).flappy || []).find(m => m.mode === "GPU") || {};
+    appEl.innerHTML = [
+      ["Device", `${app.quant_bench.device || "Samsung Xclipse 540"}`],
+      ["Q4_0 MatVec", `${qb.p50_us || "-"} us (${qb.speedup || "-"}x speedup)`],
+      ["Sister .nnc Probe", `${sis}/${tot} models executed on /dev/vertex10`],
+      ["NPU Dynamic Proof", `${(app.npu_dynamic || {}).outputs_differ ? "outputs_differ=true" : "-"}`],
+      ["Flappy GPU", `${flGpu.mean_total_ms || "-"} ms (${flGpu.hz || "-"} Hz)`],
+      ["Bild Studio", `${(app.studio_humanseg || {}).summary_de || "-"}`]
+    ].map(([k, v]) => `<div class="kv"><span>${k}</span><span>${v}</span></div>`).join("");
   } else {
     const vk = (app.probe && app.probe.vulkan) || {};
     const gb = app.gpu_bench || {};
@@ -1416,6 +1535,39 @@ def run_self_test() -> int:
             assert insp["ok"] is True
             assert insp["magic"] == "ENNC"
 
+        # 5. POST /api/chat (local telemetry + optional real .exyllm CPU run)
+        req3 = urllib.request.Request(
+            f"{base}/api/chat",
+            data=json.dumps({"prompt": "Status?", "persona": "codex", "mode": "local"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req3, timeout=5) as r:
+            assert r.status == 200
+            chat_local = json.loads(r.read().decode("utf-8"))
+            assert chat_local["ok"] is True
+
+        exy_reply_meta = "skipped"
+        if st.get("has_cli") and st.get("exyllm_models"):
+            tiny = [m for m in st["exyllm_models"] if "stories15m" in m["name"]] or [st["exyllm_models"][0]]
+            req4 = urllib.request.Request(
+                f"{base}/api/chat",
+                data=json.dumps({
+                    "prompt": "Once upon a time",
+                    "persona": "codex",
+                    "mode": "exyllm",
+                    "model_path": tiny[0]["path"],
+                    "max_tokens": 12,
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req4, timeout=45) as r:
+                assert r.status == 200
+                chat_exy = json.loads(r.read().decode("utf-8"))
+                assert chat_exy["ok"] is True and chat_exy.get("reply")
+                exy_reply_meta = chat_exy.get("meta", "ok")
+
         print(
             json.dumps(
                 {
@@ -1424,6 +1576,7 @@ def run_self_test() -> int:
                     "skills_loaded": len(sk["skills"]),
                     "converted_nnc": conv["output_path"],
                     "output_magic": insp["magic"],
+                    "local_exyllm_chat": exy_reply_meta,
                 },
                 indent=2,
             )
