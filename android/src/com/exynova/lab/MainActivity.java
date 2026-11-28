@@ -342,6 +342,9 @@ public class MainActivity extends Activity {
         }
 
         String autoAction = intent.getStringExtra("auto_action");
+        if (intent.getBooleanExtra("open_drawer", false)) {
+            rootFrame.postDelayed(() -> toggleDrawer(true), 250L);
+        }
         if ("studio_demo".equals(autoAction)) {
             selectTab(1);
             mainColumn.postDelayed(this::runNpuStudio, 300L);

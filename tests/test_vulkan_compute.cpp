@@ -520,6 +520,47 @@ int main() {
             ++failures;
     }
 
+    // 15. MatVec Q4_0 & Q8_0 Batched QKV Dispatch (3x 256 x 512 in one vkQueueSubmit)
+    {
+        const uint32_t M = 256, K = 512;
+        auto x = make_det_data(K, 1.5f, -0.75f, 40u);
+        auto w0 = make_det_data(static_cast<size_t>(M) * K, 1.5f, -0.75f, 41u);
+        auto w1 = make_det_data(static_cast<size_t>(M) * K, 1.5f, -0.75f, 42u);
+        auto w2 = make_det_data(static_cast<size_t>(M) * K, 1.5f, -0.75f, 43u);
+
+        auto q4_0 = exynova::llm::quantize_q4_0(w0.data(), M, K);
+        auto q4_1 = exynova::llm::quantize_q4_0(w1.data(), M, K);
+        auto q4_2 = exynova::llm::quantize_q4_0(w2.data(), M, K);
+        std::vector<float> y0(M), y1(M), y2(M), r0(M), r1(M), r2(M);
+        bool ref_ok = backend.matvec_q4_0(q4_0.packed_q4.data(), q4_0.scales.data(), x.data(), r0.data(), M, K, nullptr, &err, false) &&
+                      backend.matvec_q4_0(q4_1.packed_q4.data(), q4_1.scales.data(), x.data(), r1.data(), M, K, nullptr, &err, false) &&
+                      backend.matvec_q4_0(q4_2.packed_q4.data(), q4_2.scales.data(), x.data(), r2.data(), M, K, nullptr, &err, false);
+        exynova::gpu::VulkanComputeBackend::Q4_0BatchItem bq4[3] = {
+            {q4_0.packed_q4.data(), q4_0.scales.data(), y0.data(), M},
+            {q4_1.packed_q4.data(), q4_1.scales.data(), y1.data(), M},
+            {q4_2.packed_q4.data(), q4_2.scales.data(), y2.data(), M},
+        };
+        bool b_ok = backend.matvec_q4_0_batch(bq4, 3, x.data(), K, &gpu_us, &err, false);
+        float max_e = std::max({max_abs_diff(y0, r0), max_abs_diff(y1, r1), max_abs_diff(y2, r2)});
+
+        auto q8_0 = exynova::llm::quantize_q8_0(w0.data(), M, K);
+        auto q8_1 = exynova::llm::quantize_q8_0(w1.data(), M, K);
+        auto q8_2 = exynova::llm::quantize_q8_0(w2.data(), M, K);
+        bool ref8_ok = backend.matvec_q8_0(q8_0.packed_i8.data(), q8_0.scales.data(), x.data(), r0.data(), M, K, nullptr, &err, false) &&
+                       backend.matvec_q8_0(q8_1.packed_i8.data(), q8_1.scales.data(), x.data(), r1.data(), M, K, nullptr, &err, false) &&
+                       backend.matvec_q8_0(q8_2.packed_i8.data(), q8_2.scales.data(), x.data(), r2.data(), M, K, nullptr, &err, false);
+        exynova::gpu::VulkanComputeBackend::Q8_0BatchItem bq8[3] = {
+            {q8_0.packed_i8.data(), q8_0.scales.data(), y0.data(), M},
+            {q8_1.packed_i8.data(), q8_1.scales.data(), y1.data(), M},
+            {q8_2.packed_i8.data(), q8_2.scales.data(), y2.data(), M},
+        };
+        bool b8_ok = backend.matvec_q8_0_batch(bq8, 3, x.data(), K, &gpu_us, &err, false);
+        max_e = std::max(max_e, std::max({max_abs_diff(y0, r0), max_abs_diff(y1, r1), max_abs_diff(y2, r2)}));
+
+        if (!report_check("MatVec Q4_0 & Q8_0 Batch (3x 256x512)", ref_ok && b_ok && ref8_ok && b8_ok, max_e, 1e-4f, gpu_us, err))
+            ++failures;
+    }
+
     backend.shutdown();
 
     printf("\nSummary: %d failure(s)\n", failures);
