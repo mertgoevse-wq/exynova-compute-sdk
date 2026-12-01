@@ -77,10 +77,10 @@
 - **Qwen2.5-1.5B Q4_0 auf Vulkan GPU:** 8 Tokens, `decode 2,16 tok/s`,
   `peak_rss 1130,23 MB`, Text „ Paris, and the capital of France is“;
   Evidenz `local_artifacts/evidence/qwen25_1.5b_a56_gpu_8tok.json`.
-- **Qwen2.5-3B Q4_0 auf Vulkan GPU:** gestartet, blieb im Datei-I/O-Wait
-  (`RSS 1,44 GB`, `state D`, kein Ergebnis) — ehrlich offen, nicht als Erfolg
-  gezählt; Evidenz `local_artifacts/evidence/qwen25_3b_a56_gpu_6tok.json`.
-- **Folge:** die 0.5B/1.5B-Zahlen sind der erste echte GPU-LLM-Lauf auf dem
-  Gerät; als Nächstes: 3B mit kürzerer Sequenz/KV-Quant abschließen, dann 7B
-  erneut versuchen und den NPU-Plan gegen einen lizenzierten `nncontainer-gen`
-  diffen.
+- **Qwen2.5-3B Q4_0 auf Vulkan GPU:** 6 Tokens, `decode 1,24 tok/s`,
+  `peak_rss 1884,97 MB`, Text „ Paris. The capital of Spain“;
+  Evidenz `local_artifacts/evidence/qwen25_3b_a56_gpu_6tok.json`.
+- **Folge:** alle drei kleineren Modelle (0.5B/1.5B/3B) laufen nativ auf der
+  A56-GPU; als Nächstes: 7B mit demselben Pfad erneut versuchen (kürzere
+  Sequenz, KV-Quant) und den NPU-Plan gegen einen lizenzierten
+  `nncontainer-gen` diffen.

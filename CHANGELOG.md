@@ -6,8 +6,10 @@
   Vulkan-GPU des A56 (8 Tokens, `decode 7,69 tok/s`, `peak_rss 454,37 MB`,
   mmap-Gewichte, Evidenz `local_artifacts/evidence/qwen25_0.5b_a56_gpu_8tok.json`);
   Qwen2.5-1.5B ebenfalls (8 Tokens, `decode 2,16 tok/s`, `peak_rss 1130,23 MB`,
-  Evidenz `qwen25_1.5b_a56_gpu_8tok.json`). 3B startete, blieb im Datei-I/O-Wait
-  (`RSS 1,44 GB`, kein Ergebnis) und ist ehrlich als offen dokumentiert.
+  Evidenz `qwen25_1.5b_a56_gpu_8tok.json`). Qwen2.5-3B ebenfalls:
+  6 Tokens, `decode 1,24 tok/s`, `peak_rss 1884,97 MB`, Text „ Paris. The capital
+  of Spain“, Evidenz `qwen25_3b_a56_gpu_6tok.json`. Damit laufen alle drei
+  kleineren Modelle nativ auf der A56-GPU; 7B bleibt offen.
 - **NPU-Plan im Compiler:** `compile --npu-plan out.json` schreibt den Plan und
   trägt `manifest.npu_lowering` ein; `read_npu_plan()` lehnt einen Plan mit
   `executable: true` ab, und die Op-IDs sind per Test gegen

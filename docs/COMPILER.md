@@ -192,11 +192,11 @@ build-host/Release/exynova_cli package model.exyllm
 
 * K-quant coverage is Q4_K/Q6_K plus Q5_0 (the mixture used by common Q4_K_M
   exports). Q2_K/Q3_K/Q5_K/Q8_K are rejected explicitly, never approximated.
-* Qwen 0.5B and 1.5B are end-to-end verified on the A56 GPU (8 tokens each,
-  7.69 / 2.16 tok/s decode, peak RSS 454 / 1130 MB). The 3B run on the A56 is
-  **not** verified (still in file I/O wait at 1.22 GB RSS). 7B is verified on
-  the host and A56 CPU; its A56 GPU path is **not** verified (exit 255, no
-  output, 45 min retry telemetry) and the cause is not isolated.
+* Qwen 0.5B, 1.5B and 3B are end-to-end verified on the A56 GPU (8 / 8 / 6
+  tokens, 7.69 / 2.16 / 1.24 tok/s decode, peak RSS 454 / 1130 / 1885 MB).
+  7B is verified on the host and A56 CPU; its A56 GPU path is **not**
+  verified (exit 255, no output, 45 min retry telemetry) and the cause is not
+  isolated.
 * A split GGUF fingerprint hashes every shard
   (`test_split_gguf_fingerprint_covers_all_shards`); the old "first shard only"
   note was stale.
