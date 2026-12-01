@@ -120,7 +120,7 @@ still names the kernels that dispatch actually uses:
 | Plan truth | FLOPs and kernels asserted in tests; repack quant flags asserted |
 | Sharded GGUF | llama.cpp `-00001-of-00002.gguf` families are resolved and merged tensor-by-tensor; missing siblings and mismatched architecture/version are rejected. 7B Q4_K_M ships as two shards, so this path is required for the 7B goal. |
 | Streaming container writer | Header/manifest/payload are written to the temp file with one incremental SHA-256 and one chunked verification pass; no `BytesIO` duplicate, so 3B compiled with the same pipeline and 7B is not blocked by a 3–4× memory peak. |
-| Python compiler tests | 29/29 PASS (`tests/test_compiler_compile.py`); full Python suite 92/92, `sync_benchmark_docs.py --check` green |
+| Python compiler tests | 29/29 PASS (`tests/test_compiler_compile.py`); full Python suite 105/105, `sync_benchmark_docs.py --check` green |
 | C++ v4 tests | 5/5 PASS (`tests/test_exyllm_v4.cpp`) |
 
 `GPU/CPU 0.8–0.94×` is reported honestly for SmolLM2-135M: small matvecs are
@@ -199,7 +199,7 @@ build-host/Release/exynova_cli package model.exyllm
   this is a known manifest limitation, not a runtime correctness issue.
 * The CORE object stream is still assembled in RAM before the streaming writer;
   the writer removed the extra 3–4× copy, but 7B still needs a host memory check.
-  A file-backed CORE emitter is the next compiler step.
+  The file-backed CORE emitter is implemented (`pipeline.py` streams CORE tensor-by-tensor into `*.core.tmp`); the next compiler step is the NPU lowering plan (`npu_lowering.py`), which decomposes RMSNorm/RoPE/SwiGLU/Embedding into standard TFLite op ids and marks every matmul/attention `vendor_required` until a licensed `nncontainer-gen` (NCP v26) run exists.
 * Per-layer mixed quantization is not yet represented in the object stream
   (uniform body quant + FP16 embedding + Q8_0 head today).
 * The plan is explicitly advisory (`authoritative=false`): the runtime still

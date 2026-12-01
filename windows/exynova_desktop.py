@@ -79,91 +79,15 @@ def _read_json_safe(path: Path) -> Any | None:
 
 
 def _load_skills_state() -> dict[str, Any]:
-    builtin_data = _read_json_safe(SKILLS_FILE) or {"schema_version": 1, "skills": []}
-    user_data = _read_json_safe(USER_SKILLS_FILE) or {
-        "disabled_ids": [],
-        "custom_skills": [],
-    }
-    disabled_ids = set(user_data.get("disabled_ids", []))
-    skills: list[dict[str, Any]] = []
-    for sk in builtin_data.get("skills", []):
-        entry = dict(sk)
-        entry["custom"] = False
-        entry["enabled"] = entry.get("id") not in disabled_ids
-        skills.append(entry)
-    for sk in user_data.get("custom_skills", []):
-        entry = dict(sk)
-        entry["custom"] = True
-        entry["enabled"] = bool(entry.get("enabled", True))
-        skills.append(entry)
-    return {
-        "ok": True,
-        "builtin_path": str(SKILLS_FILE),
-        "user_path": str(USER_SKILLS_FILE),
-        "active_count": sum(1 for s in skills if s.get("enabled")),
-        "skills": skills,
-    }
+    from windows.controllers.studio_controller import skills_state
+
+    return skills_state(ROOT_DIR)
 
 
 def _save_user_skills_action(payload: dict[str, Any]) -> dict[str, Any]:
-    LOCAL_ARTIFACTS.mkdir(parents=True, exist_ok=True)
-    user_data = _read_json_safe(USER_SKILLS_FILE) or {
-        "disabled_ids": [],
-        "custom_skills": [],
-    }
-    disabled_ids = set(user_data.get("disabled_ids", []))
-    custom_skills: list[dict[str, Any]] = list(user_data.get("custom_skills", []))
-    action = payload.get("action", "toggle")
+    from windows.controllers.studio_controller import save_user_skills_action
 
-    if action == "toggle":
-        skill_id = str(payload.get("id", "")).strip()
-        enabled = bool(payload.get("enabled", True))
-        custom_hit = False
-        for c in custom_skills:
-            if c.get("id") == skill_id:
-                c["enabled"] = enabled
-                custom_hit = True
-        if not custom_hit and skill_id:
-            if enabled:
-                disabled_ids.discard(skill_id)
-            else:
-                disabled_ids.add(skill_id)
-    elif action == "install":
-        raw_id = str(payload.get("id", "")).strip().lower().replace(" ", "-")
-        if not raw_id:
-            raw_id = f"custom-{int(datetime.datetime.now().timestamp())}"
-        name = str(payload.get("name", "")).strip() or raw_id
-        category = str(payload.get("category", "")).strip() or "Custom Skill"
-        prompt = str(payload.get("prompt_injection", "")).strip() or f"Apply {name} guidance."
-        summary = str(payload.get("summary", "")).strip() or prompt
-        custom_skills = [c for c in custom_skills if c.get("id") != raw_id]
-        custom_skills.append(
-            {
-                "id": raw_id,
-                "name": name,
-                "category": category,
-                "version": "1.0.0",
-                "enabled": True,
-                "tags": ["custom"],
-                "summary": summary,
-                "prompt_injection": prompt,
-                "checklist": [],
-            }
-        )
-    elif action == "delete":
-        skill_id = str(payload.get("id", "")).strip()
-        custom_skills = [c for c in custom_skills if c.get("id") != skill_id]
-    else:
-        return {"ok": False, "error": f"Unknown skills action: {action}"}
-
-    USER_SKILLS_FILE.write_text(
-        json.dumps(
-            {"disabled_ids": sorted(disabled_ids), "custom_skills": custom_skills},
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
-    return _load_skills_state()
+    return save_user_skills_action(payload, ROOT_DIR)
 
 
 def _build_minimal_tflite_or_ennc(magic: bytes, description: str) -> bytes:
@@ -546,211 +470,18 @@ def _run_adb_action(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _handle_chat(payload: dict[str, Any]) -> dict[str, Any]:
-    prompt = str(payload.get("prompt", "")).strip()
-    persona = str(payload.get("persona", "antigravity")).strip()
-    mode = str(payload.get("mode", "local")).strip()
-    if not prompt:
-        return {"ok": False, "error": "Empty prompt"}
+    from windows.controllers.chat_controller import DesktopChatServices, handle_desktop_chat
 
-    skills_state = _load_skills_state()
-    enabled_skills = [s for s in skills_state["skills"] if s.get("enabled")]
-    skill_lines = "\n".join(
-        f"- [{s['id']}] {s.get('prompt_injection', '')}" for s in enabled_skills
+    services = DesktopChatServices(
+        root_dir=ROOT_DIR,
+        local_artifacts=LOCAL_ARTIFACTS,
+        app_report_file=APP_REPORT_FILE,
+        bench_results_file=BENCH_RESULTS_FILE,
+        find_cli=_find_exynova_cli,
+        list_models=_list_exyllm_models,
+        skills_state=_load_skills_state,
     )
-
-    if mode == "exyllm":
-        cli_exe = _find_exynova_cli()
-        if not cli_exe:
-            return {"ok": False, "error": "build-host/Release/exynova_cli.exe not built yet"}
-        rel_model = str(payload.get("model_path", "")).strip()
-        models = _list_exyllm_models()
-        if not rel_model and models:
-            rel_model = models[0]["path"]
-        try:
-            model_file = _resolve_repo_path(rel_model) if rel_model else None
-        except ValueError as exc:
-            return {"ok": False, "error": str(exc)}
-        if not model_file or not model_file.is_file():
-            return {"ok": False, "error": f".exyllm model not found: {rel_model or 'none'}"}
-
-        safe_user_prompt = prompt.replace("<|im_start|>", "").replace("<|im_end|>", "")
-        max_tok = int(payload.get("max_tokens", 80) or 80)
-        is_chatml = not model_file.name.startswith("stories")
-        full_prompt = (
-            f"<|im_start|>system\nDu bist {persona} in ExyNova Desktop (Windows Host CPU). Antworte klar.\n{skill_lines}<|im_end|>\n"
-            f"<|im_start|>user\n{safe_user_prompt}<|im_end|>\n<|im_start|>assistant\n"
-            if is_chatml
-            else safe_user_prompt
-        )
-        LOCAL_ARTIFACTS.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", suffix=".txt", prefix="_desktop_prompt_", dir=str(LOCAL_ARTIFACTS), delete=False
-        ) as tf:
-            tf.write(full_prompt)
-            tmp_prompt = Path(tf.name)
-        try:
-            proc = subprocess.run(
-                [str(cli_exe), "llm", str(model_file), "--prompt-file", str(tmp_prompt), str(max_tok), "--json"],
-                cwd=str(ROOT_DIR),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=120,
-            )
-            if proc.returncode != 0:
-                return {"ok": False, "error": proc.stderr.strip() or proc.stdout.strip()}
-            data = json.loads(proc.stdout)
-            if not data.get("ok", False):
-                return {"ok": False, "error": data.get("error", "LLM inference failed")}
-            text = str(data.get("text", "")).replace("<|im_end|>", "").replace("<|endoftext|>", "").strip()
-            return {
-                "ok": True,
-                "mode": "exyllm",
-                "persona": persona,
-                "thought": f"Host CPU {data.get('quant', '')} | {model_file.name} | {len(enabled_skills)} skills",
-                "reply": text or "(Keine Ausgabe)",
-                "meta": f"Host CPU {data.get('tokens_per_sec', 0.0):.2f} tok/s · {data.get('tokens_generated', 0)} Tokens · {model_file.name}",
-            }
-        except Exception as exc:
-            return {"ok": False, "error": redact_secrets(str(exc))}
-        finally:
-            try:
-                tmp_prompt.unlink(missing_ok=True)
-            except Exception:
-                pass
-
-    if mode == "provider":
-        pid = str(payload.get("provider_id", "openrouter")).strip()
-        pmodel = str(payload.get("gateway_model", "")).strip() or None
-        try:
-            from providers.adapters.factory import create_adapter
-            from providers.auth.credential_store import CredentialStore
-
-            cred = CredentialStore(ROOT_DIR / ".exynova" / "secrets.dpapi.json")
-            adapter = create_adapter(pid, credential_store=cred)
-            resp = adapter.chat(
-                messages=[{"role": "system", "content": skill_lines}, {"role": "user", "content": prompt}],
-                model=pmodel,
-            )
-            return {
-                "ok": True,
-                "mode": "provider",
-                "persona": persona,
-                "thought": f"Provider {resp.provider_id} | {resp.model}",
-                "reply": resp.text,
-                "meta": f"{resp.provider_id} · {resp.model} · {resp.latency_ms:.0f} ms",
-            }
-        except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "error": redact_secrets(str(exc))}
-
-    if mode == "gateway":
-        gw_url = str(payload.get("gateway_url", "")).strip()
-        gw_key = str(payload.get("gateway_key", "")).strip()
-        gw_model = str(payload.get("gateway_model", "gpt-4o-mini")).strip() or "gpt-4o-mini"
-        parsed_gw = urllib.parse.urlparse(gw_url)
-        if parsed_gw.scheme not in ("http", "https") or not parsed_gw.netloc:
-            return {"ok": False, "error": "Gateway URL must use http:// or https:// with a valid host"}
-
-        sys_prompt = (
-            f"You are {persona} in ExyNova Lab v2 Desktop (Exynos 1580 / S5E8855 / Xclipse 540).\n"
-            f"Active Skills:\n{skill_lines}"
-        )
-        is_anthropic = ("anthropic" in gw_url) or gw_url.endswith("/messages")
-        headers = {"Content-Type": "application/json"}
-        if is_anthropic:
-            if gw_key:
-                headers["x-api-key"] = gw_key
-            headers["anthropic-version"] = "2023-06-01"
-            body_obj = {
-                "model": gw_model,
-                "max_tokens": 512,
-                "system": sys_prompt,
-                "messages": [{"role": "user", "content": prompt}],
-            }
-        else:
-            if gw_key:
-                headers["Authorization"] = f"Bearer {gw_key}"
-            body_obj = {
-                "model": gw_model,
-                "temperature": 0.2,
-                "messages": [
-                    {"role": "system", "content": sys_prompt},
-                    {"role": "user", "content": prompt},
-                ],
-            }
-
-        req = urllib.request.Request(
-            gw_url,
-            data=json.dumps(body_obj).encode("utf-8"),
-            headers=headers,
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                raw = resp.read().decode("utf-8", "replace")
-            data = json.loads(raw)
-            content = ""
-            thought = ""
-            if "choices" in data and data["choices"]:
-                msg = data["choices"][0].get("message", {})
-                content = msg.get("content", "") or data["choices"][0].get("text", "")
-                thought = msg.get("reasoning_content", "")
-            elif "content" in data and isinstance(data["content"], list) and data["content"]:
-                content = data["content"][0].get("text", "")
-            else:
-                content = data.get("reply") or data.get("response") or raw
-            if "<think>" in content and "</think>" in content:
-                s = content.index("<think>")
-                e = content.index("</think>")
-                thought = content[s + 7 : e].strip()
-                content = (content[:s] + content[e + 8 :]).strip()
-            return {
-                "ok": True,
-                "mode": "gateway",
-                "persona": persona,
-                "thought": thought,
-                "reply": content,
-                "meta": f"Gateway HTTP 200 · {gw_model} · {len(enabled_skills)} skills",
-            }
-        except urllib.error.HTTPError as he:
-            err_body = he.read().decode("utf-8", "replace")
-            return {"ok": False, "error": f"HTTP {he.code}: {err_body}"}
-        except Exception as exc:
-            return {"ok": False, "error": str(exc)}
-
-    # Local telemetry-grounded mode (never fabricates metrics)
-    app_report = _read_json_safe(APP_REPORT_FILE) or {}
-    bench = _read_json_safe(BENCH_RESULTS_FILE) or {}
-    probe = app_report.get("probe", {})
-    vk = probe.get("vulkan", {})
-    enn = probe.get("enn", {})
-    gpu_bench = app_report.get("gpu_bench", {})
-    npu_test = app_report.get("npu_test", {})
-
-    thought = (
-        f"Persona={persona} | Active Skills={len(enabled_skills)} "
-        f"({', '.join(s['id'] for s in enabled_skills)})\n"
-        f"Grounded strictly on local_artifacts telemetry (no synthetic benchmark numbers)."
-    )
-    reply_lines = [
-        f"Prompt received in Local Telemetry Mode ({persona}): \"{prompt}\"",
-        "",
-        "Observed Galaxy A56 (S5E8855) Telemetry Snapshot:",
-        f"- Vulkan GPU: {vk.get('device', 'N/A')} | subgroup={vk.get('subgroup_size', 'N/A')} | LDS={vk.get('shared_mem_bytes', 'N/A')} B | {gpu_bench.get('gpu_gflops', bench.get('gpu_gflops', 'N/A'))} GFLOPS (P50 {gpu_bench.get('gpu_p50_us', bench.get('gpu_p50_us', 'N/A'))} us)",
-        f"- ENN NPU: {enn.get('version', 'N/A')} ({enn.get('status', 'N/A')}) | Model exec={npu_test.get('exec_ms', 'N/A')} ms | ret={npu_test.get('ret_name', 'N/A')}",
-        f"- Active Skills ({len(enabled_skills)}): {', '.join(s['id'] for s in enabled_skills) or 'none'}",
-        "",
-        "Switch to External Gateway mode + API Config to send full generative prompts to OpenAI / Anthropic / DeepSeek / DroidRoute with these Skills injected.",
-    ]
-    return {
-        "ok": True,
-        "mode": "local",
-        "persona": persona,
-        "thought": thought,
-        "reply": "\n".join(reply_lines),
-        "meta": f"Local Telemetry · {len(enabled_skills)} skills active",
-    }
+    return handle_desktop_chat(payload, services)
 
 
 INDEX_HTML = r"""<!doctype html>
