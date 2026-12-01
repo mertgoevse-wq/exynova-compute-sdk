@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://exynova.local/contracts/v1/hardware_telemetry.schema.json",
+  "title": "ExyNova Hardware Truth Telemetry v1",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "backend_kind",
+    "placement_truth",
+    "load_ms",
+    "ttft_ms",
+    "prefill_ms",
+    "decode_ms",
+    "prefill_tok_s",
+    "decode_tok_s",
+    "peak_rss_mb"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schema_version": { "type": "string", "enum": ["1.0.0"] },
+    "backend_kind": { "type": "string", "minLength": 1 },
+    "placement_truth": {
+      "type": "string",
+      "enum": [
+        "CPU_ONLY",
+        "GPU_ALL_OPS",
+        "HYBRID_GPU_MATVEC_CPU_1D",
+        "ENN_CPU_TARGETHW1",
+        "PHYSICAL_NPU_VERTEX10",
+        "REMOTE_API"
+      ]
+    },
+    "warm_start": { "type": "boolean" },
+    "load_ms": { "type": "number", "minimum": 0 },
+    "ttft_ms": { "type": "number", "minimum": 0 },
+    "prefill_ms": { "type": "number", "minimum": 0 },
+    "decode_ms": { "type": "number", "minimum": 0 },
+    "prefill_tok_s": { "type": "number", "minimum": 0 },
+    "decode_tok_s": { "type": "number", "minimum": 0 },
+    "peak_rss_mb": { "type": "number", "minimum": 0 },
+    "battery_temp_c": { "type": ["number", "null"] },
+    "throttled": { "type": "boolean" },
+    "ablation_vs_cpu_speedup": { "type": ["number", "null"], "minimum": 0 }
+  }
+}

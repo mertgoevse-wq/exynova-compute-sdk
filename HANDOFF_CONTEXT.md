@@ -1,24 +1,29 @@
-# HANDOFF_CONTEXT.md — ExyNova Compute SDK
+# HANDOFF_CONTEXT.md — ExyNova (Universal Agent Harness & Compute SDK)
 
-**Datum:** 2026-11-28  
-**Zielgerät:** Samsung Galaxy A56 5G (`SM-A566B`, Exynos 1580 / `s5e8855` / `Santa`, `Xclipse 540` GPU, `ENN 2.3.30` NPU `/dev/vertex10`) — aktuell USB verbunden & live verifiziert  
+**Datum:** `2026-12-01T17:54+01:00`  
+**Phase:** `Phase 0 abgeschlossen / wartet auf Interviewrunde 1 (DEC-001..003)`  
 **Repos:**
-- Haupt-SDK & App: `c:\Users\Win11 Pro\Projects\ExyNova` (`origin/main`)
-- Public Kernel SDK: `C:\Users\Win11 Pro\Projects\exynova-kernels` (`origin/main`)
+- Haupt-SDK & Harness: `c:\Users\Win11 Pro\Projects\ExyNova` (`main`, Basis `5a48836`)
+- Öffentliches Kernel-SDK: `C:\Users\Win11 Pro\Projects\exynova-kernels` (`main`, `ba8956d`)
+- Lokale Companion-Projekte (gelesen, unverändert): `Harmonora` (`HarmonoraAI`), `TradeOra` (`127.0.0.1:8765`, `PAPER_ONLY` + MCP), `cc-commands`
 
-## Verifizierter Hardware-Stand (28.11.2026 — SM-A566B)
-1. **Batched Vulkan MatVec + `1408 MiB` VRAM Cache (`15/15` `test_vulkan_compute` PASS):**
-   - `VulkanComputeBackend::matvec_q4_0_batch` & `matvec_q8_0_batch` (`backends/vulkan/src/vulkan_backend.cpp`): Bündeln `Q/K/V` (`3×`) und `Gate/Up` (`2×`) pro Transformer-Layer in eine einzige `vkQueueSubmit`-Ausführung; `12` persistente Slot-Buffer; `kMaxCacheBytes` auf `1408 MiB` erweitert (damit passen alle 28 Layer + `Q8_0` `lm_head` von `Qwen2.5-1.5B` ohne Eviction in den VRAM-Cache).
-   - `LlmEngine` (`runtime/src/llm_engine.cpp`): Vorberechnetes `rope_inv_freq_`, schnelle L1-Scalar-Loops für 1D `RMSNorm`/`RoPE`/`Softmax`/`SiLU` (eliminieren ~168 GPU-Roundtrips/Token), UTF-8 `StreamCallback`, Early-Cancel, KV-Cache-Prefix-Reuse und C++ `.bin`-Konverter.
-   - **Live gemessene Geschwindigkeiten auf `SM-A566B`:**
-     - `Qwen2.5-1.5B-Instruct Q4_0`: **`2.85 tok/s`** im NPU+GPU Hybrid-Chat in der APK (`2.61 tok/s` CLI — **2.02× schneller**!)
-     - `Qwen2.5-0.5B-Instruct Q8_0`: **`5.71 tok/s`** CLI (**2.99× schneller**!)
-     - `SmolLM2-135M Q4_0`: **`6.52 tok/s`** CLI (**1.90× schneller**!)
-     - `TinyStories-15M Q4_0`: **`28.43 tok/s`** CLI (**1.55× schneller**!)
-     - `test_vulkan_compute` Test #15 (`MatVec Q4_0 & Q8_0 Batch 3x 256x512`): `max_abs_err=0.000e+00`, `63.98 µs`.
-2. **ChatGPT-Style Android App (`ExyNovaHardwareLab-debug.apk`, `9,470,432 B` live auf A56 verifiziert):**
-   - Live-Screenshots geprüft (`00_chatgpt_welcome.png`, `00b_chatgpt_drawer.png`, `01_chat_qwen_deutsch.png`, `02_bild_npu_studio.png`, `03_spiele_neon_swarm_128x.png`): `#212121` ChatGPT-Dark, Slide-Out-Sidebar mit Verlauf, NPU+GPU Hybrid-Chat, Studio mit PNG-Export, `1589 Hz` Neon Swarm.
-   - `live_report.json`: `Q4_0` `6.39×` (`37.656 µs`), `5/5` Sister/Rose `.nnc` (`HumanSeg 6.34 ms`, `SID 56.38 ms`, `Rose aiUPSCALER 182.96 ms`, `Rose Deblur 140.22 ms`, `Santa aifrc 14.11 ms`), `valid_add_cpu_hw1.nnc` `0.387 ms`, Flappy GPU `1406 Hz`, Swarm GPU `1589 Hz`.
+## Phase-0-Ergebnis & Verifikation
 
-## Build- & Check-Regeln
-- Siehe `CLAUDE.md` — Host- und Android-Builds **niemals parallel**, max `-j 4`.
+1. **Host & Kernel Tests:**
+   - `ctest --test-dir build-host -C Release --output-on-failure`: **`6/6 PASS`** (`0.15 s`)
+   - `exynova-kernels` `ctest --test-dir build-host -C Release`: **`3/3 PASS`** (`0.25 s`)
+   - `python -m unittest discover -s tests -p "test_*.py" -v`: **`7/7 PASS`** (`contracts/v1/` Schemas, `tasks.json`, Path-Traversal, Secret-Redaction, Duplicate-Fingerprint, `manual`/`hybrid`/`autonomous` Permissions)
+2. **CLI Ablation Upgrade & Live Hardware-Audit (`SM-A566B`, `Android 17`, `SDK 37`):**
+   - `tools/exynova_cli.cpp` unterstützt `--backend auto|cpu|gpu`, `--warmup`, `load_ms`, `ttft_ms`, `prefill_tok_s`, `decode_tok_s`, `peak_rss_mb` und `operator_placement`.
+   - `test_vulkan_compute` auf `SM-A566B`: **`Summary: 0 failure(s)`** (`Q4_0 MatVec 256x512 = 26.68 µs`, `Batch 3x = 69.41 µs`).
+   - Identische CPU-vs-GPU-Ablation (`.exynova/benchmarks/phase0_hardware_audit.json`, ΔTemp `0.0 °C`):
+     - `SmolLM2-135M Q4_0`: CPU Warm `7.56 tok/s` vs GPU Hybrid Warm `7.21 tok/s` (`0.954×` — Sync-Submit-Overhead überwiegt bei kleinen Matrizen).
+     - `Qwen2.5-0.5B Q4_0`: CPU Warm `2.19 tok/s` (`TTFT 9159.6 ms`) vs GPU Hybrid Warm **`5.18 tok/s` (`TTFT 3706.0 ms`)** -> **`2.365×` Decode-Speedup**, bit-identische Greedy-Ausgabe.
+3. **SSOT-Dokumente & Architektur-Verträge (`contracts/v1/`):**
+   - 7 Draft-2020-12 JSON-Schemas + `contract_validator.py` erstellt.
+   - SSOT-Matrix vollständig erstellt: `PROJECT_STATE.md`, `ARCHITECTURE.md`, `ROADMAP.md`, `FEATURE_MATRIX.md`, `HARDWARE_CAPABILITIES.md`, `BENCHMARKS.md`, `PROVIDER_MATRIX.md`, `COMPATIBILITY_MATRIX.md`, `SECURITY_MODEL.md`, `USER_PREFERENCES.md`, `DECISIONS.md`, `OPEN_QUESTIONS.md`, `CHANGELOG.md`.
+
+## Nächster Schritt (Phase 1 Start)
+
+Sobald `DEC-001`, `DEC-002` und `DEC-003` bestätigt sind, startet **`TASK-001` (Phase 1 — Funktionierender Minimal-Harness `ExyNova Core`)**: 16-Schritte-Agent-Loop, Streaming, kontrollierte Coding-Tools (`read_file`, `list_files`, `search`, `patch_file`, `run_tests`), Checkpoints und End-to-End-Verifikation anhand einer echten Coding-Aufgabe.
+Details zu offenen Entscheidungen: [`.exynova/decisions/`](.exynova/decisions/) und [`OPEN_QUESTIONS.md`](OPEN_QUESTIONS.md).

@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://exynova.local/contracts/v1/tool_spec.schema.json",
+  "title": "ExyNova Canonical Tool Specification v1",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "name",
+    "version",
+    "description",
+    "input_schema",
+    "permission_tier",
+    "idempotent",
+    "timeout_ms",
+    "requires_confirmation_in_hybrid"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schema_version": { "type": "string", "enum": ["1.0.0"] },
+    "name": { "type": "string", "minLength": 1 },
+    "version": { "type": "string", "minLength": 1 },
+    "description": { "type": "string", "minLength": 1 },
+    "input_schema": { "type": "object" },
+    "permission_tier": {
+      "type": "string",
+      "enum": [
+        "read_only",
+        "workspace_write",
+        "terminal_exec",
+        "network_read",
+        "network_mutating",
+        "device_ui",
+        "destructive"
+      ]
+    },
+    "idempotent": { "type": "boolean" },
+    "timeout_ms": { "type": "integer", "minimum": 100, "maximum": 3600000 },
+    "requires_confirmation_in_hybrid": { "type": "boolean" }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "id": "DEC-002",
+  "title": "Erster echter Arbeitsablauf und Start-Anbieter für Phase 1",
+  "status": "OPEN",
+  "phase": "Phase 0",
+  "created_at": "2026-12-01T17:50:00+01:00",
+  "recommended": "C",
+  "options": {
+    "A": "Zuerst Cloud-Anbindung (OpenAI-kompatibel für NIM/OpenRouter/BluesMinds + Gemini) für schnelle Coding- & Recherche-Ergebnisse.",
+    "B": "Zuerst 100 % offline mit lokalem Modell (ExyNova CLI + Vorbereitung llama.cpp/GGUF) ohne Cloud-Anbieter.",
+    "C": "Kombi-Start: Ein gemeinsamer Adapter-Standard in Phase 1, der sofort sowohl einen vorhandenen Cloud-Key/Endpunkt (z. B. NVIDIA NIM, OpenRouter, Gemini oder Custom Endpoint) als auch das lokale ExyNova-CLI/GGUF-Backend bedient.",
+    "D": "Eigene Idee oder Kombination"
+  },
+  "resolution": null
+}

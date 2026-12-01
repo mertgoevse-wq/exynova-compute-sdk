@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://exynova.local/contracts/v1/agent_event.schema.json",
+  "title": "ExyNova Agent Event Bus Envelope v1",
+  "type": "object",
+  "required": ["schema_version", "event_id", "session_id", "step_index", "event_type", "timestamp"],
+  "additionalProperties": true,
+  "properties": {
+    "schema_version": { "type": "string", "enum": ["1.0.0"] },
+    "event_id": { "type": "string", "minLength": 1 },
+    "session_id": { "type": "string", "minLength": 1 },
+    "run_id": { "type": "string" },
+    "step_index": { "type": "integer", "minimum": 0 },
+    "event_type": {
+      "type": "string",
+      "enum": [
+        "task_received",
+        "permissions_resolved",
+        "context_retrieved",
+        "complexity_classified",
+        "model_selected",
+        "tools_bound",
+        "model_stream_delta",
+        "tool_call_proposed",
+        "tool_args_validated",
+        "policy_budget_checked",
+        "tool_executed",
+        "tool_result_recorded",
+        "checkpoint_saved",
+        "verification_completed",
+        "loop_warning",
+        "run_finished"
+      ]
+    },
+    "payload": { "type": "object" },
+    "timestamp": { "type": "string", "minLength": 10 }
+  }
+}

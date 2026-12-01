@@ -1,0 +1,15 @@
+{
+  "id": "DEC-001",
+  "title": "Projektstruktur und Kernsprache für den neuen ExyNova-Agentenkern",
+  "status": "OPEN",
+  "phase": "Phase 0",
+  "created_at": "2026-12-01T17:50:00+01:00",
+  "recommended": "A",
+  "options": {
+    "A": "Modulares Monorepo direkt in ExyNova mit Python 3.14 für den neuen Agentenkern (Orchestrator, Provider, Tools, CLI, Server, Studio) + bestehendes C++17 Compute-SDK; exynova-kernels bleibt separat öffentlich.",
+    "B": "Modulares Monorepo in ExyNova mit TypeScript (Node 24) als Agentenkern + Python für Audio/Training + C++17 Compute-SDK.",
+    "C": "Neues drittes Repository für den Agentenkern (z. B. Rust + TypeScript + Python) mit Anbindung an ExyNova über C-ABI/CLI.",
+    "D": "Eigene Idee oder Kombination"
+  },
+  "resolution": null
+}

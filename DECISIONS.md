@@ -1,0 +1,11 @@
+# ExyNova — Architekturentscheidungen (DECISIONS.md)
+
+| ID | Datum | Thema | Gewählte Option | Status | Begründung & Reversibilität |
+|---|---|---|---|---|---|
+| **TECH-000** | 2026-12-01 | Bestehendes Compute-SDK & `exynova-kernels` erhalten | Bestehende C++17-, Vulkan-, ENN- und Android-Pfade bleiben am Platz (`no big-bang rewrite`) | **Verbindlich (Masterprompt §5.1)** | Verhindert Regressionsrisiko an verifiziertem Code (`6/6` Host, `15/15` Device Vulkan). |
+| **TECH-001** | 2026-12-01 | Plattformneutrale Verträge (`contracts/v1/`) | 7 Draft-2020-12-JSON-Schemas + Python-Validator/Security-Guards vorab erstellt | **Implementiert & Getestet (`Phase 0`)** | Ermöglicht beliebige Implementierungssprachen für Core, UIs und Companion-Bridges ohne Bruch. |
+| **TECH-002** | 2026-12-01 | Erweiterte Hardware-Telemetrie in `exynova_cli` | `--backend auto\|cpu\|gpu`, `--warmup`, `ttft_ms`, `prefill_tok_s`, `decode_tok_s`, `peak_rss_mb`, `operator_placement` | **Kompiliert & Getestet (`Phase 0`)** | Rückwärtskompatibel; ermöglicht faire identische CPU-vs-GPU-Ablation ohne ABI-Bruch an `llm_engine.h`. |
+| **TECH-003** | 2026-12-01 | Strikt `PAPER_ONLY` & `No-GPL` für Companion-Ökosystem | Kein Header-Spoofing (AgentRouter `401` als `BLOCKED`), keine GPL-Libs (`FluidSynth`/`RubberBand`/`pedalboard` verboten), TradeOra ausschließlich `PAPER_ONLY` | **Verbindlich (`Phase 0`)** | Schützt Lizenzsauberkeit (wie `Harmonora` ADR-002) und Compliance. |
+| **DEC-001** | 2026-12-01 | Projektstruktur & Kernsprache für `ExyNova Core` | Offen (Empfehlung: **A** — Modulares Monorepo in `ExyNova` mit Python 3.14 Core + C++17 Compute; `exynova-kernels` separat) | **OPEN (Interviewrunde 1)** | Leicht anpassbar über `contracts/v1/`. Rust-Toolchain fehlt noch (~mehrere GB Download bei 51 GB freier SSD). |
+| **DEC-002** | 2026-12-01 | Erster echter Arbeitsablauf & Start-Anbieter (Phase 1) | Offen (Empfehlung: **C** — Gemeinsamer Adapter für vorhandene Cloud-Routen UND lokales ExyNova-Backend) | **OPEN (Interviewrunde 1)** | Vollständig erweiterbar in Phase 2/4. |
+| **DEC-003** | 2026-12-01 | Zusammenspiel mit `Harmonora` (Musik) & `TradeOra` (Finanzen) | Offen (Empfehlung: **A+C** — Saubere MIDI/WAV- & `PAPER_ONLY`-MCP-Brücken, Fokus Phase 1–4 zuerst auf Core/Code/Provider/Qwen) | **OPEN (Interviewrunde 1)** | Modulgrenzen bleiben sauber entkoppelt. |

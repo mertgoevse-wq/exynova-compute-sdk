@@ -11,10 +11,25 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <string>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <psapi.h>
+#ifdef _MSC_VER
+#pragma comment(lib, "psapi.lib")
+#endif
+#endif
 
 namespace {
 
@@ -53,8 +68,45 @@ void print_usage() {
     printf("  exynova_cli compile <output.exyn> [auto|cpu|gpu|npu|hybrid]\n");
     printf("  exynova_cli run <input.exyn> [auto|cpu|gpu]\n");
     printf("  exynova_cli bench [--size N] [--iters K] [--json]\n");
-    printf("  exynova_cli llm <model.exyllm> <prompt|--prompt-file path> [max_tokens] [--json]\n");
+    printf("  exynova_cli llm <model.exyllm> <prompt|--prompt-file path> [max_tokens] [--backend auto|cpu|gpu] [--warmup] [--json]\n");
     printf("  exynova_cli info <model.exyn>\n");
+}
+
+double current_peak_rss_mb() {
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS pmc{};
+    if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
+        return static_cast<double>(pmc.PeakWorkingSetSize) / (1024.0 * 1024.0);
+    }
+    return 0.0;
+#else
+    std::ifstream st("/proc/self/status");
+    std::string line;
+    double hwm_kb = 0.0;
+    double rss_kb = 0.0;
+    while (std::getline(st, line)) {
+        if (line.rfind("VmHWM:", 0) == 0) {
+            hwm_kb = std::strtod(line.c_str() + 6, nullptr);
+            break;
+        }
+        if (line.rfind("VmRSS:", 0) == 0) {
+            rss_kb = std::strtod(line.c_str() + 6, nullptr);
+        }
+    }
+    const double kb = (hwm_kb > 0.0) ? hwm_kb : rss_kb;
+    return kb / 1024.0;
+#endif
+}
+
+void print_json_escaped(const std::string& s) {
+    for (unsigned char c : s) {
+        if (c == '"') printf("\\\"");
+        else if (c == '\\') printf("\\\\");
+        else if (c == '\n') printf("\\n");
+        else if (c == '\r') printf("\\r");
+        else if (c == '\t') printf("\\t");
+        else if (c >= 0x20 && c != 0x7F) putchar(c);
+    }
 }
 
 exynova::ExecutionMode parse_mode(const std::string& s) {
@@ -301,48 +353,128 @@ int cmd_bench(uint32_t dim, int iters, bool json) {
 int cmd_llm(const std::string& model_path,
             const std::string& prompt,
             uint32_t max_tokens,
+            const std::string& requested_backend,
+            bool warmup,
             bool json) {
+    if (requested_backend != "auto" && requested_backend != "cpu" && requested_backend != "gpu") {
+        std::string berr = "Invalid --backend value (expected auto|cpu|gpu): " + requested_backend;
+        if (json) {
+            printf("{\"ok\":false,\"error\":\"");
+            print_json_escaped(berr);
+            printf("\"}\n");
+        } else {
+            fprintf(stderr, "ERROR: %s\n", berr.c_str());
+        }
+        return 1;
+    }
+
     exynova::runtime::RuntimeEnvironment env;
-    auto ctx = exynova::runtime::create_runtime_context(env, false);
-    exynova::gpu::VulkanComputeBackend* vk =
-        (env.vulkan && env.vulkan->is_initialized()) ? env.vulkan.get() : nullptr;
+    exynova::gpu::VulkanComputeBackend* vk = nullptr;
+    if (requested_backend != "cpu") {
+        auto ctx = exynova::runtime::create_runtime_context(env, false);
+        (void)ctx;
+        if (env.vulkan && env.vulkan->is_initialized()) {
+            vk = env.vulkan.get();
+        }
+    }
+
+    if (requested_backend == "gpu" && vk == nullptr) {
+        const char* gerr = "Vulkan GPU backend explicitly requested (--backend gpu) but unavailable";
+        if (json) {
+            printf("{\"ok\":false,\"requested_backend\":\"gpu\",\"error\":\"%s\"}\n", gerr);
+        } else {
+            fprintf(stderr, "ERROR: %s\n", gerr);
+        }
+        return 1;
+    }
 
     exynova::llm::LlmEngine llm;
     std::string err;
+    auto t_load0 = std::chrono::steady_clock::now();
     if (!llm.load_exyllm_file(model_path, vk, &err)) {
         if (json) {
-            printf("{\"ok\":false,\"error\":\"%s\"}\n", err.c_str());
+            printf("{\"ok\":false,\"requested_backend\":\"%s\",\"error\":\"", requested_backend.c_str());
+            print_json_escaped(err);
+            printf("\"}\n");
         } else {
             fprintf(stderr, "ERROR loading %s: %s\n", model_path.c_str(), err.c_str());
         }
         return 1;
     }
+    auto t_load1 = std::chrono::steady_clock::now();
+    const double load_ms = std::chrono::duration<double, std::milli>(t_load1 - t_load0).count();
 
-    auto res = llm.generate(prompt, max_tokens, 0.0f);
+    const uint32_t prompt_tokens = static_cast<uint32_t>(llm.encode_prompt(prompt).size());
+
+    if (warmup) {
+        (void)llm.generate(prompt, 4, 0.0f);
+        llm.reset_kv_cache();
+    }
+
+    bool got_first_tok = false;
+    double ttft_ms = 0.0;
+    auto t_gen0 = std::chrono::steady_clock::now();
+    auto cb = [&](const std::string& piece, uint32_t /*step*/) -> bool {
+        if (!got_first_tok && !piece.empty()) {
+            got_first_tok = true;
+            auto t_first = std::chrono::steady_clock::now();
+            ttft_ms = std::chrono::duration<double, std::milli>(t_first - t_gen0).count();
+        }
+        return true;
+    };
+
+    auto res = llm.generate(prompt, max_tokens, 0.0f, cb);
+    if (!got_first_tok) {
+        ttft_ms = res.prefill_ms;
+    }
+
+    const double prefill_tok_s =
+        (prompt_tokens > 0 && res.prefill_ms > 0.0)
+            ? (static_cast<double>(prompt_tokens) * 1000.0 / res.prefill_ms)
+            : 0.0;
+    const double decode_tok_s = res.tokens_per_sec;
+    const double peak_rss_mb = current_peak_rss_mb();
+    const char* operator_placement =
+        res.used_vulkan_gpu ? "hybrid_vulkan_matvec_cpu_1d_attn" : "cpu_all_ops";
+
     if (json) {
-        printf("{\"ok\":true,\"used_vulkan_gpu\":%s,\"quant\":\"%s\",\"model_mb\":%.2f,"
-               "\"tokens_generated\":%u,\"prefill_ms\":%.2f,\"decode_ms\":%.2f,"
-               "\"tokens_per_sec\":%.2f,\"vocab\":%u,\"layers\":%u,\"qkv_bias\":%s,\"text\":\"",
+        printf("{\"ok\":true,\"requested_backend\":\"%s\",\"used_vulkan_gpu\":%s,"
+               "\"operator_placement\":\"%s\",\"warm_start\":%s,"
+               "\"quant\":\"%s\",\"model_mb\":%.2f,\"load_ms\":%.2f,"
+               "\"prompt_tokens\":%u,\"tokens_generated\":%u,"
+               "\"ttft_ms\":%.2f,\"prefill_ms\":%.2f,\"decode_ms\":%.2f,"
+               "\"prefill_tok_s\":%.2f,\"decode_tok_s\":%.2f,"
+               "\"tokens_per_sec\":%.2f,\"peak_rss_mb\":%.2f,"
+               "\"vocab\":%u,\"layers\":%u,\"qkv_bias\":%s,\"text\":\"",
+               requested_backend.c_str(),
                res.used_vulkan_gpu ? "true" : "false",
+               operator_placement,
+               warmup ? "true" : "false",
                res.quant_name.c_str(),
                static_cast<double>(res.model_bytes) / (1024.0 * 1024.0),
-               res.tokens_generated, res.prefill_ms, res.decode_ms, res.tokens_per_sec,
-               llm.config().vocab_size, llm.config().n_layers,
+               load_ms,
+               prompt_tokens,
+               res.tokens_generated,
+               ttft_ms,
+               res.prefill_ms,
+               res.decode_ms,
+               prefill_tok_s,
+               decode_tok_s,
+               res.tokens_per_sec,
+               peak_rss_mb,
+               llm.config().vocab_size,
+               llm.config().n_layers,
                llm.config().has_qkv_bias ? "true" : "false");
-        for (unsigned char c : res.text) {
-            if (c == '"') printf("\\\"");
-            else if (c == '\\') printf("\\\\");
-            else if (c == '\n') printf("\\n");
-            else if (c == '\r') printf("\\r");
-            else if (c == '\t') printf("\\t");
-            else if (c >= 0x20) putchar(c);
-        }
+        print_json_escaped(res.text);
         printf("\"}\n");
     } else {
-        printf("LLM [%s] GPU=%s | %.2f tok/s | prefill=%.1f ms decode=%.1f ms | %u toks\n%s\n",
-               res.quant_name.c_str(), res.used_vulkan_gpu ? "Vulkan" : "CPU",
-               res.tokens_per_sec, res.prefill_ms, res.decode_ms, res.tokens_generated,
-               res.text.c_str());
+        printf("LLM [%s] req=%s placement=%s warm=%s | load=%.1f ms ttft=%.1f ms | "
+               "prefill=%.1f ms (%.2f tok/s, %u ptok) decode=%.1f ms (%.2f tok/s, %u gtok) | rss=%.1f MiB\n%s\n",
+               res.quant_name.c_str(), requested_backend.c_str(), operator_placement,
+               warmup ? "yes" : "no", load_ms, ttft_ms,
+               res.prefill_ms, prefill_tok_s, prompt_tokens,
+               res.decode_ms, decode_tok_s, res.tokens_generated,
+               peak_rss_mb, res.text.c_str());
     }
     return 0;
 }
@@ -356,8 +488,60 @@ int main(int argc, char** argv) {
     }
     std::string cmd = argv[1];
     bool json = false;
+    bool warmup = false;
+    std::string backend = "auto";
     uint32_t dim = 256;
     int iters = 10;
+
+    if (cmd == "llm") {
+        std::vector<std::string> pos;
+        std::string prompt_file;
+        for (int i = 2; i < argc; ++i) {
+            std::string a = argv[i];
+            if (a == "--json") {
+                json = true;
+            } else if (a == "--warmup") {
+                warmup = true;
+            } else if (a == "--backend" && i + 1 < argc) {
+                backend = argv[++i];
+            } else if (a == "--prompt-file" && i + 1 < argc) {
+                prompt_file = argv[++i];
+            } else {
+                pos.push_back(a);
+            }
+        }
+        if (pos.empty()) {
+            print_usage();
+            return 1;
+        }
+        const std::string model_path = pos[0];
+        std::string prompt;
+        size_t max_tok_idx = 1;
+        if (!prompt_file.empty()) {
+            std::ifstream pfs(prompt_file, std::ios::binary);
+            if (!pfs) {
+                fprintf(stderr, "ERROR opening prompt file: %s\n", prompt_file.c_str());
+                return 1;
+            }
+            prompt.assign((std::istreambuf_iterator<char>(pfs)), std::istreambuf_iterator<char>());
+        } else if (pos.size() >= 2) {
+            prompt = pos[1];
+            max_tok_idx = 2;
+        } else {
+            print_usage();
+            return 1;
+        }
+        uint32_t max_toks = 32;
+        if (pos.size() > max_tok_idx) {
+            try {
+                max_toks = static_cast<uint32_t>(std::stoul(pos[max_tok_idx]));
+            } catch (...) {
+                max_toks = 32;
+            }
+        }
+        return cmd_llm(model_path, prompt, max_toks, backend, warmup, json);
+    }
+
     for (int i = 2; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--json") json = true;
@@ -374,24 +558,6 @@ int main(int argc, char** argv) {
         return cmd_run(argv[2], argc >= 4 ? parse_mode(argv[3]) : exynova::ExecutionMode::AUTO);
     }
     if (cmd == "bench") return cmd_bench(dim, iters, json);
-    if (cmd == "llm" && argc >= 4) {
-        std::string prompt = argv[3];
-        int next_idx = 4;
-        if (prompt == "--prompt-file" && argc >= 5) {
-            std::ifstream pfs(argv[4], std::ios::binary);
-            prompt.assign((std::istreambuf_iterator<char>(pfs)), std::istreambuf_iterator<char>());
-            next_idx = 5;
-        }
-        uint32_t max_toks = 32;
-        if (argc > next_idx && std::string(argv[next_idx]) != "--json") {
-            try {
-                max_toks = static_cast<uint32_t>(std::stoul(argv[next_idx]));
-            } catch (...) {
-                max_toks = 32;
-            }
-        }
-        return cmd_llm(argv[2], prompt, max_toks, json);
-    }
 
     print_usage();
     return 1;

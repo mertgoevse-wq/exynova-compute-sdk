@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://exynova.local/contracts/v1/checkpoint.schema.json",
+  "title": "ExyNova Agent Checkpoint & Handoff v1",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "checkpoint_id",
+    "session_id",
+    "agent_state",
+    "step_index",
+    "message_count",
+    "budget_used",
+    "created_at"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schema_version": { "type": "string", "enum": ["1.0.0"] },
+    "checkpoint_id": { "type": "string", "minLength": 1 },
+    "session_id": { "type": "string", "minLength": 1 },
+    "parent_checkpoint_id": { "type": ["string", "null"] },
+    "agent_state": {
+      "type": "string",
+      "enum": ["idle", "running", "paused", "awaiting_approval", "completed", "failed", "cancelled"]
+    },
+    "step_index": { "type": "integer", "minimum": 0 },
+    "message_count": { "type": "integer", "minimum": 0 },
+    "git_head": { "type": "string" },
+    "git_dirty_files": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "budget_used": {
+      "type": "object",
+      "required": ["tokens", "cost_usd", "tool_calls"],
+      "properties": {
+        "tokens": { "type": "integer", "minimum": 0 },
+        "cost_usd": { "type": "number", "minimum": 0 },
+        "tool_calls": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "pending_approval": { "type": ["object", "null"] },
+    "created_at": { "type": "string", "minLength": 10 }
+  }
+}

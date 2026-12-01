@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://exynova.local/contracts/v1/provider_profile.schema.json",
+  "title": "ExyNova Provider & Model Routing Profile v1",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "provider_id",
+    "protocol",
+    "auth_modes",
+    "capabilities",
+    "privacy_tier",
+    "verification_status"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schema_version": { "type": "string", "enum": ["1.0.0"] },
+    "provider_id": { "type": "string", "minLength": 1 },
+    "protocol": {
+      "type": "string",
+      "enum": [
+        "openai_chat",
+        "openai_responses",
+        "anthropic_messages",
+        "gemini_generate_content",
+        "exynova_native",
+        "llamacpp_server",
+        "custom_http"
+      ]
+    },
+    "base_url": { "type": "string" },
+    "auth_modes": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "enum": ["none", "api_key", "bearer_token", "oauth_pkce"]
+      }
+    },
+    "capabilities": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "privacy_tier": {
+      "type": "string",
+      "enum": ["local_offline", "private_vpc_selfhosted", "cloud_standard", "cloud_zero_retention"]
+    },
+    "verification_status": {
+      "type": "string",
+      "enum": [
+        "VERIFIED",
+        "PARTIALLY_VERIFIED",
+        "EXPERIMENTAL",
+        "UNSUPPORTED",
+        "BLOCKED",
+        "NOT_TESTED"
+      ]
+    },
+    "dynamic_score": { "type": "number", "minimum": 0, "maximum": 100 }
+  }
+}

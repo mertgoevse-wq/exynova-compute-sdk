@@ -1,0 +1,308 @@
+{
+  "schema_version": "1.0.0",
+  "updated_at": "2026-12-01T17:51:30+01:00",
+  "tasks": [
+    {
+      "id": "TASK-000",
+      "phase": "Phase 0",
+      "description": "Forensischer Projekt-, Sicherheits-, Provider- und Hardware-Wahrheitsaudit inkl. contracts/v1/",
+      "status": "in_progress",
+      "priority": "P0",
+      "dependencies": [],
+      "owner_agent": "Principal Engineer + Phase0 Auditors",
+      "acceptance_criteria": [
+        "4 Audit-/Recherche-Subagenten abgeschlossen",
+        "exynova_cli Ablation (CPU vs GPU, TTFT, Prefill/Decode, RSS) kompiliert und auf Host + A56 ausgeführt",
+        "7 JSON-Schemas + Validator + Sicherheitstests bestanden",
+        "SSOT-Dokumente und offene Entscheidungen 001-003 gespeichert"
+      ],
+      "test_evidence": [
+        "ctest --test-dir build-host -C Release: 6/6 PASS",
+        "exynova-kernels ctest: 3/3 PASS"
+      ],
+      "affected_files": [
+        "tools/exynova_cli.cpp",
+        "tools/phase0_hardware_audit.py",
+        "contracts/v1/",
+        "tests/test_phase0_contracts.py"
+      ],
+      "blockers": [],
+      "next_step": "Phase-0-Hardware-Audit-Ergebnisse einpflegen, finale Tests bestehen und lokalen Checkpoint-Commit erstellen."
+    },
+    {
+      "id": "TASK-001",
+      "phase": "Phase 1",
+      "description": "ExyNova Core Minimal-Harness (16-Schritte Agent Loop, Streaming, Tools, SQLite Sessions & Checkpoints)",
+      "status": "planned",
+      "priority": "P0",
+      "dependencies": ["TASK-000"],
+      "owner_agent": "Compiler & Runtime",
+      "acceptance_criteria": [
+        "read_file, list_files, search, patch_file, run_tests mit Sandbox-Pfadprüfung aktiv",
+        "Duplicate-Tool-Call & Loop-Detection sowie Cancellation funktional",
+        "Agent löst eigenständig eine echte Coding-Aufgabe und belegt sie durch bestandenen Test"
+      ],
+      "test_evidence": [],
+      "affected_files": [
+        "harness/core/",
+        "harness/agent_loop/",
+        "tools/coding/"
+      ],
+      "blockers": ["Offene Architekturentscheidung DEC-001"],
+      "next_step": "Nach Nutzerantwort zu DEC-001/002 Core-Verzeichnis anlegen und Agent Loop implementieren."
+    },
+    {
+      "id": "TASK-002",
+      "phase": "Phase 2",
+      "description": "Universelle Provider Engine, OS Credential Store, Adaptive Router & Konnektivitätstest",
+      "status": "planned",
+      "priority": "P0",
+      "dependencies": ["TASK-001"],
+      "owner_agent": "Compiler & Runtime",
+      "acceptance_criteria": [
+        "Adapter für OpenAI Chat/Responses, Anthropic, Gemini, OpenRouter (+ PKCE), BluesMinds, NIM, HF, Custom HTTP",
+        "Live-Probes gegen konfigurierte Endpunkte (mit klarer NOT_TESTED/BLOCKED-Trennung für AgentRouter 401)",
+        "Regelbasierter Router mit Budget- & Privacy-Tier-Prüfung getestet"
+      ],
+      "test_evidence": [],
+      "affected_files": [
+        "providers/adapters/",
+        "providers/auth/",
+        "harness/router/"
+      ],
+      "blockers": ["DEC-002"],
+      "next_step": "Provider-Vertragsadapter auf Basis von PROVIDER_MATRIX.md und DEC-002 bauen."
+    },
+    {
+      "id": "TASK-003",
+      "phase": "Phase 3",
+      "description": "ExyNova Code, Sandboxed Terminal, Artifact Manager, CLI (exynova) & abgesicherter localhost Server",
+      "status": "planned",
+      "priority": "P1",
+      "dependencies": ["TASK-002"],
+      "owner_agent": "Compiler & Runtime",
+      "acceptance_criteria": [
+        "exynova CLI (chat, code, run, doctor, bench, resume) lauffähig auf Windows/Linux/Termux",
+        "Localhost HTTP-Server mit Token, Origin-Check, Größenlimit und XSS-freiem Artifact Viewer",
+        "Security-Befunde aus windows/exynova_desktop.py geschlossen"
+      ],
+      "test_evidence": [],
+      "affected_files": [
+        "apps/cli/",
+        "api/",
+        "artifacts/",
+        "windows/exynova_desktop.py"
+      ],
+      "blockers": [],
+      "next_step": "Abgesicherte HTTP-Schicht und CLI-Subcommands auf Basis von Phase 1–2 aufsetzen."
+    },
+    {
+      "id": "TASK-004",
+      "phase": "Phase 4",
+      "description": "Lokale Inferenz-Erweiterung: llama.cpp / GGUF Adapter, Qwen3.5-4B Validierung & Vulkan Batched Prefill",
+      "status": "planned",
+      "priority": "P1",
+      "dependencies": ["TASK-002"],
+      "owner_agent": "GPU & Vulkan Engineering",
+      "acceptance_criteria": [
+        "GGUF-Adapter parallel zu ExyNova LlmEngine v3 integriert",
+        "Qwen3.5-4B (Gated DeltaNet + Partial M-RoPE + Vision) Pfad verifiziert (kein stiller Fallback)",
+        "Reproduzierbarer Host + A56 Geschwindigkeits- & Logit-Vergleich dokumentiert"
+      ],
+      "test_evidence": [],
+      "affected_files": [
+        "inference/gguf/",
+        "inference/native/",
+        "backends/vulkan/"
+      ],
+      "blockers": [],
+      "next_step": "llama.cpp Server/CLI-Bridge testen und Vulkan batched prefill + GPU-RMSNorm/RoPE-Pfade evaluieren."
+    },
+    {
+      "id": "TASK-005",
+      "phase": "Phase 5",
+      "description": "Vereinheitlichung Android Lab v7 & Windows Desktop (Simple/Pro/Swarm) + Chart-Fix",
+      "status": "planned",
+      "priority": "P1",
+      "dependencies": ["TASK-003", "TASK-004"],
+      "owner_agent": "Compiler & Runtime",
+      "acceptance_criteria": [
+        "tools/generate_benchmark_charts.py ohne hardcoded Fallback-Messwerte repariert",
+        "Skills zwischen skills/builtin_skills.json und Android MainActivity vereinheitlicht",
+        "Android Intent/Download SHA-256 & Desktop XSS/Path-Traversal geschlossen; APK + Desktop Smoke-Test bestanden"
+      ],
+      "test_evidence": [],
+      "affected_files": [
+        "android/src/com/exynova/lab/",
+        "sdk/src/exynova_jni.cpp",
+        "windows/exynova_desktop.py",
+        "tools/generate_benchmark_charts.py"
+      ],
+      "blockers": [],
+      "next_step": "Sofortiger Fix von generate_benchmark_charts.py und Anbindung beider UIs an das einheitliche Core-Protokoll."
+    },
+    {
+      "id": "TASK-006",
+      "phase": "Phase 6",
+      "description": "9-Ebenen SQLite+FTS5 Gedächtnis, SKILL.md Importer, MCP Client/Server & ACP-Schnittstelle",
+      "status": "planned",
+      "priority": "P1",
+      "dependencies": ["TASK-003"],
+      "owner_agent": "Compiler & Runtime",
+      "acceptance_criteria": [
+        "SQLite+FTS5 Wissens-/Fehler-/Präferenzspeicher aktiv",
+        "Externer SKILL.md-Skill importiert und ausgeführt",
+        "Echter MCP-Server (inkl. TradeOra read-only Test oder Filesystem/Git MCP) produktiv genutzt"
+      ],
+      "test_evidence": [],
+      "affected_files": [
+        "memory/",
+        "extensions/skills/",
+        "extensions/mcp/"
+      ],
+      "blockers": [],
+      "next_step": "SQLite-Gedächtnisschicht und SKILL.md-Parser ohne Dritt-GPL-Abhängigkeiten aufbauen."
+    },
+    {
+      "id": "TASK-007",
+      "phase": "Phase 7",
+      "description": "ExyNova Swarm Multi-Agenten-Orchestrierung, Verifier & Git-Worktree-Isolation",
+      "status": "planned",
+      "priority": "P2",
+      "dependencies": ["TASK-003", "TASK-006"],
+      "owner_agent": "Compiler & Runtime",
+      "acceptance_criteria": [
+        "Orchestrator verteilt >=2 parallele Worker in getrennte Git-Worktrees",
+        "Unabhängiger Verifier prüft Diffs und Tests vor Merge"
+      ],
+      "test_evidence": [],
+      "affected_files": [
+        "harness/orchestrator/",
+        "harness/swarm/"
+      ],
+      "blockers": [],
+      "next_step": "Auf Phase-1-Core und Task-Board aufbauen."
+    },
+    {
+      "id": "TASK-008",
+      "phase": "Phase 8",
+      "description": "Universal Vision Bridge, FFmpeg Videoanalyse & Observe-Act-Verify Gerätebedienung",
+      "status": "planned",
+      "priority": "P2",
+      "dependencies": ["TASK-005"],
+      "owner_agent": "Hardware Reconnaissance",
+      "acceptance_criteria": [
+        "Kontrollierter autorisierter UI-Test auf A56 / Windows Desktop verifiziert",
+        "FFmpeg-Keyframe-Extraktion + Zeitstempel-Analyse reproduzierbar"
+      ],
+      "test_evidence": [],
+      "affected_files": [
+        "tools/vision/",
+        "tools/browser/"
+      ],
+      "blockers": [],
+      "next_step": "ADB UI-Automator / Windows UIA Adapter unter Berechtigungs-Gate designen."
+    },
+    {
+      "id": "TASK-009",
+      "phase": "Phase 9",
+      "description": "ExyNova Studio: Agentic MIDI, lizenzfreie 24-Bit WAV Stems für FL Studio & Harmonora-Bridge",
+      "status": "planned",
+      "priority": "P2",
+      "dependencies": ["TASK-003", "TASK-006"],
+      "owner_agent": "Testing & Benchmarking",
+      "acceptance_criteria": [
+        "Echtes agentisch komponiertes Musikstück als Type-1 SMF .mid + 24-Bit WAV Stems gerendert",
+        "Null GPL/AGPL-Pakete im Studio-Stack; Interop mit Harmonora verifiziert"
+      ],
+      "test_evidence": [],
+      "affected_files": [
+        "tools/music/",
+        "integrations/harmonora/"
+      ],
+      "blockers": ["DEC-003"],
+      "next_step": "mido/symusic + TinySoundFont/wavio Pipeline entwerfen (kein FluidSynth/RubberBand-GPL)."
+    },
+    {
+      "id": "TASK-010",
+      "phase": "Phase 10",
+      "description": "Cross-Device Intelligence: Pairing Galaxy A56 <-> Dell Latitude <-> OnePlus 6T / Pi 400",
+      "status": "planned",
+      "priority": "P2",
+      "dependencies": ["TASK-005", "TASK-007"],
+      "owner_agent": "Hardware Reconnaissance",
+      "acceptance_criteria": [
+        "Token-/TLS-gesichertes Worker-Pairing im LAN/USB",
+        "Aufgabe vom Smartphone auf Host-Worker ausgeführt und Checkpoint zurücksynchronisiert"
+      ],
+      "test_evidence": [],
+      "affected_files": [
+        "workers/",
+        "api/"
+      ],
+      "blockers": [],
+      "next_step": "Nach Core-API und Mobile UI implementieren."
+    },
+    {
+      "id": "TASK-011",
+      "phase": "Phase 11",
+      "description": "ExyNova Research (arXiv/PubMed/Crossref/OpenAlex) & ExyNova Finance (TradeOra PAPER_ONLY Bridge)",
+      "status": "planned",
+      "priority": "P2",
+      "dependencies": ["TASK-006"],
+      "owner_agent": "Compiler & Runtime",
+      "acceptance_criteria": [
+        "Wissenschaftlicher Recherchebericht ausschließlich aus verifizierten Primärabrufen",
+        "TradeOra-Adapter auf PAPER_ONLY und Port 8765 MCP beschränkt (keine Broker-Orders)"
+      ],
+      "test_evidence": [],
+      "affected_files": [
+        "tools/research/",
+        "integrations/spreadwerk/"
+      ],
+      "blockers": ["DEC-003"],
+      "next_step": "Read-Only Research-Clients & TradeOra MCP-Bridge anbinden."
+    },
+    {
+      "id": "TASK-012",
+      "phase": "Phase 12",
+      "description": "ExyNova Bench, Model Arena, Secret-gefilterter Trajectory-Export (SFT/DPO) & Autotuning",
+      "status": "planned",
+      "priority": "P2",
+      "dependencies": ["TASK-004", "TASK-007"],
+      "owner_agent": "Testing & Benchmarking",
+      "acceptance_criteria": [
+        "Automatisierte Vorher/Nachher-Scores in ExyNova Bench",
+        "Redacted SFT/DPO JSONL-Datensatzexport geprüft"
+      ],
+      "test_evidence": [],
+      "affected_files": [
+        "benchmarks/",
+        "training/",
+        "harness/evaluator/"
+      ],
+      "blockers": [],
+      "next_step": "Trajectory-Logger mit redact_secrets() ab Phase 1 mitlaufen lassen."
+    },
+    {
+      "id": "TASK-013",
+      "phase": "Phase 13",
+      "description": "Release Engineering: Reproduzierbare Builds, Windows Installer, APK, Lizenz- & Security-Review",
+      "status": "planned",
+      "priority": "P3",
+      "dependencies": ["TASK-005", "TASK-012"],
+      "owner_agent": "Testing & Benchmarking",
+      "acceptance_criteria": [
+        "0 GPL/AGPL-Lizenzen, vollständige Security- & Regression-Suite grün",
+        "Reproduzierbare Pakete für Windows, Android & Linux CLI"
+      ],
+      "test_evidence": [],
+      "affected_files": [
+        "scripts/",
+        "docs/"
+      ],
+      "blockers": ["BLK-05 (physische NPU für eigene LLMs weiterhin vendorabhängig)"],
+      "next_step": "Nach Abschluss der Kernphasen 1–12."
+    }
+  ]
+}

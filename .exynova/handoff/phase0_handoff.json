@@ -1,0 +1,29 @@
+{
+  "schema_version": "1.0.0",
+  "phase": "Phase 0",
+  "created_at": "2026-12-01T17:54:00+01:00",
+  "auditors_completed": [
+    "Agent A & E (Compute, Qwen3.5 & Security Audit)",
+    "Agent B (Open-Source Harness & Ecosystem Research)",
+    "Agent C (Provider APIs, Auth & Companion Bridges)",
+    "Agent D, F & G (UX, Multimodal/Music & Bench Architecture)"
+  ],
+  "verified_metrics": {
+    "host_ctest": "6/6 PASS",
+    "exynova_kernels_ctest": "3/3 PASS",
+    "phase0_contracts_unittest": "7/7 PASS",
+    "device_vulkan_compute": "0 failure(s)",
+    "a56_qwen25_05b_q4_0_gpu_vs_cpu_speedup": 2.365,
+    "a56_smollm2_135m_q4_0_gpu_vs_cpu_speedup": 0.954,
+    "a56_battery_temp_delta_c": 0.0
+  },
+  "key_blockers_and_gaps": [
+    "BLK-05: Arbitrary custom LLMs on physical NPU /dev/vertex10 remain blocked by closed Samsung NCP v26 offline compiler",
+    "Qwen3.5-4B requires Gated DeltaNet, Partial M-RoPE, decoupled head_dim=256, and ViT (target via llama.cpp/GGUF in Phase 4)",
+    "AgentRouter returns HTTP 401 for non-Claude clients (honestly marked BLOCKED, no header spoofing)",
+    "tools/generate_benchmark_charts.py build_llm_chart has hardcoded fallback metrics (queued fix in TASK-005)",
+    "windows/exynova_desktop.py and MainActivity.java security hardening queued for Phase 3/5"
+  ],
+  "open_decisions": ["DEC-001", "DEC-002", "DEC-003"],
+  "next_entry_point": "Phase 1 (TASK-001): Build ExyNova Core 16-step agent loop + streaming + controlled tools + SQLite/JSONL checkpoints + E2E coding verification once user responds to DEC-001..003."
+}

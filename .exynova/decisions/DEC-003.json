@@ -1,0 +1,15 @@
+{
+  "id": "DEC-003",
+  "title": "Zusammenspiel mit deinen lokalen Projekten Harmonora (Musik) und TradeOra (Finanzen)",
+  "status": "OPEN",
+  "phase": "Phase 0",
+  "created_at": "2026-12-01T17:50:00+01:00",
+  "recommended": "A+C",
+  "options": {
+    "A": "Saubere Adapter-Brücken: ExyNova bleibt die zentrale KI-Steuerung und tauscht mit Harmonora Type-1 MIDI + 24-Bit WAV Stems (FL-Studio-kompatibel) sowie mit TradeOra reine PAPER_ONLY-Signale über dessen lokale API (Port 8765) aus.",
+    "B": "Alles direkt in eine einzige gemeinsame Codebasis/App zusammenführen.",
+    "C": "Klare Reihenfolge: Phase 1 bis 4 voller Fokus auf Agentenkern, Coding, Provider Engine & lokales Qwen; Harmonora-Musikstudio (Phase 9) und TradeOra-Finanzbrücke (Phase 11) danach gezielt andocken.",
+    "D": "Eigene Idee oder Kombination"
+  },
+  "resolution": null
+}

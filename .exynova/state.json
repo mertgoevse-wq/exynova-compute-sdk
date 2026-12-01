@@ -1,28 +1,30 @@
 {
-  "project": "ExyNova Compute SDK",
-  "updated_at": "2026-11-25T20:28:00+01:00",
+  "project": "ExyNova Universal Adaptive Agent Harness & Compute SDK",
+  "updated_at": "2026-12-01T17:54:00+01:00",
   "branch": "main",
-  "current_phase": "Phase 14 — Hardwareverifizierte Multi-Quant-LLMs (Q4_0/Q8_0/FP16), Flappy Bird 4-Modi AI, Lab v3 & Public exynova-kernels Launch",
+  "current_phase": "Phase 0 — Forensischer Audit, Hardwarewahrheit, contracts/v1 & Interviewrunde 1",
   "target_device": {
     "model": "SM-A566B",
     "soc": "Exynos 1580 (S5E8855 / erd8855)",
     "os": "Android 17 (SDK 37)",
+    "kernel": "6.6.127",
     "adb_status": "connected_authorized"
   },
   "build_status": {
     "host_release": "PASS (6/6 CTest suites)",
-    "android_arm64_release": "PASS",
-    "android_apk": "PASS (ExyNovaHardwareLab-debug.apk v3, 8.50 MB)",
+    "android_arm64_cli": "PASS (exynova_cli pushed to /data/local/tmp)",
+    "android_apk": "PASS (v6 baseline 5a48836)",
     "exynova_kernels_standalone": "PASS (3/3 CTest suites)"
   },
   "test_status": {
-    "host_ctest": "PASS (6/6: test_vulkan_probe, test_cpu_ref, test_compiler_ir, test_sdk_e2e, test_llm_engine, flappy_bird_ai_bench)",
-    "spirv_val": "PASS (12/12 shaders)",
-    "device_vulkan_compute": "PASS (13/13 kernels including Q4_0 & FP16)",
-    "device_quant_bench_512": "PASS (Q4_0 46.37us 6.97x speedup, Q8_0 51.37us 6.29x, FP16 82.50us 3.92x)",
-    "device_hf_llm_tinystories15m_q4_0": "PASS (7.12 tok/s coherent BPE generation + 7.19ms NPU context)",
-    "device_flappy_4modes_50f": "PASS (NPU 6.40ms, NPU+GPU 9.94ms, GPU 6.07ms, GPU+NPU 9.89ms; 1 pipe cleared, 0 crashes)",
-    "device_enn_custom_targethw": "ENN_RET_FAILED(1) without vendor NCP v26 payload (SRIB .nnc verified 7.21ms ENN_RET_SUCCESS)"
+    "host_ctest": "PASS (6/6)",
+    "exynova_kernels_ctest": "PASS (3/3)",
+    "phase0_contracts_unittest": "PASS (7/7)",
+    "device_vulkan_compute": "PASS (0 failure(s))",
+    "device_ablation_smollm2_135m_q4_0": "PASS (CPU 7.56 tok/s vs GPU Hybrid 7.21 tok/s, 0.954x, exact_match=true)",
+    "device_ablation_qwen25_05b_q4_0": "PASS (CPU 2.19 tok/s vs GPU Hybrid 5.18 tok/s, 2.365x, ttft 3706ms vs 9160ms, exact_match=true)",
+    "device_battery_temp_delta_c": 0.0
   },
+  "open_decisions": ["DEC-001", "DEC-002", "DEC-003"],
   "public_kernel_repo": "https://github.com/mertgoevse-wq/exynova-kernels"
 }

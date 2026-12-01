@@ -13,7 +13,9 @@ This repository (`ExyNova`) develops an open-source heterogeneous compute SDK & 
   - Always run `python tools/compile_shaders.py` after editing any `.comp` shader to regenerate & `spirv-val` validate `backends/vulkan/generated/shaders_spv.h`.
 - **Android 15 SELinux:**
   - Store app-readable `.exyllm` / `.tok` / `.nnc` files under `/sdcard/Android/data/com.exynova.lab/files/` (not only `/data/local/tmp/`).
+- **Host Contract & Security Tests:**
+  - `python -m unittest discover -s tests -p "test_*.py" -v`
 - **Git & Public Hygiene:**
-  - NEVER commit device serials, `.apk`, `.keystore`, `.exyllm`, `.tok`, `.nnc`, `.png`, or `local_artifacts/`.
+  - NEVER commit device serials, API keys, `.apk`, `.keystore`, `.exyllm`, `.tok`, `.nnc`, `.png`, `.exynova/sessions/`, `.exynova/checkpoints/`, `.exynova/events.jsonl`, or `local_artifacts/`.
   - Public mirror repo lives at `C:\Users\Win11 Pro\Projects\exynova-kernels` -> `https://github.com/mertgoevse-wq/exynova-kernels`.
-  - See `HANDOFF_CONTEXT.md` for live benchmarks, hardware findings, and exact next steps.
+  - See `AGENTS.md`, `PROJECT_STATE.md`, and `HANDOFF_CONTEXT.md` for canonical SSOT docs, verified hardware truth, and current tasks.

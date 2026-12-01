@@ -29,3 +29,9 @@ _spv_*.txt
 *.exyllm
 *.tok
 local.properties
+.exynova/sessions/
+.exynova/checkpoints/
+.exynova/events.jsonl
+.exynova/artifacts/
+.exynova/benchmarks/*.raw.json
+.exynova/**/_tmp_*
