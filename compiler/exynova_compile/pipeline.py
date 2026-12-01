@@ -44,6 +44,36 @@ class CompileResult:
     stats: dict[str, object]
 
 
+def _result_stats(
+    *,
+    source_kind: str,
+    spec: ModelSpec,
+    quant: dict,
+    core_bytes: bytes,
+    tok_bytes: bytes,
+    write_info: dict,
+    plan: ExecutionPlan,
+    npu_segments: list[NpuSegment],
+    notes: list[str],
+    compression_ratio: float | None,
+) -> dict:
+    return {
+        "source_kind": source_kind,
+        "architecture": spec.architecture,
+        "parameters": _model_parameters(spec),
+        "quant": quant,
+        "core_bytes": len(core_bytes),
+        "tokenizer_bytes": len(tok_bytes),
+        "output_bytes": write_info["bytes"],
+        "sha256": write_info["sha256"],
+        "compression_ratio": compression_ratio,
+        "npu_status": plan.npu_status,
+        "npu_segments": len(npu_segments),
+        "segments": len(plan.segments),
+        "notes": notes,
+    }
+
+
 def _utc_now() -> str:
     epoch = os.environ.get("SOURCE_DATE_EPOCH")
     if epoch:
@@ -300,21 +330,18 @@ def compile_model(
         if tok[:4] != b"ETOK":
             raise CompileError("TOK section has no ETOK magic")
 
-    stats = {
-        "source_kind": kind,
-        "architecture": spec.architecture,
-        "parameters": _model_parameters(spec),
-        "quant": policy.describe(),
-        "core_bytes": len(core_bytes),
-        "tokenizer_bytes": len(tok_bytes),
-        "output_bytes": write_info["bytes"],
-        "sha256": write_info["sha256"],
-        "compression_ratio": (source_bytes / write_info["bytes"]) if source_bytes else None,
-        "npu_status": plan.npu_status,
-        "npu_segments": len(npu_segments),
-        "segments": len(plan.segments),
-        "notes": model.notes,
-    }
+    stats = _result_stats(
+        source_kind=kind,
+        spec=spec,
+        quant=policy.describe(),
+        core_bytes=core_bytes,
+        tok_bytes=tok_bytes,
+        write_info=write_info,
+        plan=plan,
+        npu_segments=npu_segments,
+        notes=model.notes,
+        compression_ratio=(source_bytes / write_info["bytes"]) if source_bytes else None,
+    )
     return CompileResult(out, info, manifest, plan, graph, spec, stats)
 
 
@@ -438,21 +465,18 @@ def repack_v3(
     info = read_container(out, verify=verify)
     if verify and not info.verified:
         raise CompileError(f"container verification failed: {info.problems}")
-    stats = {
-        "source_kind": "exyllm-v3",
-        "architecture": "llama",
-        "parameters": _model_parameters(spec),
-        "quant": {"actual_body": cfg.quant.value, "actual_head_q8": cfg.q8_head},
-        "core_bytes": len(data),
-        "tokenizer_bytes": len(tok_bytes),
-        "output_bytes": write_info["bytes"],
-        "sha256": write_info["sha256"],
-        "compression_ratio": None,
-        "npu_status": plan.npu_status,
-        "npu_segments": len(npu_segments),
-        "segments": len(plan.segments),
-        "notes": ["byte-identical object stream"],
-    }
+    stats = _result_stats(
+        source_kind="exyllm-v3",
+        spec=spec,
+        quant=policy.describe(),
+        core_bytes=data,
+        tok_bytes=tok_bytes,
+        write_info=write_info,
+        plan=plan,
+        npu_segments=npu_segments,
+        notes=["byte-identical object stream"],
+        compression_ratio=None,
+    )
     return CompileResult(out, info, manifest, plan, graph, spec, stats)
 
 

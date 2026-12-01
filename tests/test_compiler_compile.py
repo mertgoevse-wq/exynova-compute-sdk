@@ -69,7 +69,14 @@ def _write_safetensors(path: Path, tensors: dict[str, np.ndarray]) -> None:
             f.write(blob)
 
 
-def build_tiny_hf(directory: Path, seed: int = 1234, *, tie: bool = False, include_head: bool = True) -> Path:
+def build_tiny_hf(
+    directory: Path,
+    seed: int = 1234,
+    *,
+    tie: bool = False,
+    include_head: bool = True,
+    omit_tie: bool = False,
+) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(seed)
     weights = {
@@ -90,27 +97,26 @@ def build_tiny_hf(directory: Path, seed: int = 1234, *, tie: bool = False, inclu
         weights[f"{p}.mlp.gate_proj.weight"] = rng.normal(0, 0.05, (HIDDEN, DIM))
         weights[f"{p}.mlp.up_proj.weight"] = rng.normal(0, 0.05, (HIDDEN, DIM))
         weights[f"{p}.mlp.down_proj.weight"] = rng.normal(0, 0.05, (DIM, HIDDEN))
-    (directory / "config.json").write_text(
-        json.dumps(
-            {
-                "architectures": ["LlamaForCausalLM"],
-                "model_type": "llama",
-                "hidden_size": DIM,
-                "intermediate_size": HIDDEN,
-                "num_hidden_layers": LAYERS,
-                "num_attention_heads": HEADS,
-                "num_key_value_heads": KV_HEADS,
-                "vocab_size": VOCAB,
-                "max_position_embeddings": SEQ,
-                "rms_norm_eps": 1e-5,
-                "rope_theta": 10000.0,
-                "hidden_act": "silu",
-                "bos_token_id": 1,
-                "eos_token_id": 2,
-                "tie_word_embeddings": tie,
-            }
-        )
-    )
+    config = {
+        "architectures": ["LlamaForCausalLM"],
+        "model_type": "llama",
+        "hidden_size": DIM,
+        "intermediate_size": HIDDEN,
+        "num_hidden_layers": LAYERS,
+        "num_attention_heads": HEADS,
+        "num_key_value_heads": KV_HEADS,
+        "vocab_size": VOCAB,
+        "max_position_embeddings": SEQ,
+        "rms_norm_eps": 1e-5,
+        "rope_theta": 10000.0,
+        "hidden_act": "silu",
+        "bos_token_id": 1,
+        "eos_token_id": 2,
+        "tie_word_embeddings": tie,
+    }
+    if omit_tie:
+        config.pop("tie_word_embeddings")
+    (directory / "config.json").write_text(json.dumps(config))
     vocab_map = {f"<{i}>": i for i in range(VOCAB)}
     (directory / "tokenizer.json").write_text(
         json.dumps({"model": {"type": "BPE", "vocab": vocab_map, "merges": []}})
@@ -233,9 +239,27 @@ class CompilerTest(unittest.TestCase):
         # Tiny output widths (< 1536) must use the generic kernel, not Tiled4.
         self.assertIn("matvec_q4_0", kernels)
         self.assertNotIn("matvec_q4_0_tiled4", kernels)
-        self.assertIn("matvec_q4_0_batch", kernels)  # fused SwiGLU gate/up
+        self.assertIn("matvec_q4_0_batch", kernels)  # fused SwiGLU + QKV batch
         self.assertIn("matvec_q8_0", kernels)  # output head
-        self.assertFalse({"matvec_q8_0_2d", "matmul_f32"} & kernels)
+        self.assertFalse({"matvec_q8_0_2d", "matmul_f32_cpu"} & kernels)
+        nodes = {n["name"]: n for n in plan["nodes"]}
+        for name in ("L0.q_proj", "L0.k_proj", "L0.v_proj"):
+            self.assertEqual(nodes[name]["kernel"], "matvec_q4_0_batch")
+            self.assertEqual(nodes[name]["backend"], "GPU_VULKAN")
+        self.assertEqual(nodes["embed"]["backend"], "CPU_NEON")
+        self.assertEqual(nodes["embed"]["kernel"], "embed_lookup_f16")
+        self.assertFalse(plan["authoritative"])  # runtime chooses backend at load
+
+    def test_f32_plan_claims_the_real_gpu_matmul(self) -> None:
+        out = self.tmp / "tiny_f32.exyllm"
+        result = compile_model(self.source, out, quant="f32")
+        plan = result.manifest["plan"]
+        self.assertIn("matmul", plan["kernels"])
+        self.assertNotIn("matmul_f32_cpu", plan["kernels"])
+        matvecs = [n for n in plan["nodes"] if n["op"] in ("linear", "lm_head")]
+        self.assertTrue(matvecs)
+        self.assertTrue(all(n["backend"] == "GPU_VULKAN" for n in matvecs))
+        self.assertTrue(all(n["kernel"] == "matmul" for n in matvecs))
 
     def test_npu_status_is_explicit_not_faked(self) -> None:
         plan = self.result.manifest["plan"]
@@ -341,6 +365,14 @@ class CompilerTest(unittest.TestCase):
         broken = build_tiny_hf(self.tmp / "broken_hf", tie=False, include_head=False)
         with self.assertRaises(FrontendError):
             load_hf(broken)
+
+    def test_omitted_tie_flag_defaults_to_tied(self) -> None:
+        # HuggingFace's default is true; a missing key + missing head is valid.
+        inferred = build_tiny_hf(
+            self.tmp / "inferred_tie", include_head=False, omit_tie=True
+        )
+        model = load_hf(inferred)
+        self.assertTrue(model.spec.tie_embeddings)
 
     def test_repack_uses_actual_v3_quantization(self) -> None:
         hf = load_hf(self.source)

@@ -43,11 +43,6 @@ class Op(str, Enum):
     LM_HEAD = "lm_head"
 
 
-# Ops whose heavy work is a matrix-vector product and can therefore be placed on
-# the Vulkan backend (or a vendor NPU segment when one exists).
-MATVEC_OPS = frozenset({Op.LINEAR, Op.SWIGLU, Op.LM_HEAD})
-
-
 class DType(str, Enum):
     F32 = "f32"
     F16 = "f16"
@@ -304,13 +299,13 @@ class Graph:
                 t.quant = policy.lm_head
 
     def estimate_flops(self) -> int:
-        """Per-token FLOPs of the weight matvecs (attention scaling excluded).
+        """Per-token FLOPs of the weight matvecs plus one-position attention.
 
         A linear layer costs ``2 * tokens * in_features * out_features``.  The
         graph is compiled for one token, so ``tokens`` is the product of all
-        activation dimensions except the feature axis.  Attention score/value
-        work grows with the KV-cache length and is therefore not modelled as a
-        fixed per-token number.
+        activation dimensions except the feature axis.  Attention adds
+        ``4 * heads * head_dim`` for one query against one KV position; the
+        growing KV-cache cost is not modelled as a fixed per-token number.
         """
         total = 0
         for node in self.nodes:

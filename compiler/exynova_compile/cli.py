@@ -69,45 +69,8 @@ def _print_inspect(info: dict, json_out: bool) -> None:
         print("  problems  : " + "; ".join(info["problems"]))
 
 
-def _cmd_compile(args) -> int:
-    if args.from_exyllm:
-        result = repack_v3(
-            args.source,
-            args.output,
-            target=args.target,
-            mode=args.mode,
-            npu=args.npu,
-            npu_dir=args.npu_segments,
-            tokenizer_path=args.tokenizer,
-            name=args.name,
-            gpu=not args.no_gpu,
-            progress=(None if args.quiet else (lambda m: print(f"  · {m}", file=sys.stderr))),
-            verify=not args.no_verify,
-        )
-    else:
-        result = compile_model(
-            args.source,
-            args.output,
-            quant=args.quant,
-            target=args.target,
-            mode=args.mode,
-            npu=args.npu,
-            npu_dir=args.npu_segments,
-            max_seq_len=args.max_seq_len,
-            tokenizer_path=args.tokenizer,
-            name=args.name,
-            gpu=not args.no_gpu,
-            progress=(None if args.quiet else (lambda m: print(f"  · {m}", file=sys.stderr))),
-            verify=not args.no_verify,
-        )
-    _print_compile(result, args.json)
-    return 0
-
-
-def _cmd_repack(args) -> int:
-    result = repack_v3(
-        args.source,
-        args.output,
+def _run_compile(args, *, force_repack: bool) -> int:
+    common = dict(
         target=args.target,
         mode=args.mode,
         npu=args.npu,
@@ -118,8 +81,26 @@ def _cmd_repack(args) -> int:
         progress=(None if args.quiet else (lambda m: print(f"  · {m}", file=sys.stderr))),
         verify=not args.no_verify,
     )
+    if force_repack:
+        result = repack_v3(args.source, args.output, **common)
+    else:
+        result = compile_model(
+            args.source,
+            args.output,
+            quant=args.quant,
+            max_seq_len=args.max_seq_len,
+            **common,
+        )
     _print_compile(result, args.json)
     return 0
+
+
+def _cmd_compile(args) -> int:
+    return _run_compile(args, force_repack=args.from_exyllm)
+
+
+def _cmd_repack(args) -> int:
+    return _run_compile(args, force_repack=True)
 
 
 def _cmd_inspect(args) -> int:

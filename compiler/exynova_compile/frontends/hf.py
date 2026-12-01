@@ -258,8 +258,8 @@ def load_hf(
         alt_eos = int(eos_raw[1])
     elif eos == 2 and vocab_size > 151645:
         alt_eos = 151645
-    # ChatML models: stop on <|im_end|> if the tokenizer defines it.
-    tie = bool(cfg.get("tie_word_embeddings", False))
+    # HuggingFace's default is true; an omitted flag with no lm_head is tied.
+    tie = bool(cfg.get("tie_word_embeddings", True))
 
     inner = SafetensorsSource(directory)
     remap: dict[str, str] = {}

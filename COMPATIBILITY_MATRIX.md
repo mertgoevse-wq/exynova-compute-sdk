@@ -38,7 +38,7 @@ Alle untersuchten Repositories stehen unter **MIT** oder **Apache-2.0** (0 GPL/A
 
 | Quelle / Format | Unterstützte Varianten | Status | Einschränkung |
 |---|---|---|---|
-| **HuggingFace `safetensors`** | `llama`, `qwen2`, `mistral`, `smollm2`; BF16/F16/F32; sharded index; tied embeddings; Qwen2-QKV-Bias | `VERIFIED` (SmolLM2-135M real; synthetische Fixtures) | nur Decoder-only + RMSNorm + RoPE + GQA + SwiGLU |
+| **HuggingFace `safetensors`** | `llama`, `qwen2`, `mistral`, `smollm2`; BF16/F16/F32; sharded index; tied embeddings; Qwen2-QKV-Bias | `VERIFIED` (SmolLM2-135M real; synthetische Fixtures) | nur Decoder-only + RMSNorm + RoPE + GQA + SwiGLU; `tokenizer.json` muss byte-level BPE sein (Unigram/WordPiece werden klar abgelehnt) |
 | **GGUF v2/v3** | Tensor-Typen F32/F16/BF16/Q8_0/Q4_0 | `IMPLEMENTED` (Dequant-Tests) | K-Quants (Q4_K/Q5_K/Q6_K) werden **explizit abgelehnt**; kein Qwen3-QK-Norm/MoE |
 | **`.exyllm v3`** | bestehende Native-Modelle | `VERIFIED` (`repack`, byte-identischer CORE) | Tokenizer muss als `.tok` mitgegeben werden, falls nicht eingebettet |
 | **`.exyllm v4`** | CORE + TOK + PLAN + `NPU0..9` + Manifest | `VERIFIED` (Host + SM-A566B Vulkan) | NPU-Payloads nur paketiert; Ausführung blockiert (BLK-05) |

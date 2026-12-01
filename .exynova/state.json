@@ -28,7 +28,7 @@
     "compiler_v4": "PASS (HF/GGUF -> eine .exyllm v4, repack v3, SHA-256/CRC32)"
   },
   "test_status": {
-    "python_unittest_all": "PASS (34/34, inkl. 17 Compiler-Tests inkl. GGUF-E2E/Repack)",
+    "python_unittest_all": "PASS (36/36, inkl. 19 Compiler-Tests inkl. GGUF-E2E/Repack/F32)",
     "rust_cargo_test": "PASS (8/8)",
     "host_ctest": "PASS (7/7)",
     "exynova_kernels_ctest": "PASS (3/3)",
@@ -36,7 +36,8 @@
     "device_ablation_qwen25_05b_q4_0": "PASS (CPU 2.12 vs GPU Hybrid 4.54 tok/s = 2.142x, exact_match=true)",
     "device_ablation_smollm2_135m_q4_0": "PASS (CPU 7.25 vs GPU Hybrid 6.84 tok/s = 0.943x, exact_match=true)",
     "device_exyllm_v4_smollm2_135m": "PASS (GPU 6.0-7.1 tok/s ueber 64-Token-Laeufe, TTFT 700-870ms, 274 MiB RSS; CPU 7.52 tok/s = 0.8-0.94x; 64 Token-IDs identisch zum Host; v3 6.3-9.1 unter thermischer Varianz)",
-    "device_battery_temp_delta_c": 0.2
+    "device_battery_temp_delta_c": 0.2,
+    "device_v4_package_sha256": "79677034206f91729d89de50785f582655258448267d1f15593387fcb65ff24a (host == A56)"
   },
   "resolved_decisions": [
     "DEC-001",

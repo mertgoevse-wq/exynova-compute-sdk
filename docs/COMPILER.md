@@ -56,19 +56,25 @@ with the runtime (32-value blocks, scales after packed data).
 
 ## 4. Execution plan
 
-The planner assigns real placement, not decoration:
+The plan is an **auditable report** (`authoritative=false`), not a runtime
+command: `LlmEngine` selects Vulkan/CPU when it loads the model. The report
+still names the kernels that dispatch actually uses:
 
 * matvec-heavy ops (`LINEAR`, `SWIGLU`, `LM_HEAD`) → `GPU_VULKAN` when the target
   has a Vulkan device, else `CPU_NEON`;
 * `RMSNORM`, `ROPE`, `ATTENTION`, `ADD`, `EMBED` → `CPU_NEON`
   (the engine's current hybrid placement);
-* kernel names mirror the runtime dispatch, not an idealised one: Q4_0 uses
-  `matvec_q4_0_tiled4` only when the output width is `M >= 1536`, otherwise
-  `matvec_q4_0`; fused gate/up use `matvec_q4_0_batch`; the Q8_0 head uses
-  `matvec_q8_0`; F32 has no Vulkan matvec and is placed on the CPU.
-* FLOPs are `2 · tokens · in_features · out_features`; attention score/value
-  work grows with the KV-cache and is not counted as a fixed per-token number.
-  SmolLM2-135M is **269.0 MFLOP/token**, not a tens-of-GFLOP figure.
+* Q4_0 uses `matvec_q4_0_tiled4` only when the output width is `M >= 1536`,
+  otherwise `matvec_q4_0`; QKV and fused gate/up use `matvec_q4_0_batch` /
+  `matvec_q8_0_batch` for Q4_0/Q8_0; F16 uses `matvec_f16`; F32 goes through
+  `VulkanComputeBackend::matmul` (`matmul`), not a fictitious CPU-only kernel.
+* the JSON manifest carries a per-node table (`nodes`: id, op, backend, kernel,
+  layer, flops) and per-segment `kernels`; the binary `EXEP` plan stores the
+  segment ranges and FLOPs used on device.
+* FLOPs are `2 · tokens · in_features · out_features`, plus one-position
+  attention (`4 · heads · head_dim`); growing KV-cache work is not modelled as a
+  fixed per-token number. SmolLM2-135M is **269.0 MFLOP/token**, not a
+  tens-of-GFLOP figure.
 
 `exynova_cli package <model>` prints and verifies the plan on device.
 
@@ -77,7 +83,7 @@ The planner assigns real placement, not decoration:
 | Check | Result |
 |---|---|
 | Synthetic HF model → v4 → numpy reference vs C++ runtime | identical greedy token IDs `[96,123,126,17,101,100]` |
-| SmolLM2-135M-Instruct (BF16, 30 layers) compile | 8 s, 148.52 MiB single file (from 256.60 MiB), 134,515,008 params, 363 plan nodes, 269.0 MFLOP/token |
+| SmolLM2-135M-Instruct (BF16, 30 layers) compile | 8 s, 148.61 MiB single file (from 256.60 MiB), 134,515,008 params, 363 plan nodes, 269.0 MFLOP/token |
 | Host CPU generation | 24 tokens, coherent text, 5.56 tok/s |
 | **Galaxy A56 GPU** | **6.0–7.1 tok/s** over repeated 64-token runs, TTFT 700–870 ms, load 1.27 s (incl. full SHA-256 verify), 274 MiB RSS |
 | Galaxy A56 CPU ablation | 7.52 tok/s → GPU/CPU **0.8–0.94×** (no GPU win at 135M) |
@@ -88,7 +94,7 @@ The planner assigns real placement, not decoration:
 | Reproducibility | `SOURCE_DATE_EPOCH` set → byte-identical packages |
 | GGUF end-to-end | fixture GGUF v3 (F32 tensors, tied head, BOS id 0) → compile → C++ parity |
 | Plan truth | FLOPs and kernels asserted in tests; repack quant flags asserted |
-| Python compiler tests | 17/17 PASS (`tests/test_compiler_compile.py`) |
+| Python compiler tests | 19/19 PASS (`tests/test_compiler_compile.py`) |
 | C++ v4 tests | 5/5 PASS (`tests/test_exyllm_v4.cpp`) |
 
 `GPU/CPU 0.8–0.94×` is reported honestly: for a 135M model with small matvecs
@@ -152,7 +158,10 @@ build-host/Release/exynova_cli package model.exyllm
   refuses those tensors instead of approximating.
 * Per-layer mixed quantization is not yet represented in the object stream
   (uniform body quant + FP16 embedding + Q8_0 head today).
-* The plan is advisory for placement: the runtime still chooses GPU when
-  available. A `--strict-plan` runtime mode is a future step.
+* The plan is explicitly advisory (`authoritative=false`): the runtime still
+  chooses GPU when available. A `--strict-plan` runtime mode that enforces the
+  recorded placement is a future step.
+* Tokenizers are byte-level BPE only; SentencePiece/Unigram/WordPiece checkpoints
+  are rejected with a clear message until runtime encoding support exists.
 * NPU codegen needs either a vendor NCP v26 compiler integration or a verified
   NCP emitter; until then NPU inference is `BLOCKED`, not simulated.

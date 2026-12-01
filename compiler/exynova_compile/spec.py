@@ -20,9 +20,6 @@ import numpy as np
 from .ir import DType, Graph, Op, Tensor
 from .quant import QUANT_IDS, QuantKind, QuantPolicy, encode_matrix, quantized_bytes
 
-SUPPORTED_ARCHITECTURES = ("llama", "qwen2", "mistral", "smollm2")
-
-
 class TensorSource(Protocol):
     """Random-access view over a checkpoint; reads one tensor at a time."""
 
@@ -155,13 +152,6 @@ def weight_quant_policy(spec: ModelSpec, policy: QuantPolicy) -> dict[str, Quant
         else:
             out[name] = policy.body
     return out
-
-
-def expected_shape(spec: ModelSpec, name: str) -> tuple[int, ...] | None:
-    for cand, shape, _role in canonical_order(spec):
-        if cand == name:
-            return shape
-    return None
 
 
 def build_graph(spec: ModelSpec, policy: QuantPolicy) -> Graph:

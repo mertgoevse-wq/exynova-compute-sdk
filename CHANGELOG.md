@@ -7,11 +7,11 @@
 - **`.exyllm v4` Runtime:** 40-Byte-Header, JSON-Manifest, Section-Tabelle, 4096-Alignment, SHA-256 über das Gesamtpaket, CRC32 je Sektion, Streaming-Load des `CORE`-Streams, eingebetteter `ETOK`-Tokenizer und binärer `EXEP`-Plan (`runtime/src/exyllm_package.cpp`, `sha256.cpp`).
 - **CLI:** `exynova_cli package <model>` (Plan + Integritätsprüfung), `llm --token-ids`, JSON-Felder `package_v4`, `plan`, `token_ids`, `npu_status`; `exynova compile` / `python tools/exynova_compile.py` (`compile|repack|inspect|verify`).
 - **NPU-Paketierung:** `--npu-segments DIR` mit `npu_segments.json`; ENNC/TFL3-Magic-Check, `NPU0…`-Sektionen, Plan-Status `packaged`, `--npu require` ohne Fake-Fallback.
-- **Tests:** `tests/test_compiler_compile.py` (17/17) inkl. HF/GGUF-End-to-End, Repack, Cross-Language-Parität, Plan-/FLOP-Wahrheit, Tamper-Erkennung und reproduzierbaren Builds; `test_exyllm_v4` (5/5).
+- **Tests:** `tests/test_compiler_compile.py` (19/19) inkl. HF/GGUF-End-to-End, Repack, Cross-Language-Parität, Plan-/FLOP-Wahrheit, Tamper-Erkennung und reproduzierbaren Builds; `test_exyllm_v4` (5/5).
 - **Dokumentation:** [`docs/COMPILER.md`](docs/COMPILER.md), ROADMAP Phase 3.5 + NPU-Track, `DEC-005`, aktualisierte SSOT-Matrizen.
 
 ### Verified
-- **SmolLM2-135M-Instruct** → **148,52 MiB** eine `.exyllm v4` (Quelle 256,60 MiB) in 8 s, SHA-256 `95f4de…f8d46b`, 134.515.008 Parameter; Host-CPU 5,6 tok/s; **A56 Vulkan 6,0–7,1 tok/s** (TTFT 700–870 ms, 274 MiB RSS); 64 Token-IDs identisch zum Host. GPU/CPU 0,8–0,94× – ehrlich als kein GPU-Vorteil bei 135M ausgewiesen.
+- **SmolLM2-135M-Instruct** → **148,61 MiB** eine `.exyllm v4` (Quelle 256,60 MiB) in 8 s, SHA-256 `796770…5ff24a`, 134.515.008 Parameter; Host-CPU 5,6 tok/s; **A56 Vulkan 6,0–7,1 tok/s** (TTFT 700–870 ms, 274 MiB RSS); 64 Token-IDs identisch zum Host. GPU/CPU 0,8–0,94× – ehrlich als kein GPU-Vorteil bei 135M ausgewiesen.
 - **NPU bleibt ehrlich blockiert:** Shell-`EnnInitialize` → `ENN_RET_FAILED (1)`, `/dev/vertex10 rw=NO`, NNAPI `0` Acceleratoren, kein NCP-v26-Compiler.
 
 ### Fixed
@@ -22,6 +22,10 @@
 - **NPU:** `--npu off` bettet keine Payloads ein und meldet `status=none`; >10 Segmente werden abgelehnt statt still abgeschnitten.
 - **GGUF:** End-to-End-Fixture mit Tensoren, Token-IDs 0 bleiben erhalten (kein `or 1/2`), Unigram/WordPiece-Tokenizer werden klar abgelehnt.
 - `from_hf_tokenizer_json` akzeptiert kleine Vokabulare (Fixture-Tests) statt sie fälschlich abzulehnen.
+- **F32-Plan (Audit 2):** F32-Matvecs laufen über `VulkanComputeBackend::matmul` und werden als `matmul`/`GPU_VULKAN` geplant statt fälschlich als CPU-only.
+- **Plan-Tabelle (Audit 2):** JSON-Manifest enthält pro Node (`nodes`: op, backend, kernel, layer, flops) und pro Segment (`kernels`); QKV nutzt für Q4_0/Q8_0 `matvec_q4_0_batch`/`matvec_q8_0_batch`. `plan.authoritative=false` benennt den Report explizit als Bericht, nicht als Runtime-Kommando.
+- **Tied-Head-Default (Audit 2):** fehlt `tie_word_embeddings` in der Config, gilt HFs Default `true`; nur ein explizites `false` ohne `lm_head` wird abgelehnt.
+- **Aufräumen (Audit 2):** ungenutzte Symbole (`MATVEC_OPS`, `SUPPORTED_ARCHITECTURES`, `expected_shape`) entfernt; CLI-Compile/Repack und Stats teilen sich je einen Pfad.
 - v4-Header von 36 auf 40 Byte korrigiert (`<4sIIIIQIII`), Section-Bounds-Fehler behoben.
 
 ## Unreleased / Phasen 0–3 & Vulkan Wave64 (`2026-12-01`)

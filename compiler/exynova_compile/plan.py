@@ -19,7 +19,7 @@ from .ir import Graph, Op
 from .quant import QuantKind
 
 # Quantizations the Vulkan backend has a real matvec kernel for.
-GPU_QUANTS = frozenset({QuantKind.Q4_0, QuantKind.Q8_0, QuantKind.F16})
+GPU_QUANTS = frozenset({QuantKind.Q4_0, QuantKind.Q8_0, QuantKind.F16, QuantKind.F32})
 
 BACKEND_ENUM = {
     "CPU_REFERENCE": 0,
@@ -107,6 +107,7 @@ class Segment:
     node_count: int
     flops: int
     layer: int
+    kernels: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -118,8 +119,11 @@ class ExecutionPlan:
     npu_status: str = "off"
     npu_reason: str = ""
     kernels: list[str] = field(default_factory=list)
+    nodes: list[dict] = field(default_factory=list)
     node_count: int = 0
     total_flops: int = 0
+    # The runtime selects Vulkan/CPU at load; this plan is an auditable report.
+    authoritative: bool = False
 
     def as_dict(self) -> dict[str, object]:
         counts = {"CPU_NEON": 0, "GPU_VULKAN": 0, "NPU_ENN": 0, "CPU_REFERENCE": 0}
@@ -128,6 +132,11 @@ class ExecutionPlan:
         return {
             "mode": self.mode,
             "target": self.target.as_dict(),
+            "authoritative": self.authoritative,
+            "authority_note": (
+                "placement report only: LlmEngine selects Vulkan/CPU when the model loads; "
+                "the plan records the kernels that dispatch actually uses"
+            ),
             "node_count": self.node_count,
             "segments": [
                 {
@@ -137,9 +146,11 @@ class ExecutionPlan:
                     "node_count": s.node_count,
                     "flops": s.flops,
                     "layer": s.layer,
+                    "kernels": s.kernels,
                 }
                 for s in self.segments
             ],
+            "nodes": self.nodes,
             "op_counts": counts,
             "total_flops_per_token": self.total_flops,
             "kernels": sorted(set(self.kernels)),
@@ -199,7 +210,8 @@ def _matvec_kernel(quant: QuantKind | None, rows: int, *, fused: bool = False) -
     if quant is QuantKind.F16:
         # The engine has a scalar F16 kernel only; gate/up are two launches.
         return "matvec_f16"
-    return "matmul_f32_cpu"
+    # F32 goes through VulkanComputeBackend::matmul when Vulkan is active.
+    return "matmul"
 
 
 def _kernel_for(graph: Graph, node, quant: QuantKind | None) -> str:
@@ -207,7 +219,12 @@ def _kernel_for(graph: Graph, node, quant: QuantKind | None) -> str:
         return "embed_lookup_f16" if quant is QuantKind.F16 else "embed_lookup_f32"
     if node.op in (Op.LINEAR, Op.LM_HEAD, Op.SWIGLU):
         rows = graph.tensors[node.outputs[0]].shape[-1]
-        return _matvec_kernel(quant, rows, fused=node.op is Op.SWIGLU)
+        # QKV is executed as one batched dispatch for Q4_0/Q8_0; F16/F32 loop
+        # individual matvecs, so they keep their scalar kernel names.
+        batched = node.op is Op.SWIGLU or (
+            bool(node.attrs.get("qkv")) and quant in (QuantKind.Q4_0, QuantKind.Q8_0)
+        )
+        return _matvec_kernel(quant, rows, fused=batched)
     return {
         Op.RMSNORM: "rmsnorm_cpu_f32",
         Op.ROPE: "rope_neox_cpu_f32",
@@ -261,17 +278,30 @@ def partition(
         raise ValueError("GPU execution requested but the target profile has no Vulkan device")
 
     backends: list[str] = []
+    node_kernels: list[list[str]] = []
     for node in graph.nodes:
         quant = _node_quant(graph, node) or quant_body
         is_matvec = node.op in (Op.LINEAR, Op.SWIGLU, Op.LM_HEAD, Op.EMBED)
-        # F32 has no Vulkan matvec kernel in this runtime; never claim GPU for it.
         gpu_capable = is_matvec and quant in GPU_QUANTS and node.op is not Op.EMBED
         backend = "GPU_VULKAN" if (gpu_ok and gpu_capable) else "CPU_NEON"
         node.backend = backend
         node.kernel = _kernel_for(graph, node, quant)
-        plan.kernels.append(node.kernel)
+        kernels = [node.kernel]
         if node.op is Op.SWIGLU:
-            plan.kernels.append("silu_f32" if backend == "GPU_VULKAN" else "silu_mul_cpu_f32")
+            kernels.append("silu_f32" if backend == "GPU_VULKAN" else "silu_mul_cpu_f32")
+        plan.kernels.extend(kernels)
+        node_kernels.append(kernels)
+        plan.nodes.append(
+            {
+                "id": node.node_id,
+                "name": node.name,
+                "op": node.op.value,
+                "backend": backend,
+                "kernel": node.kernel,
+                "layer": node.layer,
+                "flops": node.flops,
+            }
+        )
         backends.append(backend)
 
     start = 0
@@ -286,6 +316,7 @@ def partition(
                     node_count=i - start,
                     flops=sum(n.flops for n in nodes),
                     layer=nodes[0].layer if nodes else -1,
+                    kernels=sorted({k for idx in range(start, i) for k in node_kernels[idx]}),
                 )
             )
             start = i
