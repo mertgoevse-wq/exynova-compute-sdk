@@ -8,12 +8,14 @@ being silently approximated.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import math
 import struct
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable, Iterator, Protocol
+from typing import BinaryIO, Iterable, Iterator, Protocol
 
 import numpy as np
 
@@ -296,13 +298,14 @@ def build_graph(spec: ModelSpec, policy: QuantPolicy) -> Graph:
     return g
 
 
-def build_core_stream(
+def write_core_stream(
+    handle: BinaryIO,
     spec: ModelSpec,
     source: TensorSource,
     policy: QuantPolicy,
     on_progress=None,
-) -> tuple[bytes, dict[str, object]]:
-    """Emit the v3-compatible object stream consumed by ``LlmEngine``."""
+) -> dict[str, object]:
+    """Stream the v3-compatible object stream directly to ``handle`` tensor-by-tensor."""
     flags = 0
     if spec.has_qkv_bias:
         flags |= 1
@@ -331,9 +334,21 @@ def build_core_stream(
     else:
         raise ValueError(f"unsupported body quantization {body_quant}")
 
-    out = io.BytesIO()
-    out.write(b"ELLM")
-    out.write(
+    sha = hashlib.sha256()
+    crc = 0
+    total_bytes = 0
+
+    def emit(chunk: bytes) -> None:
+        nonlocal crc, total_bytes
+        if not chunk:
+            return
+        handle.write(chunk)
+        sha.update(chunk)
+        crc = zlib.crc32(chunk, crc)
+        total_bytes += len(chunk)
+
+    emit(b"ELLM")
+    emit(
         struct.pack(
             "<8I2f6I",
             3,
@@ -368,16 +383,16 @@ def build_core_stream(
         if role == "embedding":
             q = policy.embedding
             if q is QuantKind.F16:
-                out.write(np.ascontiguousarray(arr, dtype=np.float32).astype("<f2").tobytes())
+                emit(np.ascontiguousarray(arr, dtype=np.float32).astype("<f2").tobytes())
             else:
-                out.write(np.ascontiguousarray(arr, dtype=np.float32).tobytes())
+                emit(np.ascontiguousarray(arr, dtype=np.float32).tobytes())
         elif role == "lm_head":
-            out.write(encode_matrix(arr, head_quant))
+            emit(encode_matrix(arr, head_quant))
         elif role in ("norm", "bias"):
-            out.write(np.ascontiguousarray(arr, dtype=np.float32).tobytes())
+            emit(np.ascontiguousarray(arr, dtype=np.float32).tobytes())
         else:
-            out.write(encode_matrix(arr, body_quant))
-        written.append((name, out.tell(), role))
+            emit(encode_matrix(arr, body_quant))
+        written.append((name, total_bytes, role))
         if on_progress:
             on_progress(name, len(written))
 
@@ -387,13 +402,25 @@ def build_core_stream(
             + (" ..." if len(missing) > 8 else "")
         )
 
-    data = out.getvalue()
-    stats = {
-        "core_bytes": len(data),
+    return {
+        "core_bytes": total_bytes,
+        "core_sha256": sha.hexdigest(),
+        "core_crc32": crc & 0xFFFFFFFF,
         "body_quant": body_quant.value,
         "embedding_quant": policy.embedding.value,
         "lm_head_quant": head_quant.value,
         "flags": flags,
         "tensor_count": len(written),
     }
-    return data, stats
+
+
+def build_core_stream(
+    spec: ModelSpec,
+    source: TensorSource,
+    policy: QuantPolicy,
+    on_progress=None,
+) -> tuple[bytes, dict[str, object]]:
+    """In-memory convenience wrapper around :func:`write_core_stream`."""
+    out = io.BytesIO()
+    stats = write_core_stream(out, spec, source, policy, on_progress=on_progress)
+    return out.getvalue(), stats

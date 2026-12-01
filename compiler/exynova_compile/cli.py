@@ -33,7 +33,8 @@ def _print_compile(result, json_out: bool) -> None:
     print(f"  output       : {result.path} ({_human_bytes(s['output_bytes'])})")
     if s.get("compression_ratio"):
         print(f"  compression  : {s['compression_ratio']:.2f}x vs source")
-    print(f"  sha256       : {s['sha256']}")
+    print(f"  content sha  : {s['sha256']} (bytes before trailing digest)")
+    print(f"  file sha256  : {s['file_sha256']}")
     plan = result.plan
     gpu_nodes = sum(seg.node_count for seg in plan.segments if seg.backend == "GPU_VULKAN")
     cpu_nodes = sum(seg.node_count for seg in plan.segments if seg.backend != "GPU_VULKAN")
@@ -54,7 +55,8 @@ def _print_inspect(info: dict, json_out: bool) -> None:
     plan = info.get("plan", {})
     print(f"{info['path']}")
     print(f"  format    : {info['format']} v{info['version']}  ({_human_bytes(info['bytes'])})")
-    print(f"  sha256    : {info['sha256']}  verified={info['verified']}")
+    print(f"  content sha: {info['sha256']} (bytes before trailing digest)")
+    print(f"  file sha256: {info.get('file_sha256', '')}  verified={info['verified']}")
     print(f"  model     : {model.get('name')} ({model.get('architecture')}, {model.get('layers')} layers, "
           f"dim {model.get('dim')}, vocab {model.get('vocab_size')}, "
           f"{model.get('parameters', 0):,} params)")
@@ -130,6 +132,7 @@ def _cmd_verify(args) -> int:
         "ok": ok,
         "path": str(info.path),
         "sha256": info.sha256,
+        "file_sha256": info.file_sha256,
         "bytes": info.file_size,
         "problems": problems,
         "core": None
@@ -148,7 +151,8 @@ def _cmd_verify(args) -> int:
         print(json.dumps(payload, indent=2))
     else:
         print(f"{'OK' if ok else 'FAILED'}: {info.path}")
-        print(f"  sha256 {info.sha256}  ({_human_bytes(info.file_size)})")
+        print(f"  content sha {info.sha256}  (bytes before trailing digest)")
+        print(f"  file sha256 {info.file_sha256}  ({_human_bytes(info.file_size)})")
         if cfg:
             print(f"  core   v{cfg.version} {cfg.n_layers}x{cfg.dim} vocab {cfg.vocab_size} quant {cfg.quant.value}")
         for p in problems:

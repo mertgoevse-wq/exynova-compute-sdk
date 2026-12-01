@@ -28,7 +28,7 @@ The file contains:
 4. **`NPU0..NPU9`** — optional vendor-compiled `.nnc` payloads (see §6).
 5. **Manifest** — JSON metadata: source hash, architecture, quantization,
    tokenizer, graph summary, plan, per-section hashes, compiler version.
-6. **SHA-256** over the whole package + CRC32 per section.
+6. **Content SHA-256** over every byte before the trailing digest, plus a separately reported **file SHA-256** (prefix + digest) and CRC32 per section. The runtime verifies the content digest; `inspect` prints both so `sha256sum` works on the file.
 
 `CORE` is written last so the runtime streams it to `EOF-32` without copying the
 weights a second time.
@@ -38,7 +38,7 @@ weights a second time.
 | Source | Detection | Notes |
 |---|---|---|
 | HuggingFace directory | `config.json` + `*.safetensors` (sharded index supported) | BF16/F16/F32; `tie_word_embeddings`; Qwen2 QKV bias |
-| GGUF v2/v3 | `.gguf` | tensor dequant F32/F16/BF16/Q8_0/Q4_0; K-quants rejected explicitly |
+| GGUF v2/v3 | `.gguf` | tensor dequant F32/F16/BF16/Q4_0/Q5_0/Q8_0/Q4_K/Q6_K; Q4_K_M mixtures compile directly. Other K-quants are rejected explicitly |
 | Existing `.exyllm` v3 | `repack` | byte-identical object stream + embedded tokenizer |
 
 **Architectures:** RMSNorm + NeoX/half-split RoPE + grouped-query attention +
@@ -46,6 +46,12 @@ SwiGLU decoders (`llama`, `qwen2`, `mistral`, `smollm2`). Rejected explicitly:
 Qwen3 QK-norm, MoE, sliding-window attention, non-SwiGLU activations, RoPE
 scaling, custom `head_dim`. The compiler never drops an unsupported feature
 silently.
+
+GGUF tensors are read in ggml's `ne0`-fastest order. For `[out, in]` linear
+weights the flat bytes are already row-major HF order, so the loader reshapes
+with the reversed dims and must **not** transpose again. A non-square
+orientation regression test (`test_gguf_end_to_end`) guards this; the earlier
+Qwen2.5 gibberish was caused by exactly that extra transpose.
 
 ## 3. Quantization
 
@@ -88,23 +94,39 @@ still names the kernels that dispatch actually uses:
 |---|---|
 | Synthetic HF model → v4 → numpy reference vs C++ runtime | identical greedy token IDs `[96,123,126,17,101,100]` |
 | SmolLM2-135M-Instruct (BF16, 30 layers) compile | 8 s, 148.61 MiB single file (from 256.60 MiB), 134,515,008 params, 363 plan nodes, 269.0 MFLOP/token |
-| Host CPU generation | 24 tokens, coherent text, 5.56 tok/s |
-| **Galaxy A56 GPU** | **6.0–7.1 tok/s** over repeated 64-token runs, TTFT 700–870 ms, load 1.27 s (incl. full SHA-256 verify), 274 MiB RSS |
-| Galaxy A56 CPU ablation | 7.52 tok/s → GPU/CPU **0.8–0.94×** (no GPU win at 135M) |
+| Qwen2.5-0.5B-Instruct Q4_K_M GGUF → v4 | 36 s, 621.46 MiB (from 468.64 MiB), 494,032,768 unique params (tied output detected; stored tensor count 630,167,424), 291 nodes, 988.0 MFLOP/token; content SHA `1c0acb4…fe2a9`, file SHA `94f4e5f4…66078` |
+| Qwen2.5-1.5B-Instruct Q4_K_M GGUF → v4 | 60 s, 1.44 GiB (from 1.1 GiB), 1.54B params, 339 nodes, 3,087.3 MFLOP/token; content SHA `2ebbdbec…276de`, file SHA `e5eece2e…3a054` |
+| **Qwen2.5-3B-Instruct Q4_K_M GGUF → v4** | **2m37s**, **2.52 GiB** (from 1.96 GiB), 3.086B params, 435 nodes, 6,171.7 MFLOP/token; content SHA `d3ccd178…f0a05`, file SHA `f7ebb9de…c7a4cba` |
+| **Qwen2.5-7B-Instruct Q4_K_M (2 shards) → v4** | **~9 min**, **5.39 GiB** (4.68 GB source), 7,615,616,512 params, 339 nodes, 14,141.0 MFLOP/token; content SHA `50edd0dd…f1602`, file SHA `b8f440a0…04ea1` |
+| Host CPU generation | SmolLM2 24 tokens 5.56 tok/s; Qwen 0.5B 1.67; 1.5B 0.45; 3B 0.25; 7B 0.14 tok/s (4 tokens), all coherent |
+| **Galaxy A56 GPU, SmolLM2-135M** | **6.0–7.1 tok/s** over repeated 64-token runs, TTFT 700–870 ms, load 1.27 s (incl. full SHA-256 verify), 274 MiB RSS |
+| Galaxy A56 CPU ablation, SmolLM2-135M | 7.52 tok/s → GPU/CPU **0.8–0.94×** (no GPU win at 135M) |
+| **Galaxy A56 GPU, Qwen2.5-0.5B** | **6.36 tok/s** (32 tokens), TTFT 0.84 s, 737 MiB RSS |
+| Galaxy A56 CPU, Qwen2.5-0.5B | 1.83 tok/s → **3.5× GPU win** |
+| **Galaxy A56 GPU, Qwen2.5-1.5B** | **2.70 tok/s** (32 tokens), TTFT 1.50 s, 1.63 GiB RSS |
+| Galaxy A56 CPU, Qwen2.5-1.5B | 0.76 tok/s → **3.6× GPU win** |
+| **Galaxy A56 GPU, Qwen2.5-3B** | **1.67 tok/s** (32 tokens), TTFT 4.95 s, 2.72 GiB RSS |
+| Galaxy A56 CPU, Qwen2.5-3B | 0.35 tok/s → **4.8× GPU win** |
+| **Galaxy A56 CPU, Qwen2.5-7B** | **0.07 tok/s** (4 tokens), load 53.7 s, TTFT 116.6 s, **4.95 GB RSS**, coherent `" Paris. The capital"` |
+| Galaxy A56 GPU, Qwen2.5-7B | **not verified**: load attempt produced no stdout/stderr, exit 255; cause not isolated; 5.39 GiB model vs ~2.5 GB `MemAvailable` in an earlier check |
 | v3 baseline (same device, 64 tokens) | 6.3–9.1 tok/s under the same thermal variance; no v4-specific regression attributable |
 | `repack` of the 197.4 MB v3 SmolLM2 model | CORE copied byte-for-byte; identical token IDs/text; quantization metadata derived from the v3 flags (Q4 body, F32 embedding, Q4 head) |
 | Host/device determinism | 24 generated token IDs identical on Windows CPU and A56 GPU |
 | Tamper detection | flipped byte → SHA-256 rejected (C++ + Python tests) |
 | Reproducibility | `SOURCE_DATE_EPOCH` set → byte-identical packages |
-| GGUF end-to-end | fixture GGUF v3 (F32 tensors, tied head, BOS id 0) → compile → C++ parity |
+| GGUF end-to-end | fixture GGUF v3 (F32 and Q4_0 tensors, tied head, BOS id 0) → compile → C++ parity |
+| K-quant fidelity | Q4_K, Q6_K and Q5_0 dequant are byte-identical to `gguf.quants.dequantize` on real Qwen tensors (`max_abs_err=0.0`); Q4_K scale/min and Q6_K sign-bias fixtures assert the layout |
+| Real Qwen GGUF | Q4_K_M mixture (Q4_K/Q5_0/Q6_K/Q8_0/F32) compiles without re-export; C++ text matches the HF/llama.cpp reference ("Paris. It is the largest city in Europe and home to…") |
 | Plan truth | FLOPs and kernels asserted in tests; repack quant flags asserted |
-| Python compiler tests | 23/23 PASS (`tests/test_compiler_compile.py`) |
+| Sharded GGUF | llama.cpp `-00001-of-00002.gguf` families are resolved and merged tensor-by-tensor; missing siblings and mismatched architecture/version are rejected. 7B Q4_K_M ships as two shards, so this path is required for the 7B goal. |
+| Streaming container writer | Header/manifest/payload are written to the temp file with one incremental SHA-256 and one chunked verification pass; no `BytesIO` duplicate, so 3B compiled with the same pipeline and 7B is not blocked by a 3–4× memory peak. |
+| Python compiler tests | 29/29 PASS (`tests/test_compiler_compile.py`); full Python suite 52/52 |
 | C++ v4 tests | 5/5 PASS (`tests/test_exyllm_v4.cpp`) |
 
-`GPU/CPU 0.8–0.94×` is reported honestly: for a 135M model with small matvecs
-the Vulkan submit overhead dominates, and the A56's GPU clock varies under
-sustained load. GPU helps larger FFN shapes (Qwen2.5-0.5B: 2.14×, as documented
-in `PROJECT_STATE.md`); the compiler does not invent a speedup.
+`GPU/CPU 0.8–0.94×` is reported honestly for SmolLM2-135M: small matvecs are
+dominated by Vulkan submit overhead. As the matrix shapes grow, the GPU wins
+clearly: **3.5× at Qwen2.5-0.5B**, **3.6× at Qwen2.5-1.5B** and **4.8× at Qwen2.5-3B**, with matching token text. Earlier runs varied with thermals; the persisted 32-token JSON logs are authoritative. The compiler does not invent a speedup; the same Vulkan
+kernel set was used for the 0.5B/1.5B/3B Qwen models.
 
 ## 6. NPU: what is real, what is blocked
 
@@ -124,11 +146,17 @@ hashes. `--npu require` fails compilation instead of pretending.
    (`TargetHw=4`) requires an embedded **NCP v26** command-queue program
    (`cmdq isa`, DMA/LLC tables) produced by Samsung's proprietary offline
    compiler (`nncontainer-gen` / `NPUC`), which is not public and not on device.
-2. On the connected A56 (Android 17), `EnnInitialize` currently returns
-   `ENN_RET_FAILED (1)` from a shell process (`/dev/vertex10` exists, `rw=NO`),
-   so even packaged segments cannot be executed there right now.
+2. Shell-only probes are misleading: in `adb shell` (`u:r:shell:s0`)
+   `EnnInitialize` returns `ENN_RET_FAILED (1)` (`/dev/vertex10` is `rw=NO`). In
+   a normal APK (`untrusted_app`) ENN initializes and executes a vendor
+   HumanSeg `.nnc`; the app reports **NPU 12.2 ms (0.8× vs CPU)**. NPU image
+   models therefore work, while arbitrary LLM lowering remains blocked.
 3. NNAPI exposes **one device: `nnapi-reference` (CPU)**; `accelerator_count=0`.
    NNAPI is no route to the NPU on this firmware.
+4. Samsung's public **Exynos AI LiteCore 1.2** SDK (NPU/graph compilers,
+   on-device JIT) lists only **E9955 (Exynos 2500)** and **E9965 (Exynos 2600)**
+   as targets. S5E8855 is not a supported target, so it cannot compile NCP v26
+   for this device either.
 
 The compiler therefore records `npu.status=blocked` with this reason in every
 non-NPU package, keeps `NPU_ENN` out of the op placement, and does **not** label
@@ -141,8 +169,12 @@ GPU work as NPU. See the NPU track in [`ROADMAP.md`](../ROADMAP.md).
 python tools/exynova_compile.py compile ./SmolLM2-135M-Instruct \
   -o smollm2.exyllm --quant mixed --max-seq-len 1024
 
-# compile a GGUF (F16/BF16/Q8_0/Q4_0 tensors)
+# compile a GGUF (F16/BF16/Q8_0/Q4_0/Q4_K/Q6_K; Q4_K_M works directly)
 python tools/exynova_compile.py compile model.gguf -o model.exyllm
+
+# split GGUF: pass shard 1 or the directory; every sibling is required
+python tools/exynova_compile.py compile \
+  qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf -o qwen7b.exyllm
 
 # migrate an existing v3 model into one file
 python tools/exynova_compile.py repack old.exyllm -o new.exyllm --tokenizer old.exyllm.tok
@@ -158,8 +190,16 @@ build-host/Release/exynova_cli package model.exyllm
 
 ## 8. Known limits / next steps
 
-* K-quant GGUF dequantization (Q4_K/Q6_K) is not implemented; the compiler
-  refuses those tensors instead of approximating.
+* K-quant coverage is Q4_K/Q6_K plus Q5_0 (the mixture used by common Q4_K_M
+  exports). Q2_K/Q3_K/Q5_K/Q8_K are rejected explicitly, never approximated.
+* Qwen 0.5B, 1.5B and 3B are end-to-end verified on the A56 GPU. 7B is
+  end-to-end verified on the host and A56 CPU; its A56 GPU path is **not**
+  verified (exit 255, no output) and the cause is not isolated.
+  The source fingerprint for a split GGUF currently covers the first shard only;
+  this is a known manifest limitation, not a runtime correctness issue.
+* The CORE object stream is still assembled in RAM before the streaming writer;
+  the writer removed the extra 3–4× copy, but 7B still needs a host memory check.
+  A file-backed CORE emitter is the next compiler step.
 * Per-layer mixed quantization is not yet represented in the object stream
   (uniform body quant + FP16 embedding + Q8_0 head today).
 * The plan is explicitly advisory (`authoritative=false`): the runtime still

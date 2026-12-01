@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import zlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,12 +19,12 @@ from .container import (
     write_container,
 )
 from .core_reader import read_core_config
-from .frontends.gguf import load_gguf
+from .frontends.gguf import FrontendError, load_gguf, resolve_gguf_shards
 from .frontends.hf import HfModel, load_hf
 from .ir import Graph
 from .plan import ExecutionPlan, NpuSegment, TargetProfile, load_npu_segments, partition
 from .quant import QuantKind, QuantPolicy
-from .spec import ModelSpec, build_core_stream, build_graph
+from .spec import ModelSpec, build_graph, write_core_stream
 
 COMPILER_NAME = "exynova-compile"
 COMPILER_VERSION = "1.0.0"
@@ -49,7 +50,7 @@ def _result_stats(
     source_kind: str,
     spec: ModelSpec,
     quant: dict,
-    core_bytes: bytes,
+    core_bytes_len: int,
     tok_bytes: bytes,
     write_info: dict,
     plan: ExecutionPlan,
@@ -62,10 +63,11 @@ def _result_stats(
         "architecture": spec.architecture,
         "parameters": _model_parameters(spec),
         "quant": quant,
-        "core_bytes": len(core_bytes),
+        "core_bytes": core_bytes_len,
         "tokenizer_bytes": len(tok_bytes),
         "output_bytes": write_info["bytes"],
         "sha256": write_info["sha256"],
+        "file_sha256": write_info["file_sha256"],
         "compression_ratio": compression_ratio,
         "npu_status": plan.npu_status,
         "npu_segments": len(npu_segments),
@@ -89,33 +91,69 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def _sha256_and_crc32_file(path: Path) -> tuple[str, int, int]:
+    h = hashlib.sha256()
+    crc = 0
+    total = 0
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(4 * 1024 * 1024), b""):
+            h.update(chunk)
+            crc = zlib.crc32(chunk, crc)
+            total += len(chunk)
+    return h.hexdigest(), crc & 0xFFFFFFFF, total
+
+
 def _fingerprint_path(path: Path) -> tuple[str, int]:
     if path.is_dir():
+        if (path / "config.json").is_file():
+            h = hashlib.sha256()
+            total = 0
+            for p in sorted(path.glob("*.safetensors")):
+                total += p.stat().st_size
+                h.update(p.name.encode())
+                h.update(bytes.fromhex(_sha256_file(p)))
+            for extra in ("config.json", "tokenizer.json", "model.safetensors.index.json"):
+                fp = path / extra
+                if fp.is_file():
+                    h.update(extra.encode())
+                    h.update(bytes.fromhex(_sha256_file(fp)))
+            return h.hexdigest(), total
+        shards = resolve_gguf_shards(path)
         h = hashlib.sha256()
         total = 0
-        for p in sorted(path.glob("*.safetensors")):
-            total += p.stat().st_size
-            h.update(p.name.encode())
-            h.update(bytes.fromhex(_sha256_file(p)))
-        for extra in ("config.json", "tokenizer.json", "model.safetensors.index.json"):
-            fp = path / extra
-            if fp.is_file():
-                h.update(extra.encode())
-                h.update(bytes.fromhex(_sha256_file(fp)))
+        for shard in shards:
+            total += shard.stat().st_size
+            h.update(shard.name.encode("utf-8"))
+            h.update(bytes.fromhex(_sha256_file(shard)))
         return h.hexdigest(), total
+    if path.is_file() and path.suffix.lower() == ".gguf":
+        try:
+            shards = resolve_gguf_shards(path)
+        except FrontendError:
+            shards = [path]
+        if len(shards) > 1:
+            h = hashlib.sha256()
+            total = 0
+            for shard in shards:
+                total += shard.stat().st_size
+                h.update(shard.name.encode("utf-8"))
+                h.update(bytes.fromhex(_sha256_file(shard)))
+            return h.hexdigest(), total
     return _sha256_file(path), path.stat().st_size
 
 
 def detect_source(path: Path) -> str:
     if path.is_dir() and (path / "config.json").is_file():
         return "hf-safetensors"
+    if path.is_dir() and any(path.glob("*-of-*.gguf")):
+        return "gguf"
     if path.is_file() and path.suffix.lower() == ".gguf":
         return "gguf"
     if path.is_file() and path.suffix.lower() == ".exyllm":
         return "exyllm-v3"
     raise CompileError(
         f"cannot detect model format for {path}: expected a directory with config.json + *.safetensors, "
-        "a .gguf file, or an .exyllm file"
+        "a .gguf file (or split shard directory), or an .exyllm file"
     )
 
 
@@ -156,7 +194,8 @@ def _build_manifest(
     spec: ModelSpec,
     notes: list[str],
     policy: QuantPolicy,
-    core_bytes: bytes,
+    core_bytes_len: int,
+    core_sha256: str,
     core_stats: dict,
     tok_bytes: bytes,
     tok_style: int,
@@ -169,7 +208,7 @@ def _build_manifest(
     """One manifest builder for both fresh compiles and v3 repacks."""
     quant: dict[str, object] = {
         **policy.describe(),
-        "core_bytes": len(core_bytes),
+        "core_bytes": core_bytes_len,
         "tensor_count": core_stats.get("tensor_count", 0),
         "flags": core_stats.get("flags", 0),
     }
@@ -205,7 +244,7 @@ def _build_manifest(
         "graph": graph.summary(),
         "plan": plan.as_dict(),
         "integrity": {
-            "core_sha256": hashlib.sha256(core_bytes).hexdigest(),
+            "core_sha256": core_sha256,
             "tokenizer_sha256": hashlib.sha256(tok_bytes).hexdigest(),
             "plan_sha256": hashlib.sha256(plan.to_binary()).hexdigest(),
             "npu_sha256": [hashlib.sha256(s.blob).hexdigest() for s in npu_segments],
@@ -285,45 +324,61 @@ def compile_model(
         plan.npu_status = "none"
         plan.npu_reason = "NPU disabled by --npu off"
 
-    log("emitting object stream")
-    core_bytes, core_stats = build_core_stream(spec, model.source, policy)
-    tok_bytes = model.vocabulary.to_etok()
-    plan_bytes = plan.to_binary()
-
-    source_sha, source_bytes = _fingerprint_path(src)
-    manifest = _build_manifest(
-        source_kind=kind,
-        source_path=src,
-        source_sha=source_sha,
-        source_bytes=source_bytes,
-        spec=spec,
-        notes=model.notes,
-        policy=policy,
-        core_bytes=core_bytes,
-        core_stats=core_stats,
-        tok_bytes=tok_bytes,
-        tok_style=model.vocabulary.style,
-        tok_model=model.vocabulary.model,
-        tok_vocab=len(model.vocabulary.pieces),
-        graph=graph,
-        plan=plan,
-        npu_segments=npu_segments,
-    )
-
-    # CORE is written last so the runtime can stream it to EOF-32 without a copy.
-    sections = [Section("TOK", tok_bytes), Section("PLAN", plan_bytes)]
-    sections.extend(Section(f"NPU{i}", seg.blob) for i, seg in enumerate(npu_segments))
-    sections.append(Section("CORE", core_bytes))
-
     out = Path(output_path)
-    log(f"writing {out}")
-    write_info = write_container(out, manifest, sections)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    core_tmp = out.with_suffix(out.suffix + ".core.tmp")
+    log("emitting file-backed object stream")
+    try:
+        with core_tmp.open("wb") as core_handle:
+            core_stats = write_core_stream(core_handle, spec, model.source, policy)
+        core_bytes_len = int(core_stats["core_bytes"])
+        core_sha256 = str(core_stats["core_sha256"])
+        core_crc32 = int(core_stats["core_crc32"])
+
+        tok_bytes = model.vocabulary.to_etok()
+        plan_bytes = plan.to_binary()
+
+        source_sha, source_bytes = _fingerprint_path(src)
+        manifest = _build_manifest(
+            source_kind=kind,
+            source_path=src,
+            source_sha=source_sha,
+            source_bytes=source_bytes,
+            spec=spec,
+            notes=model.notes,
+            policy=policy,
+            core_bytes_len=core_bytes_len,
+            core_sha256=core_sha256,
+            core_stats=core_stats,
+            tok_bytes=tok_bytes,
+            tok_style=model.vocabulary.style,
+            tok_model=model.vocabulary.model,
+            tok_vocab=len(model.vocabulary.pieces),
+            graph=graph,
+            plan=plan,
+            npu_segments=npu_segments,
+        )
+
+        # CORE is written last so the runtime can seek straight to it without a copy.
+        sections = [Section("TOK", tok_bytes), Section("PLAN", plan_bytes)]
+        sections.extend(Section(f"NPU{i}", seg.blob) for i, seg in enumerate(npu_segments))
+        sections.append(Section("CORE", path=core_tmp, byte_length=core_bytes_len, crc32=core_crc32))
+
+        log(f"writing {out}")
+        write_info = write_container(out, manifest, sections)
+    finally:
+        core_tmp.unlink(missing_ok=True)
+
     info = read_container(out, verify=verify)
     if verify:
         if not info.verified:
             raise CompileError(f"container verification failed: {info.problems}")
-        core_section = info.read_section("CORE")
-        cfg = read_core_config(core_section)
+        core_info = info.section("CORE")
+        if core_info is None:
+            raise CompileError("container has no CORE section")
+        with out.open("rb") as handle:
+            handle.seek(core_info.offset)
+            cfg = read_core_config(handle.read(128))
         if cfg.vocab_size != spec.vocab_size or cfg.n_layers != spec.n_layers:
             raise CompileError("CORE section does not match the compiled spec")
         tok = info.read_section("TOK")
@@ -334,7 +389,7 @@ def compile_model(
         source_kind=kind,
         spec=spec,
         quant=policy.describe(),
-        core_bytes=core_bytes,
+        core_bytes_len=core_bytes_len,
         tok_bytes=tok_bytes,
         write_info=write_info,
         plan=plan,
@@ -393,8 +448,10 @@ def repack_v3(
     """
     log = progress or (lambda _msg: None)
     src = Path(v3_path)
-    data = src.read_bytes()
-    cfg = read_core_config(data)
+    with src.open("rb") as handle:
+        head_bytes = handle.read(128)
+    cfg = read_core_config(head_bytes)
+    core_sha, core_crc, core_len = _sha256_and_crc32_file(src)
     log(f"repacking {src.name}: v{cfg.version}, {cfg.n_layers} layers, vocab {cfg.vocab_size}")
 
     tok_path = Path(tokenizer_path) if tokenizer_path else Path(str(src) + ".tok")
@@ -442,12 +499,13 @@ def repack_v3(
     manifest = _build_manifest(
         source_kind="exyllm-v3",
         source_path=src,
-        source_sha=hashlib.sha256(data).hexdigest(),
-        source_bytes=len(data),
+        source_sha=core_sha,
+        source_bytes=core_len,
         spec=spec,
         notes=["repacked from v3 without requantization"],
         policy=policy,
-        core_bytes=data,
+        core_bytes_len=core_len,
+        core_sha256=core_sha,
         core_stats={
             "tensor_count": 0,
             "flags": cfg.flags,
@@ -465,7 +523,7 @@ def repack_v3(
     )
     sections = [Section("TOK", tok_bytes), Section("PLAN", plan_bytes)]
     sections.extend(Section(f"NPU{i}", seg.blob) for i, seg in enumerate(npu_segments))
-    sections.append(Section("CORE", data))
+    sections.append(Section("CORE", path=src, byte_length=core_len, crc32=core_crc))
     out = Path(output_path)
     write_info = write_container(out, manifest, sections)
     info = read_container(out, verify=verify)
@@ -475,7 +533,7 @@ def repack_v3(
         source_kind="exyllm-v3",
         spec=spec,
         quant=policy.describe(),
-        core_bytes=data,
+        core_bytes_len=core_len,
         tok_bytes=tok_bytes,
         write_info=write_info,
         plan=plan,

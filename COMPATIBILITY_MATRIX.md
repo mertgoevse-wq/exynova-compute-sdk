@@ -39,7 +39,7 @@ Alle untersuchten Repositories stehen unter **MIT** oder **Apache-2.0** (0 GPL/A
 | Quelle / Format | Unterstützte Varianten | Status | Einschränkung |
 |---|---|---|---|
 | **HuggingFace `safetensors`** | `llama`, `qwen2`, `mistral`, `smollm2`; BF16/F16/F32; sharded index; tied embeddings; Qwen2-QKV-Bias | `VERIFIED` (SmolLM2-135M real; synthetische Fixtures) | nur Decoder-only + RMSNorm + RoPE + GQA + SwiGLU; `tokenizer.json` muss byte-level BPE sein (Unigram/WordPiece werden klar abgelehnt) |
-| **GGUF v2/v3** | Tensor-Typen F32/F16/BF16/Q8_0/Q4_0 | `IMPLEMENTED` (Dequant-Tests) | K-Quants (Q4_K/Q5_K/Q6_K) werden **explizit abgelehnt**; kein Qwen3-QK-Norm/MoE |
+| **GGUF v2/v3** | F32/F16/BF16/Q8_0/Q4_0/Q5_0/Q4_K/Q6_K; gesplittete `-0000N-of-0000M`-Familien | `VERIFIED` (reale Qwen 0.5B/1.5B/3B/7B) | Q2_K/Q3_K/Q5_K/Q8_K werden **explizit abgelehnt**; kein Qwen3-QK-Norm/MoE |
 | **`.exyllm v3`** | bestehende Native-Modelle | `VERIFIED` (`repack`, byte-identischer CORE) | Tokenizer muss als `.tok` mitgegeben werden, falls nicht eingebettet |
 | **`.exyllm v4`** | CORE + TOK + PLAN + `NPU0..9` + Manifest | `VERIFIED` (Host + SM-A566B Vulkan) | NPU-Payloads nur paketiert; Ausführung blockiert (BLK-05) |
 | **Samsung ENN `.nnc` (ENNC/TFL3)** | vorcompilierte Segmente | `IMPLEMENTED` (Magic-Check + Paketierung) | kein Transformer-Codegen ohne NCP-v26-Vendor-Compiler |

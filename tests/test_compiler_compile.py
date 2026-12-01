@@ -26,9 +26,14 @@ if str(ROOT) not in sys.path:
 
 from compiler.exynova_compile.container import read_container  # noqa: E402
 from compiler.exynova_compile.core_reader import read_core  # noqa: E402
-from compiler.exynova_compile.frontends.gguf import FrontendError, dequant_ggml  # noqa: E402
+from compiler.exynova_compile.frontends.gguf import (  # noqa: E402
+    FrontendError,
+    _gguf_output_is_tied,
+    _shard_paths,
+    dequant_ggml,
+)
 from compiler.exynova_compile.frontends.hf import load_hf  # noqa: E402
-from compiler.exynova_compile.pipeline import CompileError, compile_model, repack_v3  # noqa: E402
+from compiler.exynova_compile.pipeline import CompileError, _fingerprint_path, compile_model, repack_v3  # noqa: E402
 from compiler.exynova_compile.quant import (  # noqa: E402
     QuantKind,
     QuantPolicy,
@@ -36,7 +41,7 @@ from compiler.exynova_compile.quant import (  # noqa: E402
     quantize_q4_0,
 )
 from compiler.exynova_compile.reference import greedy_generate  # noqa: E402
-from compiler.exynova_compile.spec import build_core_stream  # noqa: E402
+from compiler.exynova_compile.spec import build_core_stream, write_core_stream  # noqa: E402
 from compiler.exynova_compile.tokenizer import from_hf_tokenizer_json  # noqa: E402
 from inference.gguf.gguf_parser import build_minimal_gguf_bytes  # noqa: E402
 
@@ -127,13 +132,11 @@ def build_tiny_hf(
 
 def _gguf_q4_0(arr: np.ndarray) -> bytes:
     """Encode a HF [out, in] matrix as GGUF Q4_0 blocks (ne0 = in fastest)."""
-    flat = np.ascontiguousarray(arr.T, dtype=np.float32)  # [in, out]
-    rows, cols = flat.shape
+    rows, cols = arr.shape  # [out, in]; ggml blocks run along in
     out = bytearray()
-    for col in range(cols):
-        column = flat[:, col]
-        for start in range(0, rows, 32):
-            block = column[start:start + 32]
+    for row in arr:
+        for start in range(0, cols, 32):
+            block = row[start:start + 32]
             amax = float(np.max(np.abs(block)))
             d = amax / 7.0 if amax > 0 else 0.0
             q = np.clip(np.rint(block / d), -8, 7).astype(np.int32) + 8 if d else np.full(32, 8)
@@ -160,7 +163,8 @@ def build_tiny_gguf(path: Path, hf_dir: Path, *, q4: bool = False) -> Path:
                 {"name": gguf_name, "dims": dims, "ggml_type": 2, "data": _gguf_q4_0(arr)}
             )
             continue
-        flat = np.ascontiguousarray(arr.T if arr.ndim == 2 else arr, dtype="<f4")
+        # GGML flat order is HF row-major [out, in] with ne0 (in) fastest.
+        flat = np.ascontiguousarray(arr, dtype="<f4")
         tensors.append(
             {
                 "name": gguf_name,
@@ -486,6 +490,38 @@ class CompilerTest(unittest.TestCase):
         )["token_ids"]
         self.assertEqual(cpp_token_ids(cli, out, "1,5,9", 6), expected)
 
+    def test_streaming_core_matches_buffered_and_cleans_temp(self) -> None:
+        hf = load_hf(self.source)
+        policy = QuantPolicy.parse("q4_0")
+        mem_bytes, mem_stats = build_core_stream(hf.spec, hf.source, policy)
+        stream_path = self.tmp / "core_only.bin"
+        with stream_path.open("wb") as handle:
+            stream_stats = write_core_stream(handle, hf.spec, hf.source, policy)
+        self.assertEqual(stream_path.read_bytes(), mem_bytes)
+        self.assertEqual(stream_stats["core_bytes"], mem_stats["core_bytes"])
+        self.assertEqual(stream_stats["core_sha256"], mem_stats["core_sha256"])
+        # Compile pipeline must remove any *.core.tmp after completion.
+        self.assertFalse(list(self.tmp.glob("*.core.tmp")))
+
+    def test_split_gguf_fingerprint_covers_all_shards(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="exynova_split_fp_"))
+        try:
+            s1 = tmp / "m-00001-of-00002.gguf"
+            s2 = tmp / "m-00002-of-00002.gguf"
+            s1.write_bytes(b"GGUF-SHARD-ONE-12345")
+            s2.write_bytes(b"GGUF-SHARD-TWO-67890")
+            sha_a, total_a = _fingerprint_path(s1)
+            sha_dir, total_dir = _fingerprint_path(tmp)
+            self.assertEqual(total_a, len(s1.read_bytes()) + len(s2.read_bytes()))
+            self.assertEqual((sha_a, total_a), (sha_dir, total_dir))
+
+            s2.write_bytes(b"GGUF-SHARD-TWO-XXXXX")
+            sha_b, total_b = _fingerprint_path(s1)
+            self.assertEqual(total_b, total_a)
+            self.assertNotEqual(sha_a, sha_b)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 class QuantizationTest(unittest.TestCase):
     def test_q4_0_layout_matches_runtime(self) -> None:
@@ -508,8 +544,76 @@ class QuantizationTest(unittest.TestCase):
         bf16 = struct.pack("<H", 0x3F80) * 4  # 1.0, 1.0
         np.testing.assert_allclose(dequant_ggml(bf16, 30, 4), [1.0, 1.0, 1.0, 1.0])
 
+    def test_gguf_q5_0_high_bit_layout(self) -> None:
+        zero = struct.pack("<e", 1.0) + b"\x00\x00\x00\x00" + b"\x00" * 16
+        np.testing.assert_allclose(dequant_ggml(zero, 6, 32), np.full(32, -16.0), rtol=0, atol=1e-6)
+        high = struct.pack("<e", 1.0) + b"\xff\xff\xff\xff" + b"\x00" * 16
+        np.testing.assert_allclose(dequant_ggml(high, 6, 32), np.zeros(32), rtol=0, atol=1e-6)
+
+    def test_gguf_q4_k_scale_and_min_layout(self) -> None:
+        scales = bytearray(12)
+        scales[0:4] = b"\x01\x02\x03\x04"  # sc for sub-blocks 0..3
+        scales[4:8] = b"\x05\x06\x07\x08"  # min for sub-blocks 0..3
+        scales[8:12] = b"\x00\x00\x00\x00"
+        qs = bytes([0xFF] * 32 + [0x00] * 32 + [0xFF] * 32 + [0x00] * 32)
+        block = struct.pack("<e", 1.0) + struct.pack("<e", 0.5) + bytes(scales) + qs
+        decoded = dequant_ggml(block, 12, 256)
+        # span 0: low nibbles 15 with sc=1,min=5; high nibbles 15 with sc=2,min=6
+        np.testing.assert_allclose(decoded[:32], 15 - 2.5, rtol=0, atol=1e-6)
+        np.testing.assert_allclose(decoded[32:64], 30 - 3.0, rtol=0, atol=1e-6)
+        # span 1: qs is zero, so values are just the negative minima
+        np.testing.assert_allclose(decoded[64:96], -3.5, rtol=0, atol=1e-6)
+        np.testing.assert_allclose(decoded[96:128], -4.0, rtol=0, atol=1e-6)
+        # sub-blocks 4..7 have zero scale and min, so every value is zero
+        np.testing.assert_allclose(decoded[128:], 0.0, rtol=0, atol=1e-6)
+
+    def test_gguf_q6_k_nibbles_and_sign_bias(self) -> None:
+        ql = bytes([0x00] * 128)
+        qh = bytes([0xFF] * 64)
+        scales = bytes([1] * 16)
+        block = ql + qh + scales + struct.pack("<e", 2.0)
+        decoded = dequant_ggml(block, 14, 256)
+        np.testing.assert_allclose(decoded, np.full(256, 32.0), rtol=0, atol=1e-6)
+
+    def test_gguf_unsupported_k_quant_is_rejected(self) -> None:
+        with self.assertRaises(FrontendError) as ctx:
+            dequant_ggml(b"\x00" * 176, 13, 256)  # Q5_K
+        self.assertIn("Q5_K", str(ctx.exception))
         with self.assertRaises(FrontendError):
-            dequant_ggml(b"\x00" * 18, 12, 32)  # Q4_K is intentionally unsupported
+            dequant_ggml(b"\x00" * 144, 12, 128)  # count not a multiple of 256
+
+    def test_tied_output_probe_distinguishes_duplicated_weights(self) -> None:
+        rng = np.random.default_rng(11)
+        base = rng.normal(0, 0.02, (16, 32)).astype(np.float32)
+
+        class FakeSource:
+            def __init__(self, output):
+                self.output = output
+
+            def shape(self, name):
+                return (16, 32)
+
+            def load_rows(self, name, rows):
+                data = base if name == "embed" else self.output
+                return data[rows]
+
+        self.assertTrue(_gguf_output_is_tied(FakeSource(base.copy()), "embed", "out"))
+        self.assertFalse(_gguf_output_is_tied(FakeSource(rng.normal(0, 0.02, (16, 32))), "embed", "out"))
+
+    def test_sharded_gguf_requires_every_sibling(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="exynova_shard_test_"))
+        try:
+            first = tmp / "model-00001-of-00002.gguf"
+            first.write_bytes(b"")
+            with self.assertRaises(FrontendError) as ctx:
+                _shard_paths(first)
+            self.assertIn("incomplete", str(ctx.exception))
+            (tmp / "model-00002-of-00002.gguf").write_bytes(b"")
+            paths = _shard_paths(first)
+            self.assertEqual([p.name for p in paths], [first.name, "model-00002-of-00002.gguf"])
+            self.assertEqual([p.name for p in _shard_paths(tmp)], [first.name, "model-00002-of-00002.gguf"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
     def test_tokenizer_etok_roundtrip(self) -> None:
         tmp = Path(tempfile.mkdtemp(prefix="exynova_tok_test_"))

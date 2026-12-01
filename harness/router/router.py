@@ -63,7 +63,8 @@ class AdaptiveRouter:
                 else:
                     entry.recent_failures += 1
 
-    def select_model(self, complexity: str = "medium") -> dict[str, Any]:
+    def rank_models(self, complexity: str = "medium") -> list[dict[str, Any]]:
+        """Return every eligible model, best first, for multi-provider fan-out."""
         eligible: list[tuple[float, ModelScoreEntry]] = []
         for entry in self.candidates:
             if self.constraints.cost_profile == "offline" or self.constraints.privacy_mode == "offline_only":
@@ -78,8 +79,21 @@ class AdaptiveRouter:
                 continue
             score = entry.dynamic_score(complexity, self.constraints.hardware_profile)
             eligible.append((score, entry))
+        eligible.sort(key=lambda pair: pair[0], reverse=True)
+        return [
+            {
+                "provider_id": entry.provider_id,
+                "model_id": entry.model_id,
+                "score": score,
+                "privacy_tier": entry.privacy_tier,
+                "fallback": False,
+            }
+            for score, entry in eligible
+        ]
 
-        if not eligible:
+    def select_model(self, complexity: str = "medium") -> dict[str, Any]:
+        ranked = self.rank_models(complexity)
+        if not ranked:
             fallback = self.candidates[-1]
             return {
                 "provider_id": fallback.provider_id,
@@ -87,13 +101,4 @@ class AdaptiveRouter:
                 "score": 0.0,
                 "fallback": True,
             }
-
-        eligible.sort(key=lambda pair: pair[0], reverse=True)
-        best_score, best = eligible[0]
-        return {
-            "provider_id": best.provider_id,
-            "model_id": best.model_id,
-            "score": best_score,
-            "privacy_tier": best.privacy_tier,
-            "fallback": False,
-        }
+        return ranked[0]
