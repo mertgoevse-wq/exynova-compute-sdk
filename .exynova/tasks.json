@@ -271,7 +271,7 @@
       "test_evidence": [
         "tests/test_benchmark_ssot.py: 11/11 PASS",
         "python tools/sync_benchmark_docs.py --check: SSOT, 7 Docs und 15 Evidenzdateien stimmen ueberein",
-        "python -m unittest discover: 91/91 PASS"
+        "python -m unittest discover: 92/92 PASS"
       ],
       "affected_files": [
         "benchmarks/ssot_metrics.json",

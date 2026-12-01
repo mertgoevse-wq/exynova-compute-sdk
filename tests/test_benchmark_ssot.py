@@ -76,6 +76,20 @@ class SsotTest(unittest.TestCase):
         self.assertIn("**nicht verifiziert (Exit 255)**", de4)
         self.assertIn("0,07 tok/s", de4)
 
+    def test_games_table_lists_both_runs_with_ms_units(self) -> None:
+        en = render_block(self.ssot, "games", "en")
+        self.assertIn("isolated per-frame UI telemetry (older build)", en)
+        self.assertIn("25-frame in-app benchmark (current APK)", en)
+        self.assertIn("0.027 ms", en)
+        self.assertNotIn("tok/s", en)
+        broke = {
+            **self.ssot,
+            "games": [
+                {"mode": "Flappy GPU", "hardware": "Vulkan", "run": "run", "hz": 10}
+            ],
+        }
+        self.assertTrue(any("avg_ms" in p for p in validate_ssot(broke)))
+
     def test_write_round_trip_is_stable(self) -> None:
         from tools.sync_benchmark_docs import DOC_TARGETS, _replace_block
 

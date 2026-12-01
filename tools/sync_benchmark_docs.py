@@ -50,12 +50,12 @@ DOC_TARGETS = (
     {
         "path": Path("BENCHMARKS.md"),
         "locale": "de",
-        "blocks": ("runtime32", "runtime4"),
+        "blocks": ("runtime32", "runtime4", "games"),
     },
     {
         "path": Path("README.md"),
         "locale": "en",
-        "blocks": ("runtime32",),
+        "blocks": ("runtime32", "games"),
     },
     {
         "path": Path("docs/i18n/README.de.md"),
@@ -95,6 +95,13 @@ LOCALE = {
         "tokens": "Tok.",
         "not_verified": "nicht verifiziert (Exit 255)",
         "missing": "—",
+        "game_mode": "Modus",
+        "game_hw": "Ausführung",
+        "game_run": "Lauf",
+        "game_avg": "Ø Zeit / Frame",
+        "game_rate": "Rate",
+        "game_npu": "NPU",
+        "game_gpu": "Vulkan GPU",
     },
     "en": {
         "model": "Model",
@@ -106,6 +113,13 @@ LOCALE = {
         "tokens": "tokens",
         "not_verified": "not verified (exit 255)",
         "missing": "—",
+        "game_mode": "Mode",
+        "game_hw": "Executed hardware",
+        "game_run": "Run",
+        "game_avg": "Avg time / frame",
+        "game_rate": "Rate",
+        "game_npu": "NPU",
+        "game_gpu": "Vulkan GPU",
     },
 }
 
@@ -203,6 +217,32 @@ def validate_ssot(ssot: dict[str, Any]) -> list[str]:
             problems.append(f"vulkan_kernels[{i}] has no kernel name")
         if not isinstance(kernel.get("tiled_us"), (int, float)):
             problems.append(f"vulkan_kernels[{i}] has no numeric tiled_us")
+    games = ssot.get("games")
+    if not isinstance(games, list) or not games:
+        problems.append("games must be a non-empty list")
+        games = []
+    for i, entry in enumerate(games):
+        for field in ("mode", "hardware", "run"):
+            if not entry.get(field):
+                problems.append(f"games[{i}] missing {field}")
+        for field in ("avg_ms", "hz"):
+            if not isinstance(entry.get(field), (int, float)):
+                problems.append(f"games[{i}] missing numeric {field}")
+        if entry.get("frames") is not None and not isinstance(entry["frames"], int):
+            problems.append(f"games[{i}] frames must be int or null")
+    apk = ssot.get("apk_ui_verification")
+    if not isinstance(apk, dict):
+        problems.append("apk_ui_verification must be an object")
+    else:
+        run = apk.get("npu_studio_run")
+        if not isinstance(run, dict):
+            problems.append("apk_ui_verification.npu_studio_run must be an object")
+        else:
+            for field in ("npu_ms", "cpu_reference_ms"):
+                if not isinstance(run.get(field), (int, float)):
+                    problems.append(f"apk_ui_verification.npu_studio_run missing numeric {field}")
+        if apk.get("install") != "adb install -r -> Success":
+            problems.append("apk_ui_verification.install must record the real install result")
     return problems
 
 
@@ -219,6 +259,14 @@ def _tok_s(value: float | int | None, locale: str) -> str:
     if value is None:
         return LOCALE[locale]["missing"]
     return f"{_fmt(value, locale)} tok/s"
+
+
+def _ms(value: float | int | None, locale: str) -> str:
+    """Milliseconds keep two decimals, but sub-millisecond kernels need three."""
+    if value is None:
+        return LOCALE[locale]["missing"]
+    digits = 3 if 0 < abs(float(value)) < 1 else 2
+    return f"{_fmt(value, locale, digits)} ms"
 
 
 def _entry(ssot: dict[str, Any], model_key: str, backend: str, tokens: int) -> dict[str, Any] | None:
@@ -291,11 +339,34 @@ def render_runtime_table(ssot: dict[str, Any], tokens: int, locale: str) -> str:
     return "\n".join(lines)
 
 
+def render_games_table(ssot: dict[str, Any], locale: str) -> str:
+    """Render every game measurement with its run condition, never one value only."""
+    words = LOCALE[locale]
+    header = (
+        f"| {words['game_mode']} | {words['game_hw']} | {words['game_run']} | "
+        f"{words['game_avg']} | {words['game_rate']} | {words['game_npu']} | {words['game_gpu']} |"
+    )
+    lines = [header, "|---|---|---|---:|---:|---:|---:|"]
+    for entry in ssot.get("games", []):
+        mode = str(entry.get("mode", ""))
+        rate = entry.get("hz")
+        rate_cell = f"{rate} Hz" if isinstance(rate, (int, float)) else words["missing"]
+        lines.append(
+            f"| {mode} | {entry.get('hardware', '')} | {entry.get('run', '')} | "
+            f"{_ms(entry.get('avg_ms'), locale)} | "
+            f"{rate_cell} | {_ms(entry.get('npu_ms'), locale)} | "
+            f"{_ms(entry.get('gpu_ms'), locale)} |"
+        )
+    return "\n".join(lines)
+
+
 def render_block(ssot: dict[str, Any], block: str, locale: str) -> str:
     if block == "runtime32":
         return render_runtime_table(ssot, 32, locale)
     if block == "runtime4":
         return render_runtime_table(ssot, 4, locale)
+    if block == "games":
+        return render_games_table(ssot, locale)
     raise SsotError(f"unknown block {block!r}")
 
 

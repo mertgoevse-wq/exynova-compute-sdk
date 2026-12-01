@@ -437,45 +437,123 @@
   "games": [
     {
       "mode": "Flappy NPU",
-      "avg_ms": 7.13,
-      "hz": 140,
-      "frames": 25,
-      "run": "2026-12-02 in-app benchmark"
+      "hardware": "Samsung ENN 2.3.30 (/dev/vertex10, spatially)",
+      "run": "isolated per-frame UI telemetry (older build)",
+      "avg_ms": 6.9,
+      "hz": 145,
+      "frames": null,
+      "npu_ms": 6.6,
+      "gpu_ms": 0.0
     },
     {
       "mode": "Flappy NPU+GPU",
-      "avg_ms": 9.47,
-      "hz": 106,
-      "frames": 25,
-      "run": "2026-12-02 in-app benchmark"
+      "hardware": "ENN .nnc -> Vulkan 64-agent MLP",
+      "run": "isolated per-frame UI telemetry (older build)",
+      "avg_ms": 8.92,
+      "hz": 112,
+      "frames": null,
+      "npu_ms": 6.34,
+      "gpu_ms": 0.027
     },
     {
       "mode": "Flappy GPU",
-      "avg_ms": 2.23,
-      "hz": 449,
-      "frames": 25,
-      "run": "2026-12-02 in-app benchmark"
+      "hardware": "Xclipse 540 Vulkan Conv2D + 64-agent MLP",
+      "run": "isolated per-frame UI telemetry (older build)",
+      "avg_ms": 0.71,
+      "hz": 1406,
+      "frames": null,
+      "npu_ms": 0.0,
+      "gpu_ms": 0.038
     },
     {
       "mode": "Flappy GPU+NPU",
-      "avg_ms": 9.5,
-      "hz": 105,
-      "frames": 25,
-      "run": "2026-12-02 in-app benchmark"
+      "hardware": "Vulkan MLP -> ENN .nnc hazard check",
+      "run": "isolated per-frame UI telemetry (older build)",
+      "avg_ms": 8.34,
+      "hz": 120,
+      "frames": null,
+      "npu_ms": 5.97,
+      "gpu_ms": 0.028
     },
     {
       "mode": "Swarm GPU (128x MLP)",
-      "avg_ms": 1.97,
-      "hz": 507,
-      "frames": 25,
-      "run": "2026-12-02 in-app benchmark"
+      "hardware": "Vulkan 128-agent MLP (128x8 -> 16 -> 2)",
+      "run": "isolated per-frame UI telemetry (older build)",
+      "avg_ms": 0.63,
+      "hz": 1589,
+      "frames": null,
+      "npu_ms": 0.0,
+      "gpu_ms": 0.028
     },
     {
       "mode": "Swarm GPU+NPU (128x+Scan)",
+      "hardware": "Vulkan 128-agent MLP + ENN hazard scan",
+      "run": "isolated per-frame UI telemetry (older build)",
+      "avg_ms": 8.49,
+      "hz": 118,
+      "frames": null,
+      "npu_ms": 5.96,
+      "gpu_ms": 0.031
+    },
+    {
+      "mode": "Flappy NPU",
+      "hardware": "Samsung ENN 2.3.30 (/dev/vertex10, spatially)",
+      "run": "25-frame in-app benchmark (current APK)",
+      "avg_ms": 7.13,
+      "hz": 140,
+      "frames": 25,
+      "npu_ms": null,
+      "gpu_ms": null
+    },
+    {
+      "mode": "Flappy NPU+GPU",
+      "hardware": "ENN .nnc -> Vulkan 64-agent MLP",
+      "run": "25-frame in-app benchmark (current APK)",
+      "avg_ms": 9.47,
+      "hz": 106,
+      "frames": 25,
+      "npu_ms": null,
+      "gpu_ms": null
+    },
+    {
+      "mode": "Flappy GPU",
+      "hardware": "Xclipse 540 Vulkan Conv2D + 64-agent MLP",
+      "run": "25-frame in-app benchmark (current APK)",
+      "avg_ms": 2.23,
+      "hz": 449,
+      "frames": 25,
+      "npu_ms": null,
+      "gpu_ms": null
+    },
+    {
+      "mode": "Flappy GPU+NPU",
+      "hardware": "Vulkan MLP -> ENN .nnc hazard check",
+      "run": "25-frame in-app benchmark (current APK)",
+      "avg_ms": 9.5,
+      "hz": 105,
+      "frames": 25,
+      "npu_ms": null,
+      "gpu_ms": null
+    },
+    {
+      "mode": "Swarm GPU (128x MLP)",
+      "hardware": "Vulkan 128-agent MLP (128x8 -> 16 -> 2)",
+      "run": "25-frame in-app benchmark (current APK)",
+      "avg_ms": 1.97,
+      "hz": 507,
+      "frames": 25,
+      "npu_ms": null,
+      "gpu_ms": null
+    },
+    {
+      "mode": "Swarm GPU+NPU (128x+Scan)",
+      "hardware": "Vulkan 128-agent MLP + ENN hazard scan",
+      "run": "25-frame in-app benchmark (current APK)",
       "avg_ms": 9.42,
       "hz": 106,
       "frames": 25,
-      "run": "2026-12-02 in-app benchmark"
+      "npu_ms": null,
+      "gpu_ms": null
     }
   ],
   "npu": {

@@ -13,20 +13,30 @@ Gemessen live auf **Samsung Galaxy A56 5G (`SM-A566B`, Exynos 1580, Vulkan 1.3.3
 | `MatVec Q4_0 Vocab (70000×64)` | `2514.69 µs` *(Vorher)* | **`1552.19 µs`** | **`1.62×`** | `9.537e-07` | Auto-Dispatch (`M >= 1536`) |
 | `MatVec Q4_0 & Q8_0 Batch (3× 256×512)` | — | **`62.03 µs`** | — | `0.000e+00` | Gebündelte Submit-Ausführung |
 
-### 1.1 Spiele-Benchmark im aktuellen APK (`2026-12-02`, 25 Frames/Modus)
+### 1.1 Spiele-Benchmark auf `SM-A566B` (beide Läufe, ehrlich getrennt)
 
-Live über den In-App-Button „Beide Spiele benchmarken“ auf `SM-A566B` gemessen (inkl. Per-Frame-Synchronisation des Benchmarks, daher absolut höher als die isolierte UI-Telemetrie in der README-Tabelle):
+<!-- ssot:games:begin -->
+| Modus | Ausführung | Lauf | Ø Zeit / Frame | Rate | NPU | Vulkan GPU |
+|---|---|---|---:|---:|---:|---:|
+| Flappy NPU | Samsung ENN 2.3.30 (/dev/vertex10, spatially) | isolated per-frame UI telemetry (older build) | 6,90 ms | 145 Hz | 6,60 ms | 0,00 ms |
+| Flappy NPU+GPU | ENN .nnc -> Vulkan 64-agent MLP | isolated per-frame UI telemetry (older build) | 8,92 ms | 112 Hz | 6,34 ms | 0,027 ms |
+| Flappy GPU | Xclipse 540 Vulkan Conv2D + 64-agent MLP | isolated per-frame UI telemetry (older build) | 0,710 ms | 1406 Hz | 0,00 ms | 0,038 ms |
+| Flappy GPU+NPU | Vulkan MLP -> ENN .nnc hazard check | isolated per-frame UI telemetry (older build) | 8,34 ms | 120 Hz | 5,97 ms | 0,028 ms |
+| Swarm GPU (128x MLP) | Vulkan 128-agent MLP (128x8 -> 16 -> 2) | isolated per-frame UI telemetry (older build) | 0,630 ms | 1589 Hz | 0,00 ms | 0,028 ms |
+| Swarm GPU+NPU (128x+Scan) | Vulkan 128-agent MLP + ENN hazard scan | isolated per-frame UI telemetry (older build) | 8,49 ms | 118 Hz | 5,96 ms | 0,031 ms |
+| Flappy NPU | Samsung ENN 2.3.30 (/dev/vertex10, spatially) | 25-frame in-app benchmark (current APK) | 7,13 ms | 140 Hz | — | — |
+| Flappy NPU+GPU | ENN .nnc -> Vulkan 64-agent MLP | 25-frame in-app benchmark (current APK) | 9,47 ms | 106 Hz | — | — |
+| Flappy GPU | Xclipse 540 Vulkan Conv2D + 64-agent MLP | 25-frame in-app benchmark (current APK) | 2,23 ms | 449 Hz | — | — |
+| Flappy GPU+NPU | Vulkan MLP -> ENN .nnc hazard check | 25-frame in-app benchmark (current APK) | 9,50 ms | 105 Hz | — | — |
+| Swarm GPU (128x MLP) | Vulkan 128-agent MLP (128x8 -> 16 -> 2) | 25-frame in-app benchmark (current APK) | 1,97 ms | 507 Hz | — | — |
+| Swarm GPU+NPU (128x+Scan) | Vulkan 128-agent MLP + ENN hazard scan | 25-frame in-app benchmark (current APK) | 9,42 ms | 106 Hz | — | — |
+<!-- ssot:games:end -->
 
-| Modus | Ø Zeit / Frame | Rate |
-|---|---:|---:|
-| Flappy · `NPU` | `7,13 ms` | `140 Hz` |
-| Flappy · `NPU+GPU` | `9,47 ms` | `106 Hz` |
-| Flappy · `GPU` | `2,23 ms` | `449 Hz` |
-| Flappy · `GPU+NPU` | `9,50 ms` | `105 Hz` |
-| Swarm · `GPU` (128x MLP) | `1,97 ms` | `507 Hz` |
-| Swarm · `GPU+NPU` (128x+Scan) | `9,42 ms` | `106 Hz` |
-
-Evidenz: `local_artifacts/evidence/a56_apk_ui_verification_2026-12-02.json`. In derselben APK-Sitzung meldet das NPU-Studio **`NPU 7,63 ms vs. CPU 6,7 ms` (0,9×)** für HumanSeg auf `/dev/vertex10`.
+Beide Läufe sind echte Messungen unter unterschiedlichen Bedingungen: die
+isolierte Per-Frame-UI-Telemetrie des älteren Builds und der 25-Frames-
+Benchmark der aktuellen APK. Die Ursache der Abweichung ist nicht isoliert;
+deshalb stehen beide Werte nebeneinander. Evidenz:
+`local_artifacts/evidence/a56_apk_ui_verification_2026-12-02.json`.
 
 ## 2. Identische CPU-vs-Vulkan-Ablation auf `SM-A566B` (`M >= 1536` Dispatch, `2026-12-01`)
 
