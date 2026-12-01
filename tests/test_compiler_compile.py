@@ -125,8 +125,25 @@ def build_tiny_hf(
     return directory
 
 
-def build_tiny_gguf(path: Path, hf_dir: Path) -> Path:
-    """Encode the tiny HF weights as a GGUF v3 file (F32, tied output head)."""
+def _gguf_q4_0(arr: np.ndarray) -> bytes:
+    """Encode a HF [out, in] matrix as GGUF Q4_0 blocks (ne0 = in fastest)."""
+    flat = np.ascontiguousarray(arr.T, dtype=np.float32)  # [in, out]
+    rows, cols = flat.shape
+    out = bytearray()
+    for col in range(cols):
+        column = flat[:, col]
+        for start in range(0, rows, 32):
+            block = column[start:start + 32]
+            amax = float(np.max(np.abs(block)))
+            d = amax / 7.0 if amax > 0 else 0.0
+            q = np.clip(np.rint(block / d), -8, 7).astype(np.int32) + 8 if d else np.full(32, 8)
+            qs = bytes(int(q[j] | (q[j + 16] << 4)) for j in range(16))
+            out += struct.pack("<e", d) + qs
+    return bytes(out)
+
+
+def build_tiny_gguf(path: Path, hf_dir: Path, *, q4: bool = False) -> Path:
+    """Encode the tiny HF weights as a GGUF v3 file (F32 or Q4_0, tied head)."""
     model = load_hf(hf_dir)
     tensors = []
     for canonical in sorted(model.source.names()):
@@ -138,6 +155,11 @@ def build_tiny_gguf(path: Path, hf_dir: Path) -> Path:
             gguf_name = canonical
         arr = model.source.load(canonical)
         dims = tuple(reversed(arr.shape))
+        if q4 and arr.ndim == 2:
+            tensors.append(
+                {"name": gguf_name, "dims": dims, "ggml_type": 2, "data": _gguf_q4_0(arr)}
+            )
+            continue
         flat = np.ascontiguousarray(arr.T if arr.ndim == 2 else arr, dtype="<f4")
         tensors.append(
             {
@@ -249,6 +271,33 @@ class CompilerTest(unittest.TestCase):
         self.assertEqual(nodes["embed"]["backend"], "CPU_NEON")
         self.assertEqual(nodes["embed"]["kernel"], "embed_lookup_f16")
         self.assertFalse(plan["authoritative"])  # runtime chooses backend at load
+
+    def test_cpu_plan_names_cpu_kernels_only(self) -> None:
+        out = self.tmp / "tiny_cpu.exyllm"
+        result = compile_model(self.source, out, quant="q4_0", mode="cpu")
+        plan = result.manifest["plan"]
+        self.assertTrue(all(seg["backend"] == "CPU_NEON" for seg in plan["segments"]))
+        matvecs = [n for n in plan["nodes"] if n["op"] in ("linear", "lm_head", "swiglu")]
+        self.assertTrue(matvecs)
+        self.assertTrue(all(n["kernel"].endswith("_cpu") for n in matvecs))
+        self.assertNotIn("matvec_q4_0_batch", plan["kernels"])
+        self.assertNotIn("matvec_q8_0", plan["kernels"])
+        self.assertIn("silu_mul_cpu_f32", plan["kernels"])
+
+    def test_host_target_defaults_to_cpu(self) -> None:
+        out = self.tmp / "tiny_host.exyllm"
+        result = compile_model(self.source, out, quant="q4_0", target="host")
+        plan = result.manifest["plan"]
+        self.assertFalse(plan["target"]["gpu_available"])
+        self.assertTrue(all(seg["backend"] == "CPU_NEON" for seg in plan["segments"]))
+        self.assertNotIn("matmul", plan["kernels"])
+
+    def test_host_gpu_is_explicit(self) -> None:
+        out = self.tmp / "tiny_host_gpu.exyllm"
+        result = compile_model(self.source, out, quant="q4_0", target="host", gpu=True)
+        plan = result.manifest["plan"]
+        self.assertTrue(plan["target"]["gpu_available"])
+        self.assertIn("GPU_VULKAN", {n["backend"] for n in plan["nodes"]})
 
     def test_f32_plan_claims_the_real_gpu_matmul(self) -> None:
         out = self.tmp / "tiny_f32.exyllm"
@@ -422,6 +471,19 @@ class CompilerTest(unittest.TestCase):
         if cli is None:
             self.skipTest("exynova_cli host binary not built; run the CMake host build")
         expected = greedy_generate(read_core(info.read_section("CORE")), [1, 5, 9], 6)["token_ids"]
+        self.assertEqual(cpp_token_ids(cli, out, "1,5,9", 6), expected)
+
+    def test_gguf_q4_0_end_to_end(self) -> None:
+        gguf = build_tiny_gguf(self.tmp / "tiny_q4.gguf", self.source, q4=True)
+        out = self.tmp / "tiny_gguf_q4.exyllm"
+        result = compile_model(gguf, out, quant="q4_0")
+        self.assertTrue(result.info.verified, msg=str(result.info.problems))
+        cli = find_cli()
+        if cli is None:
+            self.skipTest("exynova_cli host binary not built; run the CMake host build")
+        expected = greedy_generate(
+            read_core(read_container(out).read_section("CORE")), [1, 5, 9], 6
+        )["token_ids"]
         self.assertEqual(cpp_token_ids(cli, out, "1,5,9", 6), expected)
 
 

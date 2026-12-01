@@ -225,7 +225,7 @@ def compile_model(
     max_seq_len: int | None = None,
     tokenizer_path: str | Path | None = None,
     name: str | None = None,
-    gpu: bool = True,
+    gpu: bool | None = None,
     progress: Callable[[str], None] | None = None,
     verify: bool = True,
 ) -> CompileResult:
@@ -345,19 +345,25 @@ def compile_model(
     return CompileResult(out, info, manifest, plan, graph, spec, stats)
 
 
-def _target_profile(target: str, gpu: bool) -> TargetProfile:
+def _target_profile(target: str, gpu: bool | None) -> TargetProfile:
+    """Host/generic targets are CPU-only unless GPU use is explicit.
+
+    ``gpu=None`` means "target default": the A56 profile has Vulkan hardware,
+    while a desktop host is not assumed to have a Vulkan device (this Windows
+    host does not). Pass ``gpu=True`` to plan an explicitly GPU-capable host.
+    """
     target = target.lower()
     if target in ("sm-a566b", "a56", "exynos1580", "s5e8855"):
-        return TargetProfile.a56(gpu_available=gpu)
+        return TargetProfile.a56(gpu_available=True if gpu is None else gpu)
     if target in ("host", "windows", "pc"):
-        return TargetProfile.host(gpu_available=gpu)
+        return TargetProfile.host(gpu_available=bool(gpu))
     if target in ("generic", "generic-arm64"):
         return TargetProfile(
             name="generic-arm64",
             soc="generic",
             gpu="Vulkan" if gpu else "none",
             npu="none",
-            has_gpu=gpu,
+            has_gpu=bool(gpu),
             npu_status="none",
             npu_reason="generic target: no NPU backend selected",
         )
@@ -375,7 +381,7 @@ def repack_v3(
     npu_dir: str | Path | None = None,
     tokenizer_path: str | Path | None = None,
     name: str | None = None,
-    gpu: bool = True,
+    gpu: bool | None = None,
     progress: Callable[[str], None] | None = None,
     verify: bool = True,
 ) -> CompileResult:

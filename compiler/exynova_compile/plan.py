@@ -199,8 +199,20 @@ def _node_quant(graph: Graph, node) -> QuantKind | None:
     return None
 
 
-def _matvec_kernel(quant: QuantKind | None, rows: int, *, fused: bool = False) -> str:
-    """Name the kernel the runtime actually dispatches for this matvec."""
+CPU_KERNELS = {
+    QuantKind.Q4_0: "matvec_q4_0_cpu",
+    QuantKind.Q8_0: "matvec_q8_0_cpu",
+    QuantKind.F16: "matvec_f16_cpu",
+    QuantKind.F32: "matmul_f32_cpu",
+}
+
+
+def _matvec_kernel(
+    quant: QuantKind | None, rows: int, *, backend: str, fused: bool = False
+) -> str:
+    """Name the entry point the selected backend actually dispatches."""
+    if backend != "GPU_VULKAN":
+        return CPU_KERNELS.get(quant, "matmul_f32_cpu")
     if quant is QuantKind.Q4_0:
         if fused:
             return "matvec_q4_0_batch"
@@ -214,17 +226,18 @@ def _matvec_kernel(quant: QuantKind | None, rows: int, *, fused: bool = False) -
     return "matmul"
 
 
-def _kernel_for(graph: Graph, node, quant: QuantKind | None) -> str:
+def _kernel_for(graph: Graph, node, quant: QuantKind | None, backend: str) -> str:
     if node.op is Op.EMBED:
         return "embed_lookup_f16" if quant is QuantKind.F16 else "embed_lookup_f32"
     if node.op in (Op.LINEAR, Op.LM_HEAD, Op.SWIGLU):
         rows = graph.tensors[node.outputs[0]].shape[-1]
-        # QKV is executed as one batched dispatch for Q4_0/Q8_0; F16/F32 loop
-        # individual matvecs, so they keep their scalar kernel names.
-        batched = node.op is Op.SWIGLU or (
-            bool(node.attrs.get("qkv")) and quant in (QuantKind.Q4_0, QuantKind.Q8_0)
+        # QKV is executed as one batched dispatch for Q4_0/Q8_0 on Vulkan; the
+        # CPU path loops scalar matvecs, so it never claims a batch kernel.
+        batched = backend == "GPU_VULKAN" and (
+            node.op is Op.SWIGLU
+            or (bool(node.attrs.get("qkv")) and quant in (QuantKind.Q4_0, QuantKind.Q8_0))
         )
-        return _matvec_kernel(quant, rows, fused=batched)
+        return _matvec_kernel(quant, rows, backend=backend, fused=batched)
     return {
         Op.RMSNORM: "rmsnorm_cpu_f32",
         Op.ROPE: "rope_neox_cpu_f32",
@@ -285,7 +298,7 @@ def partition(
         gpu_capable = is_matvec and quant in GPU_QUANTS and node.op is not Op.EMBED
         backend = "GPU_VULKAN" if (gpu_ok and gpu_capable) else "CPU_NEON"
         node.backend = backend
-        node.kernel = _kernel_for(graph, node, quant)
+        node.kernel = _kernel_for(graph, node, quant, backend)
         kernels = [node.kernel]
         if node.op is Op.SWIGLU:
             kernels.append("silu_f32" if backend == "GPU_VULKAN" else "silu_mul_cpu_f32")

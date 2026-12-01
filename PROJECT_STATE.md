@@ -16,7 +16,7 @@
 | Prüfung | Ergebnis |
 |---|---|
 | Synthetisches HF-Modell → v4 → numpy-Referenz vs. C++-Runtime | identische Greedy-Token `[96,123,126,17,101,100]` |
-| SmolLM2-135M-Instruct (BF16) → `q4_0` mixed | **8 s**, **148,61 MiB** eine Datei (Quelle 256,60 MiB), 134.515.008 Parameter (tied head einmal gezählt), SHA-256 `796770…5ff24a` |
+| SmolLM2-135M-Instruct (BF16) → `q4_0` mixed | **8 s**, **148,61 MiB** eine Datei (Quelle 256,60 MiB), 134.515.008 Parameter (tied head einmal gezählt), SHA-256 `357341…fee25` |
 | Host-CPU-Lauf | 24 Tokens kohärent, **5,56 tok/s** |
 | **Galaxy A56 GPU** (`smollm2_v4.exyllm`) | **6,0–7,1 tok/s** über wiederholte 64-Token-Läufe, TTFT 700–870 ms, 274 MiB RSS, Load 1,27 s inkl. SHA-256; die A56 taktet unter Last sichtbar herunter |
 | A56 CPU-Ablation | 7,52 tok/s → GPU/CPU **0,8–0,94×** (ehrlich: kein GPU-Vorteil bei 135M) |
@@ -35,7 +35,7 @@
 
 ## 4. Test-Nachweise (alle nach dem letzten Edit ausgeführt)
 
-- `python -m unittest discover -s tests -p "test_*.py"`: **`36/36 PASS`** (inkl. 19 Compiler-Tests: HF, GGUF, Repack, Plan/FLOPs, NPU, F32)
+- `python -m unittest discover -s tests -p "test_*.py"`: **`40/40 PASS`** (inkl. 23 Compiler-Tests: HF, GGUF-F32/Q4_0, Repack, CPU-/GPU-Plan, NPU)
 - `cargo test --manifest-path harness/rust/Cargo.toml`: **`8/8 PASS`**
 - `ctest --test-dir build-host -C Release --output-on-failure`: **`7/7 PASS`** (inkl. `test_exyllm_v4`)
 - `exynova-kernels` `ctest --test-dir build-host -C Release`: **`3/3 PASS`**

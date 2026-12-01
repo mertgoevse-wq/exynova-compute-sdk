@@ -68,6 +68,10 @@ still names the kernels that dispatch actually uses:
   otherwise `matvec_q4_0`; QKV and fused gate/up use `matvec_q4_0_batch` /
   `matvec_q8_0_batch` for Q4_0/Q8_0; F16 uses `matvec_f16`; F32 goes through
   `VulkanComputeBackend::matmul` (`matmul`), not a fictitious CPU-only kernel.
+* CPU segments name CPU primitives (`matvec_q4_0_cpu`, `matvec_q8_0_cpu`,
+  `matvec_f16_cpu`, `matmul_f32_cpu`), never Vulkan entry points; GPU segments
+  name the Vulkan dispatch. `--target host` is CPU-only unless `--gpu` is
+  explicit, because this desktop has no Vulkan device.
 * the JSON manifest carries a per-node table (`nodes`: id, op, backend, kernel,
   layer, flops) and per-segment `kernels`; the binary `EXEP` plan stores the
   segment ranges and FLOPs used on device.
@@ -94,7 +98,7 @@ still names the kernels that dispatch actually uses:
 | Reproducibility | `SOURCE_DATE_EPOCH` set → byte-identical packages |
 | GGUF end-to-end | fixture GGUF v3 (F32 tensors, tied head, BOS id 0) → compile → C++ parity |
 | Plan truth | FLOPs and kernels asserted in tests; repack quant flags asserted |
-| Python compiler tests | 19/19 PASS (`tests/test_compiler_compile.py`) |
+| Python compiler tests | 23/23 PASS (`tests/test_compiler_compile.py`) |
 | C++ v4 tests | 5/5 PASS (`tests/test_exyllm_v4.cpp`) |
 
 `GPU/CPU 0.8–0.94×` is reported honestly: for a 135M model with small matvecs
@@ -161,6 +165,8 @@ build-host/Release/exynova_cli package model.exyllm
 * The plan is explicitly advisory (`authoritative=false`): the runtime still
   chooses GPU when available. A `--strict-plan` runtime mode that enforces the
   recorded placement is a future step.
+* CPU plans and host targets use `*_cpu` kernel names; `--gpu` is required to
+  plan a host/generic target with a real Vulkan device.
 * Tokenizers are byte-level BPE only; SentencePiece/Unigram/WordPiece checkpoints
   are rejected with a clear message until runtime encoding support exists.
 * NPU codegen needs either a vendor NCP v26 compiler integration or a verified

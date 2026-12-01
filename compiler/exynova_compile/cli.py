@@ -70,6 +70,7 @@ def _print_inspect(info: dict, json_out: bool) -> None:
 
 
 def _run_compile(args, *, force_repack: bool) -> int:
+    gpu = None if not (args.gpu or args.no_gpu) else bool(args.gpu)
     common = dict(
         target=args.target,
         mode=args.mode,
@@ -77,7 +78,7 @@ def _run_compile(args, *, force_repack: bool) -> int:
         npu_dir=args.npu_segments,
         tokenizer_path=args.tokenizer,
         name=args.name,
-        gpu=not args.no_gpu,
+        gpu=gpu,
         progress=(None if args.quiet else (lambda m: print(f"  · {m}", file=sys.stderr))),
         verify=not args.no_verify,
     )
@@ -172,7 +173,13 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--npu", default="auto", choices=["auto", "off", "require"])
         sp.add_argument("--npu-segments", type=Path, help="directory with npu_segments.json + .nnc payloads")
         sp.add_argument("--name", help="model name recorded in the manifest")
-        sp.add_argument("--no-gpu", action="store_true", help="plan for CPU-only execution")
+        gpu_group = sp.add_mutually_exclusive_group()
+        gpu_group.add_argument(
+            "--gpu", action="store_true", help="explicitly plan GPU for host/generic targets"
+        )
+        gpu_group.add_argument(
+            "--no-gpu", action="store_true", help="plan for CPU-only execution"
+        )
         sp.add_argument("--no-verify", action="store_true")
         sp.add_argument("--json", action="store_true")
         sp.add_argument("--quiet", action="store_true")

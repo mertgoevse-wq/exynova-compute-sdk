@@ -137,9 +137,9 @@
     "NPU-Status explizit (blocked/packaged), kein stiller CPU-/NPU-Fallback"
    ],
    "test_evidence": [
-    "tests/test_compiler_compile.py: 19/19 PASS (HF, GGUF-E2E, Repack, FLOPs/Kernel, F32-Plan, NPU)",
+    "tests/test_compiler_compile.py: 23/23 PASS (HF, GGUF-F32/Q4_0, Repack, CPU-/GPU-Plan, NPU)",
     "test_exyllm_v4: 5/5 PASS",
-    "SmolLM2-135M-Instruct -> 148.61 MiB v4, SHA-256 79677034...5ff24a, 363 Nodes, 269.0 MFLOP/token, 134,515,008 Parameter",
+    "SmolLM2-135M-Instruct -> 148.61 MiB v4, SHA-256 35734149...9fee25, 363 Nodes, 269.0 MFLOP/token, 134,515,008 Parameter",
     "Host-CPU 5.6 tok/s; A56 GPU 6.0-7.1 tok/s (TTFT 700-870 ms), 64 Token-IDs identisch zum Host",
     "A56 GPU/CPU 0.8-0.94x; v3-Baseline 6.3-9.1 tok/s unter derselben thermischen Varianz"
    ],
