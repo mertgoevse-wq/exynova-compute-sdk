@@ -32,18 +32,31 @@ if ($LASTEXITCODE -ne 0) { throw "CMake build failed" }
 $JniSo = "build-android\libexynova_jni.so"
 if (-not (Test-Path $JniSo)) { throw "Missing $JniSo" }
 
-Write-Output "`n=== [2/5] Link Manifest & Resources with aapt2 ==="
+Write-Output "`n=== [2/5] Compile Resources & Link Manifest with aapt2 ==="
 $Stage = "build-android\apk_stage"
 if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
-New-Item -ItemType Directory -Force -Path "$Stage\gen", "$Stage\classes", "$Stage\dex", "$Stage\apk\lib\arm64-v8a" | Out-Null
+New-Item -ItemType Directory -Force -Path "$Stage\gen", "$Stage\res_flat", "$Stage\classes", "$Stage\dex", "$Stage\apk\lib\arm64-v8a" | Out-Null
 
-& $Aapt2 link --proto-format -o "$Stage\base_proto.apk" `
-    --manifest "android\AndroidManifest.xml" `
-    -I $Platform `
-    --java "$Stage\gen" `
-    --min-sdk-version 34 `
-    --target-sdk-version 35 `
-    --auto-add-overlay
+if (Test-Path "android\res") {
+    & $Aapt2 compile --dir "android\res" -o "$Stage\res.zip"
+    if ($LASTEXITCODE -ne 0) { throw "aapt2 compile failed" }
+    & $Aapt2 link --proto-format -o "$Stage\base_proto.apk" `
+        --manifest "android\AndroidManifest.xml" `
+        -R "$Stage\res.zip" `
+        -I $Platform `
+        --java "$Stage\gen" `
+        --min-sdk-version 34 `
+        --target-sdk-version 35 `
+        --auto-add-overlay
+} else {
+    & $Aapt2 link --proto-format -o "$Stage\base_proto.apk" `
+        --manifest "android\AndroidManifest.xml" `
+        -I $Platform `
+        --java "$Stage\gen" `
+        --min-sdk-version 34 `
+        --target-sdk-version 35 `
+        --auto-add-overlay
+}
 if ($LASTEXITCODE -ne 0) { throw "aapt2 link failed" }
 
 # Convert proto APK -> standard binary APK via aapt2 convert

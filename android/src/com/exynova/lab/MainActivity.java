@@ -312,9 +312,9 @@ public class MainActivity extends Activity {
         if (intent == null) return;
         String autoModel = intent.getStringExtra("auto_model");
         if (autoModel != null && !autoModel.isEmpty()) {
-            File f = new File(extDir(), autoModel);
-            if (!f.isFile()) f = new File("/data/local/tmp", autoModel);
-            if (f.isFile()) {
+            File f = PathSafetyGuard.resolveContainedFileName(
+                    autoModel, extDir(), getFilesDir(), new File("/data/local/tmp"));
+            if (f != null) {
                 selectedModelPath = f.getAbsolutePath();
                 refreshHeaderModelTitle();
             }
@@ -326,8 +326,18 @@ public class MainActivity extends Activity {
 
         String autoNnc = intent.getStringExtra("auto_nnc");
         if (autoNnc != null && !autoNnc.isEmpty()) {
-            selectedNncPath = autoNnc;
-            if (studioModelChip != null) studioModelChip.setText("NPU-Modell: " + new File(selectedNncPath).getName() + " ▾");
+            String safeNnc = PathSafetyGuard.resolveContainedPath(
+                    autoNnc,
+                    new File("/system/cameradata/portrait_data"),
+                    new File("/vendor/etc/portrait_data"),
+                    new File("/vendor/etc/midas"),
+                    new File("/vendor/etc/saiv"),
+                    extDir(),
+                    new File("/data/local/tmp"));
+            if (!safeNnc.isEmpty()) {
+                selectedNncPath = safeNnc;
+                if (studioModelChip != null) studioModelChip.setText("NPU-Modell: " + new File(selectedNncPath).getName() + " ▾");
+            }
         }
 
         String preset = intent.getStringExtra("auto_prompt_preset");
@@ -537,13 +547,22 @@ public class MainActivity extends Activity {
         drawerPanel.setVisibility(View.GONE);
         drawerPanel.setClickable(true);
 
+        LinearLayout brandRow = new LinearLayout(this);
+        brandRow.setOrientation(LinearLayout.HORIZONTAL);
+        brandRow.setGravity(Gravity.CENTER_VERTICAL);
+        brandRow.setPadding(dp(4), dp(2), dp(4), dp(10));
+        ImageView logoImg = new ImageView(this);
+        logoImg.setImageResource(R.drawable.exynova_logo);
+        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(dp(28), dp(28));
+        logoLp.rightMargin = dp(10);
+        brandRow.addView(logoImg, logoLp);
         TextView brand = new TextView(this);
-        brand.setText("ExyNova");
+        brand.setText("ExyNova Studio");
         brand.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
         brand.setTypeface(Typeface.DEFAULT_BOLD);
         brand.setTextColor(Color.WHITE);
-        brand.setPadding(dp(4), dp(2), dp(4), dp(10));
-        drawerPanel.addView(brand);
+        brandRow.addView(brand);
+        drawerPanel.addView(brandRow);
 
         TextView newBtn = new TextView(this);
         newBtn.setText("＋  Neuer Chat");
@@ -1171,6 +1190,41 @@ public class MainActivity extends Activity {
 
     private void sendChatMessage(String userText, final int maxTokens) {
         if (isGenerating.get()) return;
+        String safeUserText = PathSafetyGuard.sanitizeChatInput(userText);
+        SkillCommandHelper.ParsedCommand cmd = SkillCommandHelper.parse(safeUserText);
+        if (cmd != null) {
+            if ("help".equals(cmd.command) || "skills".equals(cmd.command)) {
+                sessionStore.recordTurn(activeSession, "user", safeUserText, "", false);
+                syncEmptyStateVisibility();
+                addUserBubble(safeUserText);
+                AssistantViews avCmd = addAssistantRow("ExyNova CLI", "Lokale Befehle");
+                String txt = SkillCommandHelper.helpText();
+                renderAssistantText(avCmd, txt);
+                sessionStore.recordTurn(activeSession, "assistant", txt, "command", false);
+                return;
+            }
+            if ("clear".equals(cmd.command)) {
+                startFreshChatSession();
+                return;
+            }
+            if ("npu".equals(cmd.command)) {
+                selectTab(1);
+                mainColumn.post(this::runNpuStudio);
+                return;
+            }
+            if ("bench".equals(cmd.command)) {
+                selectTab(2);
+                return;
+            }
+            if ("system".equals(cmd.command)) {
+                selectTab(3);
+                return;
+            }
+            if ("vibe".equals(cmd.command) && !cmd.arg.isEmpty()) {
+                safeUserText = "Generate clean, self-contained HTML/CSS/JS or code for: " + cmd.arg;
+            }
+        }
+        userText = safeUserText;
         sessionStore.recordTurn(activeSession, "user", userText, "", false);
         syncEmptyStateVisibility();
         addUserBubble(userText);
@@ -1736,6 +1790,9 @@ public class MainActivity extends Activity {
     }
 
     private void downloadUrlToFile(String urlStr, File dst, ProgressListener pl) throws Exception {
+        if (!PathSafetyGuard.isAllowedHttpsUrl(urlStr)) {
+            throw new SecurityException("Blocked non-HTTPS download URL");
+        }
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         conn.setInstanceFollowRedirects(true);
         conn.setConnectTimeout(15000);
