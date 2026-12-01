@@ -1,5 +1,7 @@
 # Hardware-Evidenz – Samsung Galaxy A56 5G (`SM-A566B`)
 
+> **Hinweis:** Aktuelle, maßgebliche Zusammenfassung inkl. 7B und Teststand: [`ANTIGRAVITY_HANDOFF.md`](../ANTIGRAVITY_HANDOFF.md).
+
 Alle Angaben stammen direkt aus Messungen auf dem verbundenen Samsung Galaxy A56 5G (`<REDACTED_SERIAL>`, Kernel `6.6.127-android15`) sowie den Host-Tests unter Windows 11.
 
 ---
@@ -66,6 +68,6 @@ Alle Angaben stammen direkt aus Messungen auf dem verbundenen Samsung Galaxy A56
 
 ## 4. Host & Standalone `exynova-kernels`
 
-- **ExyNova Host CTest (`MSVC Release`):** `6/6` Suites bestanden (`0.45 s`).
+- **ExyNova Host CTest (`MSVC Release`):** `7/7` Suites bestanden.
 - **Desktop Workstation (`windows/exynova_desktop.py --self-test`):** `PASS` (`stories15m_q4_0.exyllm` `63.98 tok/s` Host CPU, `qwen25_05b_q8_0.exyllm` `2.07 tok/s` CLI).
 - **OpenCL / NNAPI:** `Samsung Xclipse 540` OpenCL `3.546`; NNAPI meldet nur `nnapi-reference` (`CPU`, `type=2`).

@@ -31,13 +31,21 @@ inline void set_err(std::string* err, const std::string& msg) {
 }  // namespace
 
 uint32_t exyllm_crc32(const uint8_t* data, size_t size) {
+    static uint32_t table[256];
+    static bool table_init = false;
+    if (!table_init) {
+        for (uint32_t i = 0; i < 256u; ++i) {
+            uint32_t c = i;
+            for (int bit = 0; bit < 8; ++bit) {
+                c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+            }
+            table[i] = c;
+        }
+        table_init = true;
+    }
     uint32_t crc = 0xFFFFFFFFu;
     for (size_t i = 0; i < size; ++i) {
-        crc ^= static_cast<uint32_t>(data[i]);
-        for (int bit = 0; bit < 8; ++bit) {
-            const uint32_t mask = (crc & 1u) ? 0xEDB88320u : 0u;
-            crc = (crc >> 1) ^ mask;
-        }
+        crc = table[(crc ^ data[i]) & 0xFFu] ^ (crc >> 8);
     }
     return ~crc;
 }
@@ -141,7 +149,8 @@ bool ExecPlan::parse(const std::vector<uint8_t>& data, std::string* err) {
     return true;
 }
 
-bool ExyllmPackage::open(const std::string& path, ExyllmPackage& out, std::string* err) {
+bool ExyllmPackage::open(const std::string& path, ExyllmPackage& out, std::string* err,
+                         bool verify_full_digest) {
     out = ExyllmPackage{};
     std::ifstream ifs(path, std::ios::binary);
     if (!ifs.is_open()) {
@@ -211,34 +220,38 @@ bool ExyllmPackage::open(const std::string& path, ExyllmPackage& out, std::strin
         out.sections.push_back(s);
     }
 
-    // Verify the trailing SHA-256 over everything before it.
-    ifs.seekg(0, std::ios::beg);
-    crypto::Sha256 hasher;
-    uint64_t remaining = out.file_size - EXYLLM_V4_DIGEST_SIZE;
-    std::vector<uint8_t> chunk(4u * 1024u * 1024u);
-    while (remaining > 0) {
-        const size_t take = static_cast<size_t>(
-            remaining < chunk.size() ? remaining : chunk.size());
-        if (!ifs.read(reinterpret_cast<char*>(chunk.data()), static_cast<std::streamsize>(take))) {
-            set_err(err, "failed to read container body");
-            return false;
-        }
-        hasher.update(chunk.data(), take);
-        remaining -= take;
-    }
-    uint8_t digest[32];
-    hasher.final(digest);
     ifs.seekg(static_cast<std::streamoff>(out.file_size - EXYLLM_V4_DIGEST_SIZE), std::ios::beg);
     uint8_t stored[32];
     if (!ifs.read(reinterpret_cast<char*>(stored), sizeof(stored))) {
         set_err(err, "failed to read container digest");
         return false;
     }
-    if (std::memcmp(digest, stored, 32) != 0) {
-        set_err(err, "SHA-256 mismatch: container is corrupt or was modified");
-        return false;
+    if (verify_full_digest) {
+        // Verify the trailing SHA-256 over everything before it.
+        ifs.seekg(0, std::ios::beg);
+        crypto::Sha256 hasher;
+        uint64_t remaining = out.file_size - EXYLLM_V4_DIGEST_SIZE;
+        std::vector<uint8_t> chunk(4u * 1024u * 1024u);
+        while (remaining > 0) {
+            const size_t take = static_cast<size_t>(
+                remaining < chunk.size() ? remaining : chunk.size());
+            if (!ifs.read(reinterpret_cast<char*>(chunk.data()), static_cast<std::streamsize>(take))) {
+                set_err(err, "failed to read container body");
+                return false;
+            }
+            hasher.update(chunk.data(), take);
+            remaining -= take;
+        }
+        uint8_t digest[32];
+        hasher.final(digest);
+        if (std::memcmp(digest, stored, 32) != 0) {
+            set_err(err, "SHA-256 mismatch: container is corrupt or was modified");
+            return false;
+        }
+        out.digest_hex = crypto::to_hex(digest, 32);
+    } else {
+        out.digest_hex = crypto::to_hex(stored, 32);
     }
-    out.digest_hex = crypto::to_hex(digest, 32);
 
     if (const ExyllmSection* plan_section = out.find("PLAN")) {
         std::vector<uint8_t> plan_bytes;

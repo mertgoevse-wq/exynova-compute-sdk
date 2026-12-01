@@ -193,12 +193,14 @@ void test_v4_container_roundtrip() {
               !pkg.tokenizer_bytes.empty(),
           "v4 package open/verify/plan/tokenizer", err);
 
-    exynova::llm::LlmEngine engine;
-    const bool loaded = opened && engine.load_exyllm_file(path.string(), nullptr, &err);
-    const auto res = loaded ? engine.generate("abc", 4, 0.0f) : exynova::llm::GenerationResult{};
-    check(loaded && engine.is_initialized() && engine.has_package() && engine.has_vocab() &&
-              res.tokens_generated == 4 && res.token_ids.size() == 4,
-          "v4 load + embedded tokenizer + generate (no sidecar)", err);
+    {
+        exynova::llm::LlmEngine engine;
+        const bool loaded = opened && engine.load_exyllm_file(path.string(), nullptr, &err);
+        const auto res = loaded ? engine.generate("abc", 4, 0.0f) : exynova::llm::GenerationResult{};
+        check(loaded && engine.is_initialized() && engine.has_package() && engine.has_vocab() &&
+                  res.tokens_generated == 4 && res.token_ids.size() == 4,
+              "v4 load + embedded tokenizer + generate (no sidecar)", err);
+    }
 
     // Corrupt one payload byte: SHA-256 must reject the container.
     {

@@ -10,6 +10,21 @@
 #include <limits>
 #include <sstream>
 
+#ifdef _WIN32
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#else
+#  include <fcntl.h>
+#  include <sys/mman.h>
+#  include <sys/stat.h>
+#  include <unistd.h>
+#endif
+
 namespace exynova {
 namespace llm {
 
@@ -162,6 +177,141 @@ bool read_matrix(std::istream& ifs, uint32_t quant_type,
     return false;
 }
 
+bool read_matrix_mapped(const uint8_t* base, size_t total_size, size_t& cursor,
+                        uint32_t quant_type, uint32_t rows, uint32_t cols,
+                        WeightMatrix& out, bool& used_mmap, std::string* err) {
+    out = WeightMatrix{};
+    out.rows = rows;
+    out.cols = cols;
+
+    auto consume_bytes = [&](size_t need, const uint8_t*& ptr) -> bool {
+        if (need > total_size || cursor > total_size - need) {
+            set_err(err, "Unexpected EOF in mapped .exyllm file");
+            return false;
+        }
+        ptr = base + cursor;
+        cursor += need;
+        return true;
+    };
+
+    auto aligned4 = [](const void* p) -> bool {
+        return (reinterpret_cast<uintptr_t>(p) & 3u) == 0u;
+    };
+
+    if (quant_type == 0) {
+        out.quant = QuantType::F32;
+        const size_t count = static_cast<size_t>(rows) * cols;
+        const uint8_t* p = nullptr;
+        if (!consume_bytes(count * sizeof(float), p)) return false;
+        if (count > 0 && aligned4(p)) {
+            out.ext_f32 = reinterpret_cast<const float*>(p);
+            used_mmap = true;
+        } else if (count > 0) {
+            out.f32.resize(count);
+            std::memcpy(out.f32.data(), p, count * sizeof(float));
+        }
+        return true;
+    }
+    if (quant_type == 1) {
+        out.quant = QuantType::Q8_0;
+        out.q8.rows = rows;
+        out.q8.cols = cols;
+        const uint32_t pad_cols = out.q8.padded_cols();
+        const size_t words = static_cast<size_t>(rows) * (pad_cols / 4u);
+        const size_t blocks = static_cast<size_t>(rows) * (pad_cols / 32u);
+        const uint8_t* pw = nullptr;
+        const uint8_t* ps = nullptr;
+        if (!consume_bytes(words * sizeof(int32_t), pw) ||
+            !consume_bytes(blocks * sizeof(float), ps)) {
+            return false;
+        }
+        if ((words == 0 || aligned4(pw)) && (blocks == 0 || aligned4(ps))) {
+            out.q8.ext_packed_i8 = words ? reinterpret_cast<const int32_t*>(pw) : nullptr;
+            out.q8.ext_scales = blocks ? reinterpret_cast<const float*>(ps) : nullptr;
+            used_mmap = true;
+        } else {
+            out.q8.packed_i8.resize(words);
+            out.q8.scales.resize(blocks);
+            if (words) std::memcpy(out.q8.packed_i8.data(), pw, words * sizeof(int32_t));
+            if (blocks) std::memcpy(out.q8.scales.data(), ps, blocks * sizeof(float));
+        }
+        return true;
+    }
+    if (quant_type == 2) {
+        out.quant = QuantType::Q4_0;
+        out.q4.rows = rows;
+        out.q4.cols = cols;
+        const uint32_t pad_cols = out.q4.padded_cols();
+        const size_t words = static_cast<size_t>(rows) * (pad_cols / 8u);
+        const size_t blocks = static_cast<size_t>(rows) * (pad_cols / 32u);
+        const uint8_t* pw = nullptr;
+        const uint8_t* ps = nullptr;
+        if (!consume_bytes(words * sizeof(uint32_t), pw) ||
+            !consume_bytes(blocks * sizeof(float), ps)) {
+            return false;
+        }
+        if ((words == 0 || aligned4(pw)) && (blocks == 0 || aligned4(ps))) {
+            out.q4.ext_packed_q4 = words ? reinterpret_cast<const uint32_t*>(pw) : nullptr;
+            out.q4.ext_scales = blocks ? reinterpret_cast<const float*>(ps) : nullptr;
+            used_mmap = true;
+        } else {
+            out.q4.packed_q4.resize(words);
+            out.q4.scales.resize(blocks);
+            if (words) std::memcpy(out.q4.packed_q4.data(), pw, words * sizeof(uint32_t));
+            if (blocks) std::memcpy(out.q4.scales.data(), ps, blocks * sizeof(float));
+        }
+        return true;
+    }
+    if (quant_type == 3) {
+        out.quant = QuantType::FP16;
+        out.f16.rows = rows;
+        out.f16.cols = cols;
+        const uint32_t pad_cols = out.f16.padded_cols();
+        const size_t words = static_cast<size_t>(rows) * (pad_cols / 2u);
+        const uint8_t* pw = nullptr;
+        if (!consume_bytes(words * sizeof(uint32_t), pw)) return false;
+        if (words == 0 || aligned4(pw)) {
+            out.f16.ext_packed_f16 = words ? reinterpret_cast<const uint32_t*>(pw) : nullptr;
+            used_mmap = true;
+        } else {
+            out.f16.packed_f16.resize(words);
+            if (words) std::memcpy(out.f16.packed_f16.data(), pw, words * sizeof(uint32_t));
+        }
+        return true;
+    }
+    set_err(err, "Unsupported quantization type in .exyllm file");
+    return false;
+}
+
+bool read_f32_slice_mapped(const uint8_t* base, size_t total_size, size_t& cursor,
+                           size_t count, FloatSliceView& out, bool& used_mmap,
+                           std::string* err) {
+    out.clear();
+    const size_t need = count * sizeof(float);
+    if (need > total_size || cursor > total_size - need) {
+        set_err(err, "Unexpected EOF reading float slice in mapped .exyllm file");
+        return false;
+    }
+    const uint8_t* p = base + cursor;
+    cursor += need;
+    if (count == 0) return true;
+    if ((reinterpret_cast<uintptr_t>(p) & 3u) == 0u) {
+        out.ext = reinterpret_cast<const float*>(p);
+        out.ext_count = count;
+        used_mmap = true;
+    } else {
+        out.owned.resize(count);
+        std::memcpy(out.owned.data(), p, need);
+    }
+    return true;
+}
+
+bool read_f32_slice_stream(std::istream& ifs, FloatSliceView& out, size_t count) {
+    out.ext = nullptr;
+    out.ext_count = 0;
+    return read_f32_vec(ifs, out.owned, count);
+}
+
 bool file_exists(const std::string& p) {
     std::ifstream ifs(p, std::ios::binary);
     return ifs.is_open();
@@ -291,14 +441,16 @@ std::vector<float> dequantize_q8_0(const Q8_0Matrix& mat) {
     const uint32_t blocks_per_row = pad_cols / 32u;
     const uint32_t words_per_row = pad_cols / 4u;
 
+    const float* s_ptr = mat.scales_ptr();
+    const int32_t* p_ptr = mat.packed_ptr();
     for (uint32_t r = 0; r < mat.rows; ++r) {
         float* row_out = out.data() + static_cast<size_t>(r) * mat.cols;
         for (uint32_t b = 0; b < blocks_per_row; ++b) {
-            const float scale = mat.scales[static_cast<size_t>(r) * blocks_per_row + b];
+            const float scale = s_ptr[static_cast<size_t>(r) * blocks_per_row + b];
             const uint32_t k_start = b * 32u;
             for (uint32_t g = 0; g < 8u; ++g) {
                 const uint32_t word = static_cast<uint32_t>(
-                    mat.packed_i8[static_cast<size_t>(r) * words_per_row + b * 8u + g]);
+                    p_ptr[static_cast<size_t>(r) * words_per_row + b * 8u + g]);
                 for (uint32_t byte_i = 0; byte_i < 4u; ++byte_i) {
                     const uint32_t k = k_start + g * 4u + byte_i;
                     if (k < mat.cols) {
@@ -368,14 +520,16 @@ std::vector<float> dequantize_q4_0(const Q4_0Matrix& mat) {
     const uint32_t blocks_per_row = pad_cols / 32u;
     const uint32_t words_per_row = pad_cols / 8u;
 
+    const float* s_ptr = mat.scales_ptr();
+    const uint32_t* p_ptr = mat.packed_ptr();
     for (uint32_t r = 0; r < mat.rows; ++r) {
         float* row_out = out.data() + static_cast<size_t>(r) * mat.cols;
         for (uint32_t b = 0; b < blocks_per_row; ++b) {
-            const float scale = mat.scales[static_cast<size_t>(r) * blocks_per_row + b];
+            const float scale = s_ptr[static_cast<size_t>(r) * blocks_per_row + b];
             const uint32_t k_start = b * 32u;
             for (uint32_t g = 0; g < 4u; ++g) {
                 const uint32_t word =
-                    mat.packed_q4[static_cast<size_t>(r) * words_per_row + b * 4u + g];
+                    p_ptr[static_cast<size_t>(r) * words_per_row + b * 4u + g];
                 for (uint32_t nib = 0; nib < 8u; ++nib) {
                     const uint32_t k = k_start + g * 8u + nib;
                     if (k < mat.cols) {
@@ -423,10 +577,11 @@ std::vector<float> dequantize_f16(const FP16Matrix& mat) {
 
     const uint32_t pad_cols = mat.padded_cols();
     const uint32_t words_per_row = pad_cols / 2u;
+    const uint32_t* p_ptr = mat.packed_ptr();
     for (uint32_t r = 0; r < mat.rows; ++r) {
         float* row_out = out.data() + static_cast<size_t>(r) * mat.cols;
         for (uint32_t p = 0; p < words_per_row; ++p) {
-            const uint32_t word = mat.packed_f16[static_cast<size_t>(r) * words_per_row + p];
+            const uint32_t word = p_ptr[static_cast<size_t>(r) * words_per_row + p];
             const uint32_t k0 = p * 2u;
             const uint32_t k1 = k0 + 1u;
             row_out[k0] = float16_to_float32(static_cast<uint16_t>(word & 0xFFFFu));
@@ -438,15 +593,125 @@ std::vector<float> dequantize_f16(const FP16Matrix& mat) {
     return out;
 }
 
+struct LlmEngine::MappedFileState {
+    const uint8_t* data = nullptr;
+    size_t size = 0;
+#ifdef _WIN32
+    HANDLE file_handle = INVALID_HANDLE_VALUE;
+    HANDLE map_handle = nullptr;
+#else
+    int fd = -1;
+#endif
+
+    ~MappedFileState() { close(); }
+
+    void close() {
+#ifdef _WIN32
+        if (data) {
+            UnmapViewOfFile(data);
+            data = nullptr;
+        }
+        if (map_handle) {
+            CloseHandle(map_handle);
+            map_handle = nullptr;
+        }
+        if (file_handle != INVALID_HANDLE_VALUE) {
+            CloseHandle(file_handle);
+            file_handle = INVALID_HANDLE_VALUE;
+        }
+#else
+        if (data && size > 0) {
+            munmap(const_cast<uint8_t*>(data), size);
+        }
+        data = nullptr;
+        if (fd >= 0) {
+            ::close(fd);
+            fd = -1;
+        }
+#endif
+        size = 0;
+    }
+
+    bool open_ro(const std::string& path, std::string* err) {
+        close();
+#ifdef _WIN32
+        std::wstring wpath;
+        int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+        if (wlen > 0) {
+            wpath.resize(static_cast<size_t>(wlen));
+            MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, &wpath[0], wlen);
+            file_handle = CreateFileW(wpath.c_str(), GENERIC_READ,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        } else {
+            file_handle = CreateFileA(path.c_str(), GENERIC_READ,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        }
+        if (file_handle == INVALID_HANDLE_VALUE) {
+            set_err(err, "CreateFile failed for mmap: " + path);
+            return false;
+        }
+        LARGE_INTEGER fsz{};
+        if (!GetFileSizeEx(file_handle, &fsz) || fsz.QuadPart <= 0) {
+            close();
+            set_err(err, "GetFileSizeEx failed for mmap: " + path);
+            return false;
+        }
+        size = static_cast<size_t>(fsz.QuadPart);
+        map_handle = CreateFileMappingW(file_handle, nullptr, PAGE_READONLY, 0, 0, nullptr);
+        if (!map_handle) {
+            close();
+            set_err(err, "CreateFileMapping failed for mmap: " + path);
+            return false;
+        }
+        void* view = MapViewOfFile(map_handle, FILE_MAP_READ, 0, 0, 0);
+        if (!view) {
+            close();
+            set_err(err, "MapViewOfFile failed for mmap: " + path);
+            return false;
+        }
+        data = static_cast<const uint8_t*>(view);
+        return true;
+#else
+        fd = ::open(path.c_str(), O_RDONLY);
+        if (fd < 0) {
+            set_err(err, "open(O_RDONLY) failed for mmap: " + path);
+            return false;
+        }
+        struct stat st{};
+        if (::fstat(fd, &st) != 0 || st.st_size <= 0) {
+            close();
+            set_err(err, "fstat failed for mmap: " + path);
+            return false;
+        }
+        size = static_cast<size_t>(st.st_size);
+        void* view = ::mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
+        if (view == MAP_FAILED) {
+            close();
+            set_err(err, "mmap(PROT_READ) failed for: " + path);
+            return false;
+        }
+        ::madvise(view, size, MADV_RANDOM);
+        data = static_cast<const uint8_t*>(view);
+        return true;
+#endif
+    }
+};
+
 LlmEngine::~LlmEngine() {
     if (vk_) {
         vk_->clear_weight_cache();
     }
+    mapped_file_.reset();
 }
 
 size_t LlmEngine::model_bytes() const {
+    const size_t f16_emb_bytes = token_embedding_f16_ext_
+        ? token_embedding_f16_count_ * sizeof(uint16_t)
+        : token_embedding_f16_.size() * sizeof(uint16_t);
     size_t total = token_embedding_.size() * sizeof(float) +
-                   token_embedding_f16_.size() * sizeof(uint16_t) +
+                   f16_emb_bytes +
                    final_norm_.size() * sizeof(float) +
                    lm_head_.storage_bytes();
     for (const auto& lw : layers_) {
@@ -541,8 +806,13 @@ bool LlmEngine::init_demo_tiny_lm(const LlmConfig& cfg,
     const float inv_sqrt_hid = 1.0f / std::sqrt(static_cast<float>(cfg_.hidden_dim));
 
     uint32_t rng = 0x13572468u;
+    mapped_file_.reset();
+    mmap_weights_active_ = false;
     token_embedding_f16_.clear();
-    token_embedding_ = make_seeded_weights(
+    token_embedding_f16_ext_ = nullptr;
+    token_embedding_f16_count_ = 0;
+    token_embedding_.clear();
+    token_embedding_.owned = make_seeded_weights(
         static_cast<size_t>(cfg_.vocab_size) * cfg_.dim, rng, 0.25f);
 
     layers_.resize(cfg_.n_layers);
@@ -646,7 +916,8 @@ bool LlmEngine::load_vocab_stream(std::istream& ifs, std::string* err) {
 bool LlmEngine::load_exyllm_file(const std::string& path,
                                  gpu::VulkanComputeBackend* vk,
                                  std::string* err) {
-    // Peek at the version so v4 single-file packages take the package path.
+    uint32_t version = 0;
+    uint64_t file_size = 0;
     {
         std::ifstream probe(path, std::ios::binary);
         if (!probe.is_open()) {
@@ -654,7 +925,6 @@ bool LlmEngine::load_exyllm_file(const std::string& path,
             return false;
         }
         char magic[4] = {};
-        uint32_t version = 0;
         if (!probe.read(magic, 4) || std::memcmp(magic, "ELLM", 4) != 0) {
             set_err(err, "Invalid .exyllm magic header (expected 'ELLM')");
             return false;
@@ -663,18 +933,35 @@ bool LlmEngine::load_exyllm_file(const std::string& path,
             set_err(err, "Failed to read .exyllm header");
             return false;
         }
-        if (version == EXYLLM_V4_VERSION) {
-            ExyllmPackage pkg;
-            std::string perr;
-            if (!ExyllmPackage::open(path, pkg, &perr)) {
-                set_err(err, "Invalid .exyllm v4 package: " + perr);
-                return false;
+        probe.seekg(0, std::ios::end);
+        file_size = static_cast<uint64_t>(probe.tellg());
+    }
+
+    const bool full_digest = verify_package_ || (file_size <= 1024ULL * 1024ULL * 1024ULL);
+    if (version == EXYLLM_V4_VERSION) {
+        ExyllmPackage pkg;
+        std::string perr;
+        if (!ExyllmPackage::open(path, pkg, &perr, full_digest)) {
+            set_err(err, "Invalid .exyllm v4 package: " + perr);
+            return false;
+        }
+        const ExyllmSection* core = pkg.find("CORE");
+        if (core == nullptr) {
+            set_err(err, "v4 package has no CORE section");
+            return false;
+        }
+        bool loaded = false;
+        if (use_mmap_) {
+            auto mapping = std::make_shared<MappedFileState>();
+            std::string merr;
+            if (mapping->open_ro(path, &merr)) {
+                loaded = load_exyllm_mapped(mapping, core->offset, core->length, vk, err);
+                if (!loaded) {
+                    return false;
+                }
             }
-            const ExyllmSection* core = pkg.find("CORE");
-            if (core == nullptr) {
-                set_err(err, "v4 package has no CORE section");
-                return false;
-            }
+        }
+        if (!loaded) {
             std::ifstream core_stream(path, std::ios::binary);
             if (!core_stream.is_open()) {
                 set_err(err, "Failed to reopen .exyllm file for CORE streaming");
@@ -684,34 +971,218 @@ bool LlmEngine::load_exyllm_file(const std::string& path,
             if (!load_exyllm_stream(core_stream, vk, err)) {
                 return false;
             }
-            package_ = std::move(pkg);
-            if (!package_.tokenizer_bytes.empty()) {
-                std::istringstream tok_stream(
-                    std::string(reinterpret_cast<const char*>(package_.tokenizer_bytes.data()),
-                                package_.tokenizer_bytes.size()));
-                std::string terr;
-                if (!load_vocab_stream(tok_stream, &terr)) {
-                    set_err(err, "v4 embedded tokenizer: " + terr);
-                    return false;
-                }
-            }
-            return true;
         }
+        package_ = std::move(pkg);
+        if (!package_.tokenizer_bytes.empty()) {
+            std::istringstream tok_stream(
+                std::string(reinterpret_cast<const char*>(package_.tokenizer_bytes.data()),
+                            package_.tokenizer_bytes.size()));
+            std::string terr;
+            if (!load_vocab_stream(tok_stream, &terr)) {
+                set_err(err, "v4 embedded tokenizer: " + terr);
+                return false;
+            }
+        }
+        return true;
     }
 
-    std::ifstream ifs(path, std::ios::binary);
-    if (!ifs.is_open()) {
-        set_err(err, "Failed to open .exyllm file: " + path);
-        return false;
+    bool loaded = false;
+    if (use_mmap_) {
+        auto mapping = std::make_shared<MappedFileState>();
+        std::string merr;
+        if (mapping->open_ro(path, &merr)) {
+            loaded = load_exyllm_mapped(mapping, 0ULL, static_cast<uint64_t>(mapping->size), vk, err);
+            if (!loaded) {
+                return false;
+            }
+        }
     }
-    if (!load_exyllm_stream(ifs, vk, err)) {
-        return false;
+    if (!loaded) {
+        std::ifstream ifs(path, std::ios::binary);
+        if (!ifs.is_open()) {
+            set_err(err, "Failed to open .exyllm file: " + path);
+            return false;
+        }
+        if (!load_exyllm_stream(ifs, vk, err)) {
+            return false;
+        }
     }
     const std::string sidecar_tok = path + ".tok";
     if (file_exists(sidecar_tok)) {
         std::string tok_err;
         load_vocab_file(sidecar_tok, &tok_err);
     }
+    return true;
+}
+
+bool LlmEngine::load_exyllm_mapped(const std::shared_ptr<MappedFileState>& mapping,
+                                   uint64_t core_offset, uint64_t core_length,
+                                   gpu::VulkanComputeBackend* vk, std::string* err) {
+    package_ = ExyllmPackage{};
+    if (!mapping || !mapping->data || core_offset + 16u > mapping->size ||
+        core_offset + core_length > mapping->size) {
+        set_err(err, "Invalid mapped CORE range");
+        return false;
+    }
+    const uint8_t* base = mapping->data + core_offset;
+    const size_t total_size = static_cast<size_t>(core_length);
+    size_t cursor = 0;
+
+    auto read_u32_m = [&](uint32_t& out) -> bool {
+        if (cursor + 4u > total_size) return false;
+        std::memcpy(&out, base + cursor, 4u);
+        cursor += 4u;
+        return true;
+    };
+    auto read_f32_m = [&](float& out) -> bool {
+        if (cursor + 4u > total_size) return false;
+        std::memcpy(&out, base + cursor, 4u);
+        cursor += 4u;
+        return true;
+    };
+
+    if (total_size < 4u || std::memcmp(base, "ELLM", 4) != 0) {
+        set_err(err, "Invalid .exyllm magic header (expected 'ELLM')");
+        return false;
+    }
+    cursor = 4u;
+
+    uint32_t version = 0;
+    uint32_t quant_type = 0;
+    LlmConfig cfg;
+    if (!read_u32_m(version) || (version < 1 || version > 3) ||
+        !read_u32_m(cfg.vocab_size) ||
+        !read_u32_m(cfg.dim) ||
+        !read_u32_m(cfg.hidden_dim) ||
+        !read_u32_m(cfg.n_layers) ||
+        !read_u32_m(cfg.n_heads) ||
+        !read_u32_m(cfg.n_kv_heads) ||
+        !read_u32_m(cfg.max_seq_len) ||
+        !read_f32_m(cfg.rms_eps) ||
+        !read_f32_m(cfg.rope_theta) ||
+        !read_u32_m(quant_type)) {
+        set_err(err, "Failed to read mapped .exyllm header");
+        return false;
+    }
+    if (version >= 2) {
+        if (!read_u32_m(cfg.rope_mode) ||
+            !read_u32_m(cfg.bos_token_id) ||
+            !read_u32_m(cfg.eos_token_id)) {
+            set_err(err, "Failed to read mapped .exyllm v2 header");
+            return false;
+        }
+    }
+    bool fp16_emb = false;
+    uint32_t head_quant = quant_type;
+    if (version >= 3) {
+        uint32_t flags = 0;
+        if (!read_u32_m(flags) || !read_u32_m(cfg.alt_eos_token_id)) {
+            set_err(err, "Failed to read mapped .exyllm v3 header");
+            return false;
+        }
+        cfg.has_qkv_bias = (flags & 1u) != 0u;
+        fp16_emb = (flags & 2u) != 0u;
+        if ((flags & 4u) != 0u) {
+            head_quant = 1u;
+        }
+    }
+    if (max_seq_len_override_ > 0u) {
+        cfg.max_seq_len = std::min(cfg.max_seq_len, max_seq_len_override_);
+    }
+    if (!validate_config(cfg, err)) {
+        return false;
+    }
+    if (quant_type > 3u) {
+        set_err(err, "Unsupported quant_type in .exyllm header");
+        return false;
+    }
+
+    const uint32_t head_dim = cfg.dim / cfg.n_heads;
+    const uint32_t kv_dim = cfg.n_kv_heads * head_dim;
+    bool used_mmap = false;
+
+    FloatSliceView emb;
+    std::vector<uint16_t> emb_f16;
+    const uint16_t* emb_f16_ext = nullptr;
+    size_t emb_f16_count = 0;
+    const size_t emb_elems = static_cast<size_t>(cfg.vocab_size) * cfg.dim;
+    if (fp16_emb) {
+        const size_t need = emb_elems * sizeof(uint16_t);
+        if (need > total_size || cursor > total_size - need) {
+            set_err(err, "Failed to read FP16 embeddings from mapped .exyllm");
+            return false;
+        }
+        const uint8_t* p = base + cursor;
+        cursor += need;
+        if ((reinterpret_cast<uintptr_t>(p) & 1u) == 0u) {
+            emb_f16_ext = reinterpret_cast<const uint16_t*>(p);
+            emb_f16_count = emb_elems;
+            used_mmap = true;
+        } else {
+            emb_f16.resize(emb_elems);
+            std::memcpy(emb_f16.data(), p, need);
+        }
+    } else if (!read_f32_slice_mapped(base, total_size, cursor, emb_elems, emb, used_mmap, err)) {
+        return false;
+    }
+
+    std::vector<TransformerLayerWeights> layers(cfg.n_layers);
+    for (uint32_t l = 0; l < cfg.n_layers; ++l) {
+        auto& lw = layers[l];
+        if (!read_f32_slice_mapped(base, total_size, cursor, cfg.dim, lw.attn_norm, used_mmap, err) ||
+            !read_matrix_mapped(base, total_size, cursor, quant_type, cfg.dim, cfg.dim, lw.wq, used_mmap, err) ||
+            !read_matrix_mapped(base, total_size, cursor, quant_type, kv_dim, cfg.dim, lw.wk, used_mmap, err) ||
+            !read_matrix_mapped(base, total_size, cursor, quant_type, kv_dim, cfg.dim, lw.wv, used_mmap, err)) {
+            return false;
+        }
+        if (cfg.has_qkv_bias) {
+            if (!read_f32_slice_mapped(base, total_size, cursor, cfg.dim, lw.bq, used_mmap, err) ||
+                !read_f32_slice_mapped(base, total_size, cursor, kv_dim, lw.bk, used_mmap, err) ||
+                !read_f32_slice_mapped(base, total_size, cursor, kv_dim, lw.bv, used_mmap, err)) {
+                return false;
+            }
+        }
+        if (!read_matrix_mapped(base, total_size, cursor, quant_type, cfg.dim, cfg.dim, lw.wo, used_mmap, err) ||
+            !read_f32_slice_mapped(base, total_size, cursor, cfg.dim, lw.ffn_norm, used_mmap, err) ||
+            !read_matrix_mapped(base, total_size, cursor, quant_type, cfg.hidden_dim, cfg.dim, lw.w1, used_mmap, err) ||
+            !read_matrix_mapped(base, total_size, cursor, quant_type, cfg.dim, cfg.hidden_dim, lw.w2, used_mmap, err) ||
+            !read_matrix_mapped(base, total_size, cursor, quant_type, cfg.hidden_dim, cfg.dim, lw.w3, used_mmap, err)) {
+            return false;
+        }
+    }
+
+    FloatSliceView fnorm;
+    if (!read_f32_slice_mapped(base, total_size, cursor, cfg.dim, fnorm, used_mmap, err)) {
+        return false;
+    }
+    WeightMatrix head;
+    if (!read_matrix_mapped(base, total_size, cursor, head_quant, cfg.vocab_size, cfg.dim, head, used_mmap, err)) {
+        return false;
+    }
+
+    if (vk_) {
+        vk_->clear_weight_cache();
+    }
+
+    cfg_ = cfg;
+    vk_ = vk;
+    mapped_file_ = mapping;
+    mmap_weights_active_ = used_mmap;
+    is_demo_ = false;
+    has_vocab_ = false;
+    vocab_.clear();
+    piece_to_id_.clear();
+    cached_tokens_.clear();
+    quant_type_ = static_cast<QuantType>(quant_type);
+    token_embedding_ = std::move(emb);
+    token_embedding_f16_ = std::move(emb_f16);
+    token_embedding_f16_ext_ = emb_f16_ext;
+    token_embedding_f16_count_ = emb_f16_count;
+    layers_ = std::move(layers);
+    final_norm_ = std::move(fnorm);
+    lm_head_ = std::move(head);
+    allocate_state();
+    initialized_ = true;
     return true;
 }
 
@@ -768,6 +1239,9 @@ bool LlmEngine::load_exyllm_stream(std::istream& ifs,
         }
     }
 
+    if (max_seq_len_override_ > 0u) {
+        cfg.max_seq_len = std::min(cfg.max_seq_len, max_seq_len_override_);
+    }
     if (!validate_config(cfg, err)) {
         return false;
     }
@@ -779,7 +1253,7 @@ bool LlmEngine::load_exyllm_stream(std::istream& ifs,
     const uint32_t head_dim = cfg.dim / cfg.n_heads;
     const uint32_t kv_dim = cfg.n_kv_heads * head_dim;
 
-    std::vector<float> emb;
+    FloatSliceView emb;
     std::vector<uint16_t> emb_f16;
     const size_t emb_elems = static_cast<size_t>(cfg.vocab_size) * cfg.dim;
     if (fp16_emb) {
@@ -790,7 +1264,7 @@ bool LlmEngine::load_exyllm_stream(std::istream& ifs,
             set_err(err, "Failed to read FP16 token embeddings from .exyllm file");
             return false;
         }
-    } else if (!read_f32_vec(ifs, emb, emb_elems)) {
+    } else if (!read_f32_slice_stream(ifs, emb, emb_elems)) {
         set_err(err, "Failed to read token embeddings from .exyllm file");
         return false;
     }
@@ -798,22 +1272,22 @@ bool LlmEngine::load_exyllm_stream(std::istream& ifs,
     std::vector<TransformerLayerWeights> layers(cfg.n_layers);
     for (uint32_t l = 0; l < cfg.n_layers; ++l) {
         auto& lw = layers[l];
-        if (!read_f32_vec(ifs, lw.attn_norm, cfg.dim) ||
+        if (!read_f32_slice_stream(ifs, lw.attn_norm, cfg.dim) ||
             !read_matrix(ifs, quant_type, cfg.dim, cfg.dim, lw.wq, err) ||
             !read_matrix(ifs, quant_type, kv_dim, cfg.dim, lw.wk, err) ||
             !read_matrix(ifs, quant_type, kv_dim, cfg.dim, lw.wv, err)) {
             return false;
         }
         if (cfg.has_qkv_bias) {
-            if (!read_f32_vec(ifs, lw.bq, cfg.dim) ||
-                !read_f32_vec(ifs, lw.bk, kv_dim) ||
-                !read_f32_vec(ifs, lw.bv, kv_dim)) {
+            if (!read_f32_slice_stream(ifs, lw.bq, cfg.dim) ||
+                !read_f32_slice_stream(ifs, lw.bk, kv_dim) ||
+                !read_f32_slice_stream(ifs, lw.bv, kv_dim)) {
                 set_err(err, "Failed to read QKV bias vectors from .exyllm v3 file");
                 return false;
             }
         }
         if (!read_matrix(ifs, quant_type, cfg.dim, cfg.dim, lw.wo, err) ||
-            !read_f32_vec(ifs, lw.ffn_norm, cfg.dim) ||
+            !read_f32_slice_stream(ifs, lw.ffn_norm, cfg.dim) ||
             !read_matrix(ifs, quant_type, cfg.hidden_dim, cfg.dim, lw.w1, err) ||
             !read_matrix(ifs, quant_type, cfg.dim, cfg.hidden_dim, lw.w2, err) ||
             !read_matrix(ifs, quant_type, cfg.hidden_dim, cfg.dim, lw.w3, err)) {
@@ -821,8 +1295,8 @@ bool LlmEngine::load_exyllm_stream(std::istream& ifs,
         }
     }
 
-    std::vector<float> fnorm;
-    if (!read_f32_vec(ifs, fnorm, cfg.dim)) {
+    FloatSliceView fnorm;
+    if (!read_f32_slice_stream(ifs, fnorm, cfg.dim)) {
         set_err(err, "Failed to read final_norm from .exyllm file");
         return false;
     }
@@ -837,6 +1311,8 @@ bool LlmEngine::load_exyllm_stream(std::istream& ifs,
 
     cfg_ = cfg;
     vk_ = vk;
+    mapped_file_.reset();
+    mmap_weights_active_ = false;
     is_demo_ = false;
     has_vocab_ = false;
     vocab_.clear();
@@ -845,6 +1321,8 @@ bool LlmEngine::load_exyllm_stream(std::istream& ifs,
     quant_type_ = static_cast<QuantType>(quant_type);
     token_embedding_ = std::move(emb);
     token_embedding_f16_ = std::move(emb_f16);
+    token_embedding_f16_ext_ = nullptr;
+    token_embedding_f16_count_ = 0;
     layers_ = std::move(layers);
     final_norm_ = std::move(fnorm);
     lm_head_ = std::move(head);
@@ -1073,6 +1551,8 @@ bool LlmEngine::run_matvec(const WeightMatrix& w, const float* x, float* y,
                            std::string* err) {
     if (w.quant == QuantType::Q8_0) {
         const uint32_t pad_cols = w.q8.padded_cols();
+        const int32_t* w_ptr = w.q8.packed_ptr();
+        const float* s_ptr = w.q8.scales_ptr();
         if (vk_ && vk_->is_initialized()) {
             const float* x_ptr = x;
             if (pad_cols != w.cols) {
@@ -1080,7 +1560,27 @@ bool LlmEngine::run_matvec(const WeightMatrix& w, const float* x, float* y,
                 std::memcpy(x_pad_.data(), x, static_cast<size_t>(w.cols) * sizeof(float));
                 x_ptr = x_pad_.data();
             }
-            return vk_->matvec_q8_0(w.q8.packed_i8.data(), w.q8.scales.data(), x_ptr, y,
+            const uint32_t words_per_row = pad_cols / 4u;
+            const uint32_t blocks_per_row = pad_cols / 32u;
+            const size_t total_bytes = static_cast<size_t>(w.rows) * words_per_row * sizeof(int32_t);
+            const size_t cache_cap = static_cast<size_t>(vk_->max_cache_bytes());
+            // When streaming a huge matrix (e.g. 7B lm_head ~545 MiB) that won't fit in cache,
+            // chunk by rows (~64 MiB per dispatch) so slot_buffers[0] never triggers OOM/maxStorageBufferRange.
+            constexpr size_t kMaxStreamChunkBytes = 64ULL * 1024ULL * 1024ULL;
+            if (total_bytes > kMaxStreamChunkBytes && total_bytes > cache_cap) {
+                const uint32_t row_bytes = std::max<uint32_t>(1u, words_per_row * sizeof(int32_t));
+                const uint32_t chunk_rows = std::max<uint32_t>(1u, static_cast<uint32_t>(kMaxStreamChunkBytes / row_bytes));
+                for (uint32_t r0 = 0; r0 < w.rows; r0 += chunk_rows) {
+                    const uint32_t rc = std::min<uint32_t>(chunk_rows, w.rows - r0);
+                    if (!vk_->matvec_q8_0(w_ptr + static_cast<size_t>(r0) * words_per_row,
+                                          s_ptr + static_cast<size_t>(r0) * blocks_per_row,
+                                          x_ptr, y + r0, rc, pad_cols, nullptr, err, false)) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            return vk_->matvec_q8_0(w_ptr, s_ptr, x_ptr, y,
                                     w.rows, pad_cols, nullptr, err, true);
         }
         const uint32_t words_per_row = pad_cols / 4u;
@@ -1088,12 +1588,12 @@ bool LlmEngine::run_matvec(const WeightMatrix& w, const float* x, float* y,
         for (uint32_t m = 0; m < w.rows; ++m) {
             double acc = 0.0;
             for (uint32_t b = 0; b < blocks_per_row; ++b) {
-                const float scale = w.q8.scales[static_cast<size_t>(m) * blocks_per_row + b];
+                const float scale = s_ptr[static_cast<size_t>(m) * blocks_per_row + b];
                 const uint32_t k_start = b * 32u;
                 double block_dot = 0.0;
                 for (uint32_t g = 0; g < 8u; ++g) {
                     const uint32_t word = static_cast<uint32_t>(
-                        w.q8.packed_i8[static_cast<size_t>(m) * words_per_row + b * 8u + g]);
+                        w_ptr[static_cast<size_t>(m) * words_per_row + b * 8u + g]);
                     for (uint32_t byte_i = 0; byte_i < 4u; ++byte_i) {
                         const uint32_t k = k_start + g * 4u + byte_i;
                         if (k < w.cols) {
@@ -1111,6 +1611,8 @@ bool LlmEngine::run_matvec(const WeightMatrix& w, const float* x, float* y,
 
     if (w.quant == QuantType::Q4_0) {
         const uint32_t pad_cols = w.q4.padded_cols();
+        const uint32_t* w_ptr = w.q4.packed_ptr();
+        const float* s_ptr = w.q4.scales_ptr();
         if (vk_ && vk_->is_initialized()) {
             const float* x_ptr = x;
             if (pad_cols != w.cols) {
@@ -1118,7 +1620,25 @@ bool LlmEngine::run_matvec(const WeightMatrix& w, const float* x, float* y,
                 std::memcpy(x_pad_.data(), x, static_cast<size_t>(w.cols) * sizeof(float));
                 x_ptr = x_pad_.data();
             }
-            return vk_->matvec_q4_0(w.q4.packed_q4.data(), w.q4.scales.data(), x_ptr, y,
+            const uint32_t words_per_row = pad_cols / 8u;
+            const uint32_t blocks_per_row = pad_cols / 32u;
+            const size_t total_bytes = static_cast<size_t>(w.rows) * words_per_row * sizeof(uint32_t);
+            const size_t cache_cap = static_cast<size_t>(vk_->max_cache_bytes());
+            constexpr size_t kMaxStreamChunkBytes = 64ULL * 1024ULL * 1024ULL;
+            if (total_bytes > kMaxStreamChunkBytes && total_bytes > cache_cap) {
+                const uint32_t row_bytes = std::max<uint32_t>(1u, words_per_row * sizeof(uint32_t));
+                const uint32_t chunk_rows = std::max<uint32_t>(1u, static_cast<uint32_t>(kMaxStreamChunkBytes / row_bytes));
+                for (uint32_t r0 = 0; r0 < w.rows; r0 += chunk_rows) {
+                    const uint32_t rc = std::min<uint32_t>(chunk_rows, w.rows - r0);
+                    if (!vk_->matvec_q4_0(w_ptr + static_cast<size_t>(r0) * words_per_row,
+                                          s_ptr + static_cast<size_t>(r0) * blocks_per_row,
+                                          x_ptr, y + r0, rc, pad_cols, nullptr, err, false)) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            return vk_->matvec_q4_0(w_ptr, s_ptr, x_ptr, y,
                                     w.rows, pad_cols, nullptr, err, true);
         }
         const uint32_t words_per_row = pad_cols / 8u;
@@ -1126,12 +1646,12 @@ bool LlmEngine::run_matvec(const WeightMatrix& w, const float* x, float* y,
         for (uint32_t m = 0; m < w.rows; ++m) {
             double acc = 0.0;
             for (uint32_t b = 0; b < blocks_per_row; ++b) {
-                const float scale = w.q4.scales[static_cast<size_t>(m) * blocks_per_row + b];
+                const float scale = s_ptr[static_cast<size_t>(m) * blocks_per_row + b];
                 const uint32_t k_start = b * 32u;
                 double block_dot = 0.0;
                 for (uint32_t g = 0; g < 4u; ++g) {
                     const uint32_t word =
-                        w.q4.packed_q4[static_cast<size_t>(m) * words_per_row + b * 4u + g];
+                        w_ptr[static_cast<size_t>(m) * words_per_row + b * 4u + g];
                     for (uint32_t nib = 0; nib < 8u; ++nib) {
                         const uint32_t k = k_start + g * 8u + nib;
                         if (k < w.cols) {
@@ -1149,6 +1669,7 @@ bool LlmEngine::run_matvec(const WeightMatrix& w, const float* x, float* y,
 
     if (w.quant == QuantType::FP16) {
         const uint32_t pad_cols = w.f16.padded_cols();
+        const uint32_t* w_ptr = w.f16.packed_ptr();
         if (vk_ && vk_->is_initialized()) {
             const float* x_ptr = x;
             if (pad_cols != w.cols) {
@@ -1156,14 +1677,14 @@ bool LlmEngine::run_matvec(const WeightMatrix& w, const float* x, float* y,
                 std::memcpy(x_pad_.data(), x, static_cast<size_t>(w.cols) * sizeof(float));
                 x_ptr = x_pad_.data();
             }
-            return vk_->matvec_f16(w.f16.packed_f16.data(), x_ptr, y,
+            return vk_->matvec_f16(w_ptr, x_ptr, y,
                                    w.rows, pad_cols, nullptr, err, true);
         }
         const uint32_t words_per_row = pad_cols / 2u;
         for (uint32_t m = 0; m < w.rows; ++m) {
             double acc = 0.0;
             for (uint32_t p = 0; p < words_per_row; ++p) {
-                const uint32_t word = w.f16.packed_f16[static_cast<size_t>(m) * words_per_row + p];
+                const uint32_t word = w_ptr[static_cast<size_t>(m) * words_per_row + p];
                 const uint32_t k0 = p * 2u;
                 const uint32_t k1 = k0 + 1u;
                 acc += static_cast<double>(float16_to_float32(static_cast<uint16_t>(word & 0xFFFFu))) *
@@ -1179,13 +1700,12 @@ bool LlmEngine::run_matvec(const WeightMatrix& w, const float* x, float* y,
     }
 
     // F32
+    const float* w_ptr = w.f32_ptr();
     if (vk_ && vk_->is_initialized()) {
-        // Compute x * W^T via matmul(x[1, K], W^T)? matmul expects B[K, N]; simpler to keep CPU or transpose,
-        // wait: matmul(W[M, K], x[K, 1]) IS matrix * column-vector! Let's call vk_->matmul(w, x, y, M, 1, K)!
-        return vk_->matmul(w.f32.data(), x, y, w.rows, 1u, w.cols, nullptr, err);
+        return vk_->matmul(w_ptr, x, y, w.rows, 1u, w.cols, nullptr, err);
     }
     for (uint32_t m = 0; m < w.rows; ++m) {
-        const float* row_ptr = w.f32.data() + static_cast<size_t>(m) * w.cols;
+        const float* row_ptr = w_ptr + static_cast<size_t>(m) * w.cols;
         double acc = 0.0;
         for (uint32_t k = 0; k < w.cols; ++k) {
             acc += static_cast<double>(row_ptr[k]) * static_cast<double>(x[k]);
@@ -1219,13 +1739,13 @@ bool LlmEngine::run_matvec_batch(const WeightMatrix* const* mats, float* const* 
             if (q == QuantType::Q4_0) {
                 gpu::VulkanComputeBackend::Q4_0BatchItem items[4]{};
                 for (uint32_t i = 0; i < count; ++i) {
-                    items[i] = {mats[i]->q4.packed_q4.data(), mats[i]->q4.scales.data(), outs[i], mats[i]->rows};
+                    items[i] = {mats[i]->q4.packed_ptr(), mats[i]->q4.scales_ptr(), outs[i], mats[i]->rows};
                 }
                 return vk_->matvec_q4_0_batch(items, count, x_ptr, pad_cols, nullptr, err, true);
             } else {
                 gpu::VulkanComputeBackend::Q8_0BatchItem items[4]{};
                 for (uint32_t i = 0; i < count; ++i) {
-                    items[i] = {mats[i]->q8.packed_i8.data(), mats[i]->q8.scales.data(), outs[i], mats[i]->rows};
+                    items[i] = {mats[i]->q8.packed_ptr(), mats[i]->q8.scales_ptr(), outs[i], mats[i]->rows};
                 }
                 return vk_->matvec_q8_0_batch(items, count, x_ptr, pad_cols, nullptr, err, true);
             }
@@ -1323,10 +1843,13 @@ bool LlmEngine::forward_token(uint32_t token_id, uint32_t pos,
     const float inv_sqrt_hd = 1.0f / std::sqrt(static_cast<float>(head_dim));
     const uint32_t seq_len = pos + 1u;
 
-    if (!token_embedding_f16_.empty()) {
+    if (token_embedding_f16_ext_ != nullptr || !token_embedding_f16_.empty()) {
+        const uint16_t* emb_ptr = token_embedding_f16_ext_
+            ? token_embedding_f16_ext_
+            : token_embedding_f16_.data();
         const size_t base = static_cast<size_t>(token_id) * dim;
         for (uint32_t i = 0; i < dim; ++i) {
-            x_[i] = float16_to_float32(token_embedding_f16_[base + i]);
+            x_[i] = float16_to_float32(emb_ptr[base + i]);
         }
     } else {
         std::memcpy(x_.data(),
@@ -1348,9 +1871,12 @@ bool LlmEngine::forward_token(uint32_t token_id, uint32_t pos,
             }
         }
         if (cfg_.has_qkv_bias) {
-            for (uint32_t i = 0; i < dim && i < lw.bq.size(); ++i) q_[i] += lw.bq[i];
-            for (uint32_t i = 0; i < kv_dim && i < lw.bk.size(); ++i) k_[i] += lw.bk[i];
-            for (uint32_t i = 0; i < kv_dim && i < lw.bv.size(); ++i) v_[i] += lw.bv[i];
+            const float* bq = lw.bq.data();
+            const float* bk = lw.bk.data();
+            const float* bv = lw.bv.data();
+            for (uint32_t i = 0; i < dim && i < lw.bq.size(); ++i) q_[i] += bq[i];
+            for (uint32_t i = 0; i < kv_dim && i < lw.bk.size(); ++i) k_[i] += bk[i];
+            for (uint32_t i = 0; i < kv_dim && i < lw.bv.size(); ++i) v_[i] += bv[i];
         }
         if (!run_rope(q_.data(), q_rot_.data(), cfg_.n_heads, head_dim, pos, err) ||
             !run_rope(k_.data(), k_rot_.data(), cfg_.n_kv_heads, head_dim, pos, err)) {

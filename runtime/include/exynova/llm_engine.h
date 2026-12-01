@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <istream>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -56,9 +57,22 @@ struct Q8_0Matrix {
     uint32_t cols = 0;
     std::vector<int32_t> packed_i8;
     std::vector<float> scales;
+    const int32_t* ext_packed_i8 = nullptr;
+    const float* ext_scales = nullptr;
 
     uint32_t padded_cols() const {
         return ((cols + 31u) / 32u) * 32u;
+    }
+    const int32_t* packed_ptr() const {
+        return ext_packed_i8 ? ext_packed_i8 : packed_i8.data();
+    }
+    const float* scales_ptr() const {
+        return ext_scales ? ext_scales : scales.data();
+    }
+    size_t byte_size() const {
+        const uint32_t pc = padded_cols();
+        return static_cast<size_t>(rows) * (pc / 4u) * sizeof(int32_t) +
+               static_cast<size_t>(rows) * (pc / 32u) * sizeof(float);
     }
 };
 
@@ -67,9 +81,22 @@ struct Q4_0Matrix {
     uint32_t cols = 0;
     std::vector<uint32_t> packed_q4;  // 8 nibbles per uint32, 4 words per 32-block
     std::vector<float> scales;
+    const uint32_t* ext_packed_q4 = nullptr;
+    const float* ext_scales = nullptr;
 
     uint32_t padded_cols() const {
         return ((cols + 31u) / 32u) * 32u;
+    }
+    const uint32_t* packed_ptr() const {
+        return ext_packed_q4 ? ext_packed_q4 : packed_q4.data();
+    }
+    const float* scales_ptr() const {
+        return ext_scales ? ext_scales : scales.data();
+    }
+    size_t byte_size() const {
+        const uint32_t pc = padded_cols();
+        return static_cast<size_t>(rows) * (pc / 8u) * sizeof(uint32_t) +
+               static_cast<size_t>(rows) * (pc / 32u) * sizeof(float);
     }
 };
 
@@ -77,9 +104,17 @@ struct FP16Matrix {
     uint32_t rows = 0;
     uint32_t cols = 0;
     std::vector<uint32_t> packed_f16;  // 2 IEEE-754 half floats per uint32
+    const uint32_t* ext_packed_f16 = nullptr;
 
     uint32_t padded_cols() const {
         return ((cols + 1u) / 2u) * 2u;
+    }
+    const uint32_t* packed_ptr() const {
+        return ext_packed_f16 ? ext_packed_f16 : packed_f16.data();
+    }
+    size_t byte_size() const {
+        const uint32_t pc = padded_cols();
+        return static_cast<size_t>(rows) * (pc / 2u) * sizeof(uint32_t);
     }
 };
 
@@ -91,17 +126,22 @@ struct WeightMatrix {
     Q4_0Matrix q4;
     FP16Matrix f16;
     std::vector<float> f32;
+    const float* ext_f32 = nullptr;
+
+    const float* f32_ptr() const {
+        return ext_f32 ? ext_f32 : f32.data();
+    }
 
     size_t storage_bytes() const {
         switch (quant) {
             case QuantType::Q8_0:
-                return q8.packed_i8.size() * sizeof(int32_t) + q8.scales.size() * sizeof(float);
+                return q8.byte_size();
             case QuantType::Q4_0:
-                return q4.packed_q4.size() * sizeof(uint32_t) + q4.scales.size() * sizeof(float);
+                return q4.byte_size();
             case QuantType::FP16:
-                return f16.packed_f16.size() * sizeof(uint32_t);
+                return f16.byte_size();
             case QuantType::F32:
-                return f32.size() * sizeof(float);
+                return static_cast<size_t>(rows) * cols * sizeof(float);
         }
         return 0;
     }
@@ -119,17 +159,37 @@ std::vector<float> dequantize_q4_0(const Q4_0Matrix& mat);
 FP16Matrix quantize_f16(const float* src, uint32_t rows, uint32_t cols);
 std::vector<float> dequantize_f16(const FP16Matrix& mat);
 
+struct FloatSliceView {
+    std::vector<float> owned;
+    const float* ext = nullptr;
+    size_t ext_count = 0;
+
+    const float* data() const { return ext ? ext : owned.data(); }
+    size_t size() const { return ext ? ext_count : owned.size(); }
+    bool empty() const { return size() == 0; }
+    void assign(size_t count, float val) {
+        ext = nullptr;
+        ext_count = 0;
+        owned.assign(count, val);
+    }
+    void clear() {
+        ext = nullptr;
+        ext_count = 0;
+        owned.clear();
+    }
+};
+
 struct TransformerLayerWeights {
-    std::vector<float> attn_norm;
+    FloatSliceView attn_norm;
     WeightMatrix wq;
     WeightMatrix wk;
     WeightMatrix wv;
-    std::vector<float> bq;
-    std::vector<float> bk;
-    std::vector<float> bv;
+    FloatSliceView bq;
+    FloatSliceView bk;
+    FloatSliceView bv;
     WeightMatrix wo;
 
-    std::vector<float> ffn_norm;
+    FloatSliceView ffn_norm;
     WeightMatrix w1;
     WeightMatrix w2;
     WeightMatrix w3;
@@ -165,6 +225,11 @@ public:
                            gpu::VulkanComputeBackend* vk = nullptr,
                            std::string* err = nullptr,
                            QuantType quant = QuantType::Q8_0);
+
+    void set_use_mmap(bool enabled) { use_mmap_ = enabled; }
+    void set_verify_package(bool enabled) { verify_package_ = enabled; }
+    void set_max_seq_len_override(uint32_t max_seq) { max_seq_len_override_ = max_seq; }
+    bool is_mmap_weights() const { return mmap_weights_active_; }
 
     bool load_exyllm_file(const std::string& path,
                           gpu::VulkanComputeBackend* vk = nullptr,
@@ -212,8 +277,14 @@ private:
     bool validate_config(const LlmConfig& cfg, std::string* err) const;
     void allocate_state();
     std::string decode_token(uint32_t token_id) const;
+    struct MappedFileState;
+    std::shared_ptr<MappedFileState> mapped_file_;
+
     bool load_vocab_stream(std::istream& ifs, std::string* err);
     bool load_exyllm_stream(std::istream& ifs, gpu::VulkanComputeBackend* vk, std::string* err);
+    bool load_exyllm_mapped(const std::shared_ptr<MappedFileState>& mapping,
+                            uint64_t core_offset, uint64_t core_length,
+                            gpu::VulkanComputeBackend* vk, std::string* err);
 
     bool run_rmsnorm(const float* x, const float* w, float* out,
                      uint32_t cols, std::string* err);
@@ -235,16 +306,22 @@ private:
     bool initialized_ = false;
     bool is_demo_ = false;
     bool has_vocab_ = false;
+    bool use_mmap_ = true;
+    bool verify_package_ = false;
+    bool mmap_weights_active_ = false;
+    uint32_t max_seq_len_override_ = 0;
     uint32_t tok_style_ = 0;  // 0 = SentencePiece '▁', 1 = Byte-level BPE 'Ġ'
     QuantType quant_type_ = QuantType::Q8_0;
 
     std::vector<VocabEntry> vocab_;
     std::unordered_map<std::string, uint32_t> piece_to_id_;
 
-    std::vector<float> token_embedding_;
+    FloatSliceView token_embedding_;
     std::vector<uint16_t> token_embedding_f16_;
+    const uint16_t* token_embedding_f16_ext_ = nullptr;
+    size_t token_embedding_f16_count_ = 0;
     std::vector<TransformerLayerWeights> layers_;
-    std::vector<float> final_norm_;
+    FloatSliceView final_norm_;
     WeightMatrix lm_head_;
 
     // KV cache: [n_layers][max_seq_len * kv_dim]

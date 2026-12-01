@@ -21,6 +21,9 @@ public:
     bool initialize(std::string* err = nullptr);
     void shutdown();
     void clear_weight_cache();
+    void set_max_cache_bytes(uint64_t max_bytes);
+    uint64_t max_cache_bytes() const;
+    uint64_t cached_weight_bytes() const;
 
     bool is_initialized() const;
     const PhysicalDeviceCaps& device_caps() const;

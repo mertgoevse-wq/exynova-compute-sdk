@@ -56,6 +56,17 @@ void VulkanComputeBackend::shutdown() {
 void VulkanComputeBackend::clear_weight_cache() {
 }
 
+void VulkanComputeBackend::set_max_cache_bytes(uint64_t) {
+}
+
+uint64_t VulkanComputeBackend::max_cache_bytes() const {
+    return 0;
+}
+
+uint64_t VulkanComputeBackend::cached_weight_bytes() const {
+    return 0;
+}
+
 bool VulkanComputeBackend::is_initialized() const {
     return impl_ && impl_->initialized;
 }
@@ -259,9 +270,8 @@ struct VulkanComputeBackend::Impl {
     std::unordered_map<uint32_t, KernelPipeline> pipelines;
     std::unordered_map<const void*, GpuBuffer>   weight_cache;
     VkDeviceSize                                 cached_bytes = 0;
+    VkDeviceSize                                 max_cache_bytes = 1408ULL * 1024ULL * 1024ULL;
     GpuBuffer                                    slot_buffers[12]{};
-
-    static constexpr VkDeviceSize kMaxCacheBytes = 1408ULL * 1024ULL * 1024ULL;
 
     void clear_weight_cache() {
         if (device != VK_NULL_HANDLE) {
@@ -583,7 +593,7 @@ struct VulkanComputeBackend::Impl {
                     destroy_buffer(it->second);
                     weight_cache.erase(it);
                 }
-                if (cached_bytes + bindings[i].size_bytes <= kMaxCacheBytes) {
+                if (max_cache_bytes > 0 && cached_bytes + bindings[i].size_bytes <= max_cache_bytes) {
                     if (!create_buffer(bindings[i].size_bytes, gpu_bufs[i], err)) {
                         cleanup_bufs();
                         return false;
@@ -796,7 +806,7 @@ struct VulkanComputeBackend::Impl {
                 destroy_buffer(it->second);
                 weight_cache.erase(it);
             }
-            if (cached_bytes + size_bytes <= kMaxCacheBytes) {
+            if (max_cache_bytes > 0 && cached_bytes + size_bytes <= max_cache_bytes) {
                 if (!create_buffer(size_bytes, out_buf, err)) {
                     return false;
                 }
@@ -1300,6 +1310,25 @@ void VulkanComputeBackend::clear_weight_cache() {
         }
         impl_->clear_weight_cache();
     }
+}
+
+void VulkanComputeBackend::set_max_cache_bytes(uint64_t max_bytes) {
+    if (!impl_) return;
+    impl_->max_cache_bytes = static_cast<VkDeviceSize>(max_bytes);
+    if (impl_->initialized && impl_->cached_bytes > impl_->max_cache_bytes) {
+        if (impl_->device != VK_NULL_HANDLE) {
+            vkDeviceWaitIdle(impl_->device);
+        }
+        impl_->clear_weight_cache();
+    }
+}
+
+uint64_t VulkanComputeBackend::max_cache_bytes() const {
+    return impl_ ? static_cast<uint64_t>(impl_->max_cache_bytes) : 0ULL;
+}
+
+uint64_t VulkanComputeBackend::cached_weight_bytes() const {
+    return impl_ ? static_cast<uint64_t>(impl_->cached_bytes) : 0ULL;
 }
 
 bool VulkanComputeBackend::is_initialized() const {

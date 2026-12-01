@@ -68,7 +68,8 @@ void print_usage() {
     printf("  exynova_cli compile <output.exyn> [auto|cpu|gpu|npu|hybrid]\n");
     printf("  exynova_cli run <input.exyn> [auto|cpu|gpu]\n");
     printf("  exynova_cli bench [--size N] [--iters K] [--json]\n");
-    printf("  exynova_cli llm <model.exyllm> <prompt|--prompt-file path|--token-ids 1,2,3> [max_tokens] [--backend auto|cpu|gpu] [--warmup] [--json]\n");
+    printf("  exynova_cli llm <model.exyllm> <prompt|--prompt-file path|--token-ids 1,2,3> [max_tokens] "
+           "[--backend auto|cpu|gpu] [--max-seq-len N] [--gpu-cache-mb N] [--no-mmap] [--verify-package] [--warmup] [--json]\n");
     printf("  exynova_cli package <model.exyllm> [--json]\n");
     printf("  exynova_cli info <model.exyn>\n");
 }
@@ -396,13 +397,37 @@ int cmd_package(const std::string& model_path, bool json) {
     return 0;
 }
 
+double current_mem_available_mb() {
+#ifdef _WIN32
+    MEMORYSTATUSEX ms{};
+    ms.dwLength = sizeof(ms);
+    if (GlobalMemoryStatusEx(&ms)) {
+        return static_cast<double>(ms.ullAvailPhys) / (1024.0 * 1024.0);
+    }
+    return 0.0;
+#else
+    std::ifstream mi("/proc/meminfo");
+    std::string line;
+    while (std::getline(mi, line)) {
+        if (line.rfind("MemAvailable:", 0) == 0) {
+            return std::strtod(line.c_str() + 13, nullptr) / 1024.0;
+        }
+    }
+    return 0.0;
+#endif
+}
+
 int cmd_llm(const std::string& model_path,
             const std::string& prompt,
             const std::vector<uint32_t>& token_ids,
             uint32_t max_tokens,
             const std::string& requested_backend,
             bool warmup,
-            bool json) {
+            bool json,
+            uint32_t max_seq_len_override,
+            int64_t gpu_cache_mb_arg,
+            bool use_mmap,
+            bool verify_package) {
     if (requested_backend != "auto" && requested_backend != "cpu" && requested_backend != "gpu") {
         std::string berr = "Invalid --backend value (expected auto|cpu|gpu): " + requested_backend;
         if (json) {
@@ -436,6 +461,13 @@ int cmd_llm(const std::string& model_path,
     }
 
     exynova::llm::LlmEngine llm;
+    llm.set_use_mmap(use_mmap);
+    llm.set_verify_package(verify_package);
+    if (max_seq_len_override > 0u) {
+        llm.set_max_seq_len_override(max_seq_len_override);
+    }
+
+    const double avail_before_mb = current_mem_available_mb();
     std::string err;
     auto t_load0 = std::chrono::steady_clock::now();
     if (!llm.load_exyllm_file(model_path, vk, &err)) {
@@ -450,6 +482,21 @@ int cmd_llm(const std::string& model_path,
     }
     auto t_load1 = std::chrono::steady_clock::now();
     const double load_ms = std::chrono::duration<double, std::milli>(t_load1 - t_load0).count();
+
+    if (vk != nullptr) {
+        const uint64_t mbytes = static_cast<uint64_t>(llm.model_bytes());
+        if (gpu_cache_mb_arg >= 0) {
+            vk->set_max_cache_bytes(static_cast<uint64_t>(gpu_cache_mb_arg) * 1024ULL * 1024ULL);
+        } else if (mbytes > 3000ULL * 1024ULL * 1024ULL) {
+            // For >3 GiB models (e.g. 7B = 5.39 GiB), cap Vulkan weight cache strictly
+            // so Android lmkd keeps clean mmap pages evictable instead of OOM-killing.
+            const double safe_mb = (avail_before_mb > 2200.0) ? std::min(512.0, avail_before_mb - 1800.0) : 0.0;
+            vk->set_max_cache_bytes(static_cast<uint64_t>(std::max(0.0, safe_mb)) * 1024ULL * 1024ULL);
+        } else if (mbytes > 1800ULL * 1024ULL * 1024ULL && avail_before_mb > 0.0) {
+            const double safe_mb = std::max(256.0, std::min(1408.0, avail_before_mb - 1200.0));
+            vk->set_max_cache_bytes(static_cast<uint64_t>(safe_mb) * 1024ULL * 1024ULL);
+        }
+    }
 
     const std::vector<uint32_t> prompt_ids =
         token_ids.empty() ? llm.encode_prompt(prompt) : token_ids;
@@ -483,12 +530,17 @@ int cmd_llm(const std::string& model_path,
             : 0.0;
     const double decode_tok_s = res.tokens_per_sec;
     const double peak_rss_mb = current_peak_rss_mb();
+    const double avail_after_mb = current_mem_available_mb();
+    const double gpu_cache_cap_mb = vk ? (static_cast<double>(vk->max_cache_bytes()) / (1024.0 * 1024.0)) : 0.0;
+    const double gpu_cache_used_mb = vk ? (static_cast<double>(vk->cached_weight_bytes()) / (1024.0 * 1024.0)) : 0.0;
     const char* operator_placement =
         res.used_vulkan_gpu ? "hybrid_vulkan_matvec_cpu_1d_attn" : "cpu_all_ops";
 
     if (json) {
         printf("{\"ok\":true,\"requested_backend\":\"%s\",\"used_vulkan_gpu\":%s,"
                "\"operator_placement\":\"%s\",\"warm_start\":%s,"
+               "\"mmap_weights\":%s,\"max_seq_len\":%u,\"gpu_cache_cap_mb\":%.1f,\"gpu_cache_used_mb\":%.1f,"
+               "\"mem_avail_before_mb\":%.1f,\"mem_avail_after_mb\":%.1f,"
                "\"quant\":\"%s\",\"model_mb\":%.2f,\"load_ms\":%.2f,"
                "\"prompt_tokens\":%u,\"tokens_generated\":%u,"
                "\"ttft_ms\":%.2f,\"prefill_ms\":%.2f,\"decode_ms\":%.2f,"
@@ -500,6 +552,12 @@ int cmd_llm(const std::string& model_path,
                res.used_vulkan_gpu ? "true" : "false",
                operator_placement,
                warmup ? "true" : "false",
+               llm.is_mmap_weights() ? "true" : "false",
+               llm.config().max_seq_len,
+               gpu_cache_cap_mb,
+               gpu_cache_used_mb,
+               avail_before_mb,
+               avail_after_mb,
                res.quant_name.c_str(),
                static_cast<double>(res.model_bytes) / (1024.0 * 1024.0),
                load_ms,
@@ -510,7 +568,7 @@ int cmd_llm(const std::string& model_path,
                res.decode_ms,
                prefill_tok_s,
                decode_tok_s,
-               res.tokens_per_sec,
+               res.tokens_generated > 0 ? res.tokens_per_sec : 0.0,
                peak_rss_mb,
                llm.config().vocab_size,
                llm.config().n_layers,
@@ -525,9 +583,10 @@ int cmd_llm(const std::string& model_path,
         printf("],\"npu_status\":\"%s\"}\n",
                llm.has_package() ? llm.package().plan.npu_status_name() : "none");
     } else {
-        printf("LLM [%s] req=%s placement=%s warm=%s | load=%.1f ms ttft=%.1f ms | "
+        printf("LLM [%s] req=%s placement=%s mmap=%s warm=%s | load=%.1f ms ttft=%.1f ms | "
                "prefill=%.1f ms (%.2f tok/s, %u ptok) decode=%.1f ms (%.2f tok/s, %u gtok) | rss=%.1f MiB\n%s\n",
                res.quant_name.c_str(), requested_backend.c_str(), operator_placement,
+               llm.is_mmap_weights() ? "yes" : "no",
                warmup ? "yes" : "no", load_ms, ttft_ms,
                res.prefill_ms, prefill_tok_s, prompt_tokens,
                res.decode_ms, decode_tok_s, res.tokens_generated,
@@ -554,14 +613,26 @@ int main(int argc, char** argv) {
     if (cmd == "llm") {
         std::vector<std::string> pos;
         std::string prompt_file;
+        uint32_t max_seq_len_override = 0u;
+        int64_t gpu_cache_mb_arg = -1;
+        bool use_mmap = true;
+        bool verify_package = false;
         for (int i = 2; i < argc; ++i) {
             std::string a = argv[i];
             if (a == "--json") {
                 json = true;
             } else if (a == "--warmup") {
                 warmup = true;
+            } else if (a == "--no-mmap") {
+                use_mmap = false;
+            } else if (a == "--verify-package") {
+                verify_package = true;
             } else if (a == "--backend" && i + 1 < argc) {
                 backend = argv[++i];
+            } else if (a == "--max-seq-len" && i + 1 < argc) {
+                max_seq_len_override = static_cast<uint32_t>(std::stoul(argv[++i]));
+            } else if (a == "--gpu-cache-mb" && i + 1 < argc) {
+                gpu_cache_mb_arg = std::stoll(argv[++i]);
             } else if (a == "--prompt-file" && i + 1 < argc) {
                 prompt_file = argv[++i];
             } else if (a == "--token-ids" && i + 1 < argc) {
@@ -624,7 +695,8 @@ int main(int argc, char** argv) {
                 max_toks = 32;
             }
         }
-        return cmd_llm(model_path, prompt, token_ids, max_toks, backend, warmup, json);
+        return cmd_llm(model_path, prompt, token_ids, max_toks, backend, warmup, json,
+                       max_seq_len_override, gpu_cache_mb_arg, use_mmap, verify_package);
     }
 
     for (int i = 2; i < argc; ++i) {

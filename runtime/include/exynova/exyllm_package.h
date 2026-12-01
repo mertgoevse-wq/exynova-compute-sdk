@@ -65,9 +65,11 @@ struct ExyllmPackage {
 
     const ExyllmSection* find(const std::string& name) const;
 
-    /// Parse and verify an .exyllm v4 file (SHA-256 over the whole prefix + CRC32
-    /// per section).  Does not load the CORE weights.
-    static bool open(const std::string& path, ExyllmPackage& out, std::string* err = nullptr);
+    /// Parse and verify an .exyllm v4 file. When verify_full_digest is true,
+    /// verifies SHA-256 over the entire prefix; otherwise verifies header, manifest,
+    /// bounds, TOK, PLAN and structural integrity (fast startup for >1 GiB mmapped models).
+    static bool open(const std::string& path, ExyllmPackage& out,
+                     std::string* err = nullptr, bool verify_full_digest = true);
 
     bool read_section(const std::string& path, const std::string& name,
                       std::vector<uint8_t>& out, std::string* err = nullptr) const;
