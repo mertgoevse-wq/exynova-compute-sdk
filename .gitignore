@@ -39,3 +39,7 @@ local.properties
 harness/rust/target/
 *.db-wal
 *.db-shm
+.exynova/worktrees/
+.exynova/memory/
+.exynova/training/
+.exynova/studio/

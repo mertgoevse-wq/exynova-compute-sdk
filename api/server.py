@@ -46,7 +46,7 @@ class ExyNovaApiHandler(BaseHTTPRequestHandler):
         return
 
     def _send_json(self, code: int, payload: Any) -> None:
-        raw = redact_secrets(json.dumps(payload, indent=2, ensure_ascii=False)).encode("utf-8")
+        raw = redact_secrets(json.dumps(payload, indent=2, ensure_ascii=False, default=str)).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
@@ -69,6 +69,17 @@ class ExyNovaApiHandler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _register_artifact_file(self, path: Path, kind: str, mime_type: str) -> str:
+        aid = new_id("art")
+        dest_name = f"{aid}{path.suffix}"
+        dest = self.server.artifacts_dir / dest_name
+        dest.write_bytes(path.read_bytes())
+        (self.server.artifacts_dir / f"{aid}.meta.json").write_text(
+            json.dumps({"artifact_id": aid, "kind": kind, "filename": dest_name, "mime_type": mime_type}),
+            encoding="utf-8",
+        )
+        return aid
+
     def _read_json_body(self) -> tuple[bool, Any]:
         raw_len = self.headers.get("Content-Length", "0")
         try:
@@ -89,10 +100,42 @@ class ExyNovaApiHandler(BaseHTTPRequestHandler):
             return False, None
 
     def do_GET(self) -> None:  # noqa: N802
-        if not self._check_security():
-            return
         parsed = urlparse(self.path)
         path = parsed.path
+
+        if path in ("/", "/studio") and "Origin" not in self.headers:
+            studio_html = self.server.workspace_root / "apps" / "studio_web" / "index.html"
+            if studio_html.is_file():
+                html_text = studio_html.read_text(encoding="utf-8").replace(
+                    "__EXYNOVA_TOKEN__", self.server.auth_token
+                )
+                raw = html_text.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+
+        m_asset = re.match(r"^/assets/branding/([A-Za-z0-9_.-]+\.png)$", path)
+        if m_asset and "Origin" not in self.headers:
+            asset_f = (self.server.workspace_root / "assets" / "branding" / m_asset.group(1)).resolve()
+            branding_dir = (self.server.workspace_root / "assets" / "branding").resolve()
+            if asset_f.is_file() and str(asset_f).startswith(str(branding_dir)):
+                raw = asset_f.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Cache-Control", "public, max-age=3600")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+
+        if not self._check_security():
+            return
 
         if path == "/v1/health":
             self._send_json(200, {"ok": True, "schema_version": "1.0.0", "workspace": str(self.server.workspace_root)})
@@ -146,6 +189,28 @@ class ExyNovaApiHandler(BaseHTTPRequestHandler):
             except (ProviderError, KeyError, Exception) as exc:  # noqa: BLE001
                 code = getattr(exc, "status_code", None) or 502
                 self._send_json(int(code), {"ok": False, "provider_id": pid, "error": str(exc)})
+            return
+
+        if path == "/v1/skills":
+            from extensions.skills.loader import load_skills
+
+            skills = load_skills(self.server.workspace_root)
+            items = [
+                {"slug": s.slug, "name": s.name, "description": s.description, "triggers": list(s.triggers), "source": s.source}
+                for s in skills
+            ]
+            self._send_json(200, {"ok": True, "skills": items})
+            return
+
+        if path == "/v1/civitai/catalog":
+            from providers.civitai_adapter import CivitAIAdapter
+
+            cached = self.server.workspace_root / "local_artifacts" / "civitai.json"
+            if cached.is_file():
+                items = [m.to_dict() for m in CivitAIAdapter.load_cached_catalog(cached, sfw_only=True)[:20]]
+                self._send_json(200, {"ok": True, "source": "cached", "models": items})
+            else:
+                self._send_json(200, {"ok": True, "source": "empty", "models": []})
             return
 
         m_art = re.match(r"^/v1/artifacts/([A-Za-z0-9_-]+)$", path)
@@ -221,6 +286,163 @@ class ExyNovaApiHandler(BaseHTTPRequestHandler):
             except Exception as exc:  # noqa: BLE001
                 res = {"provider_id": pid, "ok": False, "status": "error", "error": str(exc)}
             self._send_json(200, res)
+            return
+
+        if path == "/v1/chat/completions":
+            from providers.adapters.factory import create_adapter
+            from providers.auth.credential_store import CredentialStore
+
+            ok, body = self._read_json_body()
+            if not ok or not isinstance(body, dict):
+                return
+            pid = str(body.get("provider_id", "exynova-native"))
+            model = body.get("model")
+            messages = body.get("messages") or []
+            if not isinstance(messages, list) or not messages:
+                self._send_json(400, {"ok": False, "error": "messages_required"})
+                return
+            cred = CredentialStore(self.server.workspace_root / ".exynova" / "secrets.dpapi.json")
+            try:
+                adapter = create_adapter(pid, credential_store=cred)
+                resp = adapter.chat(
+                    messages,
+                    model=str(model) if model else None,
+                    stream=False,
+                    temperature=body.get("temperature"),
+                    max_tokens=int(body.get("max_tokens", 256)),
+                    timeout=float(body.get("timeout_s", 60.0)),
+                )
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "provider_id": resp.provider_id,
+                        "model": resp.model,
+                        "text": resp.text,
+                        "latency_ms": resp.latency_ms,
+                        "usage": resp.usage,
+                    },
+                )
+            except Exception as exc:  # noqa: BLE001
+                code = int(getattr(exc, "status_code", None) or 502)
+                self._send_json(code, {"ok": False, "provider_id": pid, "error": str(exc)})
+            return
+
+        if path == "/v1/router/fanout":
+            from harness.router import AdaptiveRouter
+            from harness.router.multi_provider import MultiProviderCoordinator, build_registry_endpoints
+
+            ok, body = self._read_json_body()
+            if not ok or not isinstance(body, dict):
+                return
+            prompt = str(body.get("prompt", "")).strip()
+            if not prompt:
+                self._send_json(400, {"ok": False, "error": "prompt_required"})
+                return
+            provider_ids = body.get("providers")
+            if provider_ids is not None and not isinstance(provider_ids, list):
+                self._send_json(400, {"ok": False, "error": "providers_must_be_list"})
+                return
+            endpoints = build_registry_endpoints(
+                self.server.workspace_root,
+                provider_ids=[str(p) for p in provider_ids] if provider_ids else None,
+                max_tokens=int(body.get("max_tokens", 256)),
+            )
+            coordinator = MultiProviderCoordinator(
+                AdaptiveRouter(),
+                timeout_s=float(body.get("timeout_s", 30.0)),
+                max_retries=int(body.get("max_retries", 1)),
+            )
+            fan = coordinator.dispatch(prompt, endpoints)
+            self._send_json(200, fan.to_dict())
+            return
+
+        if path == "/v1/generate/pdf":
+            import tempfile
+            from tools.pdf_doc import markdown_to_pdf
+
+            ok, body = self._read_json_body()
+            if not ok or not isinstance(body, dict):
+                return
+            title = str(body.get("title", "ExyNova Studio Report"))
+            markdown = str(body.get("markdown", "")).strip()
+            if not markdown:
+                self._send_json(400, {"ok": False, "error": "markdown_required"})
+                return
+            with tempfile.TemporaryDirectory(prefix="exynova_pdf_") as tmpd:
+                pdf_p = Path(tmpd) / "report.pdf"
+                meta = markdown_to_pdf(markdown, pdf_p, title=title)
+                aid = self._register_artifact_file(pdf_p, "pdf", "application/pdf")
+            self._send_json(201, {"ok": True, "artifact_id": aid, "url": f"/v1/artifacts/{aid}", "meta": meta})
+            return
+
+        if path == "/v1/generate/music":
+            import tempfile
+            from tools.music import compose_track
+
+            ok, body = self._read_json_body()
+            if not ok or not isinstance(body, dict):
+                return
+            prompt = str(body.get("prompt", "ambient cyber silicon synth"))
+            style = str(body.get("style", "electronic"))
+            bpm = int(body.get("bpm", 112))
+            bars = max(1, min(int(body.get("bars", 4)), 8))
+            with tempfile.TemporaryDirectory(prefix="exynova_mus_") as tmpd:
+                res = compose_track(prompt, style=style, bpm=bpm, bars=bars, out_dir=tmpd, stems=False)
+                wav_aid = self._register_artifact_file(Path(res["wav_path"]), "wav", "audio/wav")
+                mid_aid = self._register_artifact_file(Path(res["midi_path"]), "midi", "audio/midi")
+                svg_aid = self._register_artifact_file(Path(res["svg_path"]), "svg", "image/svg+xml")
+                manifest = res["manifest"]
+            self._send_json(
+                201,
+                {
+                    "ok": True,
+                    "wav_url": f"/v1/artifacts/{wav_aid}",
+                    "mid_url": f"/v1/artifacts/{mid_aid}",
+                    "svg_url": f"/v1/artifacts/{svg_aid}",
+                    "manifest": manifest,
+                },
+            )
+            return
+
+        if path == "/v1/rea/inspect":
+            from contracts.v1 import check_workspace_path_safe
+            from tools.rea_inspect import format_markdown_report, inspect_artifact
+
+            ok, body = self._read_json_body()
+            if not ok or not isinstance(body, dict):
+                return
+            raw_p = str(body.get("path", "")).strip()
+            safe, resolved = check_workspace_path_safe(self.server.workspace_root, raw_p)
+            if not safe:
+                self._send_json(403, {"ok": False, "error": resolved})
+                return
+            try:
+                rep = inspect_artifact(resolved, verify=bool(body.get("verify", False)))
+                self._send_json(200, {"ok": True, "report": rep, "markdown": format_markdown_report(rep)})
+            except Exception as exc:  # noqa: BLE001
+                self._send_json(400, {"ok": False, "error": str(exc)})
+            return
+
+        if path == "/v1/skills/install":
+            from extensions.skills.github_installer import install_skill_from_github
+
+            ok, body = self._read_json_body()
+            if not ok or not isinstance(body, dict):
+                return
+            repo = str(body.get("repo", "")).strip()
+            if not repo:
+                self._send_json(400, {"ok": False, "error": "repo_required"})
+                return
+            try:
+                res = install_skill_from_github(
+                    repo,
+                    skill_subpath=str(body.get("subpath", "")),
+                    dest_root=self.server.workspace_root / ".exynova" / "skills",
+                )
+                self._send_json(201, {"ok": True, **res})
+            except Exception as exc:  # noqa: BLE001
+                self._send_json(400, {"ok": False, "error": str(exc)})
             return
 
         self._send_json(404, {"ok": False, "error": "not_found"})

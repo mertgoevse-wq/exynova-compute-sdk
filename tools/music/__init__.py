@@ -1,0 +1,63 @@
+"""Zero-GPL pure-Python + NumPy multimodal music synthesis and arrangement engine."""
+
+from tools.music.arranger import (
+    STYLE_PRESETS,
+    compose_track,
+    infer_style_from_prompt,
+    parse_musical_key,
+)
+from tools.music.midi_smf import (
+    DEFAULT_TICKS_PER_QUARTER,
+    MidiFile,
+    MidiTrack,
+    decode_vlq,
+    encode_vlq,
+    inspect_smf_bytes,
+)
+from tools.music.synth_wav import (
+    BIT_DEPTH,
+    CHANNELS,
+    SAMPLE_RATE,
+    SynthPatch,
+    adsr_envelope,
+    generate_oscillator,
+    midi_to_hz,
+    peak_normalize,
+    read_wav_24bit_stereo,
+    render_drum_hit,
+    render_synth_note,
+    soft_clip_limiter,
+    state_variable_filter,
+    stereo_chorus,
+    tempo_sync_delay,
+    write_wav_24bit_stereo,
+)
+
+__all__ = [
+    "BIT_DEPTH",
+    "CHANNELS",
+    "DEFAULT_TICKS_PER_QUARTER",
+    "MidiFile",
+    "MidiTrack",
+    "SAMPLE_RATE",
+    "STYLE_PRESETS",
+    "SynthPatch",
+    "adsr_envelope",
+    "compose_track",
+    "decode_vlq",
+    "encode_vlq",
+    "generate_oscillator",
+    "infer_style_from_prompt",
+    "inspect_smf_bytes",
+    "midi_to_hz",
+    "parse_musical_key",
+    "peak_normalize",
+    "read_wav_24bit_stereo",
+    "render_drum_hit",
+    "render_synth_note",
+    "soft_clip_limiter",
+    "state_variable_filter",
+    "stereo_chorus",
+    "tempo_sync_delay",
+    "write_wav_24bit_stereo",
+]

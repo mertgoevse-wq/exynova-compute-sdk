@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>ExyNova AI Studio</title>
+<style>
+  :root {
+    --bg: #0b0f17;
+    --panel: #111827;
+    --card: #161f30;
+    --border: #243047;
+    --text: #f3f6fb;
+    --muted: #93a4be;
+    --accent: #10b981;
+    --cyan: #06b6d4;
+    --amber: #f59e0b;
+    --violet: #a78bfa;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: Inter, "Segoe UI", system-ui, sans-serif;
+    background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column;
+  }
+  header {
+    height: 54px; border-bottom: 1px solid var(--border); background: #0d1320;
+    display: flex; align-items: center; justify-content: space-between; padding: 0 16px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: .2px; }
+  .brand img { width: 28px; height: 28px; border-radius: 7px; }
+  .pills { display: flex; gap: 8px; align-items: center; font-size: 12px; }
+  .pill {
+    padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border);
+    background: var(--card); color: var(--muted);
+  }
+  .pill.ok { color: var(--accent); border-color: #10b98155; }
+  .pill.warn { color: var(--amber); border-color: #f59e0b55; }
+  main { flex: 1; display: grid; grid-template-columns: 270px 1fr 440px; min-height: 0; }
+  body.simple main { grid-template-columns: 250px 1fr; }
+  body.simple .canvas { display: none; }
+  aside, .canvas {
+    border-right: 1px solid var(--border); background: var(--panel); padding: 14px;
+    overflow-y: auto; display: flex; flex-direction: column; gap: 14px;
+  }
+  .canvas { border-right: none; border-left: 1px solid var(--border); }
+  h3 { margin: 0 0 8px 0; font-size: 12px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); }
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 10px;
+  }
+  select, input, textarea, button {
+    font-family: inherit; font-size: 13px; color: var(--text);
+    background: #0d1422; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+  }
+  button { cursor: pointer; background: var(--card); transition: border-color .15s; }
+  button:hover { border-color: var(--cyan); }
+  button.primary { background: var(--accent); color: #052016; font-weight: 700; border: none; }
+  .chat-col { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .messages { flex: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 14px; }
+  .msg { max-width: 780px; padding: 12px 15px; border-radius: 12px; line-height: 1.5; white-space: pre-wrap; }
+  .msg.user { align-self: flex-end; background: #1c2a42; border: 1px solid #2b4269; }
+  .msg.bot { align-self: flex-start; background: var(--card); border: 1px solid var(--border); }
+  .composer {
+    border-top: 1px solid var(--border); padding: 14px 20px; background: #0d1320;
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .composer-row { display: flex; gap: 8px; }
+  .composer textarea { flex: 1; resize: none; min-height: 46px; max-height: 140px; }
+  .cmd-bar { display: flex; gap: 6px; flex-wrap: wrap; }
+  .cmd-chip { font-size: 11px; padding: 4px 8px; border-radius: 6px; color: var(--cyan); }
+  iframe.preview { width: 100%; height: 290px; border: 1px solid var(--border); border-radius: 8px; background: #fff; }
+  .row { display: flex; gap: 6px; align-items: center; }
+  .muted { color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <img src="/assets/branding/exynova_logo.png" alt="ExyNova" />
+    <span>ExyNova AI Studio</span>
+  </div>
+  <div class="pills">
+    <span class="pill ok" id="hw-gpu">GPU: Xclipse 540 Vulkan</span>
+    <span class="pill warn" id="hw-npu">NPU: .nnc OK / LLM BLK-05</span>
+    <button id="toggle-mode">Simple Mode</button>
+  </div>
+</header>
+<main>
+  <aside>
+    <div class="card">
+      <h3>Provider &amp; Model</h3>
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        <select id="provider-sel"></select>
+        <select id="model-sel"></select>
+        <label class="row muted"><input type="checkbox" id="fanout-chk" /> Multi-Provider Fan-Out</label>
+      </div>
+    </div>
+    <div class="card">
+      <h3>Skills (/ &amp; \)</h3>
+      <div id="skills-list" class="muted">Loading skills...</div>
+      <div class="row" style="margin-top:8px;">
+        <input id="gh-skill" placeholder="owner/repo or GitHub URL" style="flex:1;min-width:0;" />
+        <button id="install-skill-btn">Add</button>
+      </div>
+    </div>
+    <div class="card">
+      <h3>Quick Studio Tools</h3>
+      <div style="display:flex;flex-direction:column;gap:6px;">
+        <button id="btn-gen-music">Compose 24-bit WAV + MIDI</button>
+        <button id="btn-gen-pdf">Export Session to PDF 1.4</button>
+        <button id="btn-inspect-civitai">Load CivitAI Catalog</button>
+      </div>
+    </div>
+  </aside>
+
+  <section class="chat-col">
+    <div class="messages" id="messages">
+      <div class="msg bot">ExyNova Studio ready. Use local <code>.exyllm v4</code> models or any configured provider, type <code>/vibe</code>, <code>/music</code>, <code>/pdf</code>, <code>\bench</code>, or inspect artifacts cleanly on the right.</div>
+    </div>
+    <div class="composer">
+      <div class="cmd-bar">
+        <button class="cmd-chip" data-cmd="/vibe Build a responsive dark hardware telemetry widget">/vibe</button>
+        <button class="cmd-chip" data-cmd="/music futuristic ambient pulse 112bpm">/music</button>
+        <button class="cmd-chip" data-cmd="/pdf Summarize ExyNova Galaxy A56 GPU and NPU status">/pdf</button>
+        <button class="cmd-chip" data-cmd="\fanout Compare Vulkan Wave64 vs CPU tradeoffs">\fanout</button>
+      </div>
+      <div class="composer-row">
+        <textarea id="prompt" placeholder="Ask anything or run a /slash or \backslash command..."></textarea>
+        <button class="primary" id="send-btn">Run</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="canvas">
+    <div class="card">
+      <h3>Vibe-Coding Live Preview</h3>
+      <iframe id="vibe-frame" class="preview" sandbox="allow-scripts"></iframe>
+    </div>
+    <div class="card">
+      <h3>Multimodal Artifacts</h3>
+      <div id="artifact-box" class="muted">No generated PDF, Audio, or REA artifact yet.</div>
+    </div>
+  </section>
+</main>
+<script>
+const TOKEN = "__EXYNOVA_TOKEN__";
+const hdrs = { "Authorization": "Bearer " + TOKEN, "Content-Type": "application/json" };
+const msgs = document.getElementById("messages");
+const artBox = document.getElementById("artifact-box");
+let lastMarkdown = "# ExyNova Studio Session\n\nNo responses recorded yet.\n";
+
+function addMsg(role, text) {
+  const d = document.createElement("div");
+  d.className = "msg " + role;
+  d.textContent = text;
+  msgs.appendChild(d);
+  msgs.scrollTop = msgs.scrollHeight;
+}
+
+function extractHtmlBlock(text) {
+  const m = text.match(/```html\s*([\s\S]*?)```/i);
+  return m ? m[1] : null;
+}
+
+document.getElementById("toggle-mode").onclick = () => {
+  const simple = document.body.classList.toggle("simple");
+  document.getElementById("toggle-mode").textContent = simple ? "Studio Mode" : "Simple Mode";
+};
+
+document.querySelectorAll(".cmd-chip").forEach(b => {
+  b.onclick = () => { document.getElementById("prompt").value = b.dataset.cmd; };
+});
+
+async function loadBootstrap() {
+  const [provRes, skillRes] = await Promise.all([
+    fetch("/v1/providers", { headers: hdrs }),
+    fetch("/v1/skills", { headers: hdrs })
+  ]);
+  const pj = await provRes.json();
+  const psel = document.getElementById("provider-sel");
+  (pj.providers || []).forEach(p => {
+    const opt = document.createElement("option");
+    opt.value = p.provider_id;
+    opt.textContent = p.display_name + (p.has_key ? " [Key]" : "");
+    psel.appendChild(opt);
+  });
+  psel.value = "exynova-native";
+  psel.onchange = loadModelsForProvider;
+  await loadModelsForProvider();
+
+  const sj = await skillRes.json();
+  document.getElementById("skills-list").innerHTML = (sj.skills || [])
+    .map(s => `<div style="margin-bottom:4px;"><strong>${s.name}</strong><br/><span>${s.triggers.join(", ")}</span></div>`).join("") || "None";
+}
+
+async function loadModelsForProvider() {
+  const pid = document.getElementById("provider-sel").value;
+  const msel = document.getElementById("model-sel");
+  msel.innerHTML = "<option value=''>Loading...</option>";
+  try {
+    const r = await fetch(`/v1/providers/${encodeURIComponent(pid)}/models`, { headers: hdrs });
+    const d = await r.json();
+    msel.innerHTML = "";
+    (d.models || []).slice(0, 60).forEach(m => {
+      const o = document.createElement("option");
+      o.value = m.id; o.textContent = m.name || m.id;
+      msel.appendChild(o);
+    });
+    if (!msel.options.length) msel.innerHTML = "<option value=''>default</option>";
+  } catch (e) {
+    msel.innerHTML = "<option value=''>default (offline/unconfigured)</option>";
+  }
+}
+
+async function generateMusic(prompt) {
+  artBox.textContent = "Composing 24-bit WAV + SMF MIDI...";
+  const r = await fetch("/v1/generate/music", { method: "POST", headers: hdrs, body: JSON.stringify({ prompt, bars: 4, bpm: 112 }) });
+  const d = await r.json();
+  if (!d.ok) { artBox.textContent = "Music error: " + d.error; return; }
+  artBox.innerHTML = `
+    <audio controls style="width:100%;" src="${d.wav_url}" type="audio/wav"></audio>
+    <div class="row" style="margin-top:8px;">
+      <a href="${d.wav_url}" download="exynova_track.wav" style="color:var(--accent)">Download 24-bit WAV</a>
+      <a href="${d.mid_url}" download="exynova_track.mid" style="color:var(--cyan)">Download SMF MIDI</a>
+    </div>`;
+}
+
+async function generatePdf(title, markdown) {
+  artBox.textContent = "Generating PDF 1.4...";
+  const r = await fetch("/v1/generate/pdf", { method: "POST", headers: hdrs, body: JSON.stringify({ title, markdown }) });
+  const d = await r.json();
+  if (!d.ok) { artBox.textContent = "PDF error: " + d.error; return; }
+  artBox.innerHTML = `<a href="${d.url}" target="_blank" style="color:var(--accent)">Open / Download PDF (${d.artifact_id})</a>`;
+}
+
+document.getElementById("btn-gen-music").onclick = () => generateMusic(document.getElementById("prompt").value || "ambient silicon");
+document.getElementById("btn-gen-pdf").onclick = () => generatePdf("ExyNova Studio Report", lastMarkdown);
+document.getElementById("btn-inspect-civitai").onclick = async () => {
+  const r = await fetch("/v1/civitai/catalog", { headers: hdrs });
+  const d = await r.json();
+  artBox.innerHTML = (d.models || []).slice(0, 6).map(m => `<div><strong>${m.name}</strong> (${m.base_model}) — <em>${m.execution_status}</em></div>`).join("") || "No cached catalog.";
+};
+
+document.getElementById("install-skill-btn").onclick = async () => {
+  const repo = document.getElementById("gh-skill").value.trim();
+  if (!repo) return;
+  const r = await fetch("/v1/skills/install", { method: "POST", headers: hdrs, body: JSON.stringify({ repo }) });
+  const d = await r.json();
+  addMsg("bot", d.ok ? `Installed GitHub skill: ${d.name || repo}` : `Skill install error: ${d.error}`);
+  await loadBootstrap();
+};
+
+document.getElementById("send-btn").onclick = async () => {
+  const prompt = document.getElementById("prompt").value.trim();
+  if (!prompt) return;
+  addMsg("user", prompt);
+  document.getElementById("prompt").value = "";
+
+  if (prompt.startsWith("/music ") || prompt.startsWith("\\music ")) {
+    await generateMusic(prompt.slice(7));
+    addMsg("bot", "Generated 24-bit stereo WAV & SMF MIDI in Multimodal Artifacts.");
+    return;
+  }
+  if (prompt.startsWith("/pdf ") || prompt.startsWith("\\pdf ")) {
+    const body = prompt.slice(5);
+    await generatePdf("ExyNova Report", `# ExyNova Report\n\n${body}\n\n## Previous Context\n\n${lastMarkdown}`);
+    addMsg("bot", "Generated multi-page PDF 1.4 in Multimodal Artifacts.");
+    return;
+  }
+
+  const fanout = document.getElementById("fanout-chk").checked || prompt.startsWith("\\fanout") || prompt.startsWith("/fanout");
+  if (fanout) {
+    const r = await fetch("/v1/router/fanout", { method: "POST", headers: hdrs, body: JSON.stringify({ prompt }) });
+    const d = await r.json();
+    const txt = (d.results || []).map(x => `[${x.provider_id}/${x.model_id}] ${x.ok ? x.output : x.error}`).join("\n\n");
+    lastMarkdown = txt;
+    addMsg("bot", txt);
+    return;
+  }
+
+  const provider_id = document.getElementById("provider-sel").value;
+  const model = document.getElementById("model-sel").value || null;
+  const r = await fetch("/v1/chat/completions", {
+    method: "POST", headers: hdrs,
+    body: JSON.stringify({ provider_id, model, messages: [{ role: "user", content: prompt }] })
+  });
+  const d = await r.json();
+  if (!d.ok) { addMsg("bot", `Error (${d.provider_id}): ${d.error}`); return; }
+  lastMarkdown = d.text;
+  addMsg("bot", d.text);
+  const html = extractHtmlBlock(d.text);
+  if (html) document.getElementById("vibe-frame").srcdoc = html;
+};
+
+loadBootstrap();
+</script>
+</body>
+</html>

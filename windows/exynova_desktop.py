@@ -14,12 +14,15 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hmac
 import json
 import os
+import secrets
 import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import urllib.error
 import urllib.parse
@@ -52,23 +55,18 @@ def _find_exynova_cli() -> Path | None:
 
 
 def _list_exyllm_models() -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
-    mdir = LOCAL_ARTIFACTS / "models"
-    if mdir.is_dir():
-        for p in sorted(mdir.glob("*.exyllm")):
-            out.append(
-                {
-                    "name": p.name,
-                    "path": str(p.relative_to(ROOT_DIR)).replace("\\", "/"),
-                    "size_mb": round(p.stat().st_size / (1024.0 * 1024.0), 1),
-                }
-            )
-    return out
+    from windows.controllers.catalog_controller import list_exyllm_models
+
+    return list_exyllm_models(ROOT_DIR)
 
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+from contracts.v1 import check_workspace_path_safe, redact_secrets  # noqa: E402
 from tools import nnc_inspect  # noqa: E402
+
+DESKTOP_CSRF_TOKEN = secrets.token_urlsafe(24)
+MAX_BODY_BYTES = 2 * 1024 * 1024
 
 
 def _read_json_safe(path: Path) -> Any | None:
@@ -339,20 +337,23 @@ def _list_nnc_files() -> list[str]:
 
 
 def _resolve_repo_path(raw_path: str) -> Path:
-    p = Path(raw_path)
-    if not p.is_absolute():
-        p = (ROOT_DIR / p).resolve()
-    return p
+    ok, resolved = check_workspace_path_safe(ROOT_DIR, raw_path)
+    if not ok:
+        raise ValueError(f"Unsafe workspace path blocked ({resolved}): {raw_path}")
+    return Path(resolved)
 
 
 def _inspect_nnc_payload(raw_path: str | None) -> dict[str, Any]:
-    if not raw_path:
-        candidates = _list_nnc_files()
-        if not candidates:
-            return {"ok": False, "error": "No .nnc files found in local_artifacts/"}
-        target = _resolve_repo_path(candidates[0])
-    else:
-        target = _resolve_repo_path(raw_path)
+    try:
+        if not raw_path:
+            candidates = _list_nnc_files()
+            if not candidates:
+                return {"ok": False, "error": "No .nnc files found in local_artifacts/"}
+            target = _resolve_repo_path(candidates[0])
+        else:
+            target = _resolve_repo_path(raw_path)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
     if not target.is_file():
         return {"ok": False, "error": f"File not found: {target}"}
     try:
@@ -366,18 +367,24 @@ def _inspect_nnc_payload(raw_path: str | None) -> dict[str, Any]:
 def _convert_tflite_to_nnc(payload: dict[str, Any]) -> dict[str, Any]:
     LOCAL_ARTIFACTS.mkdir(parents=True, exist_ok=True)
     in_raw = str(payload.get("input_path", "")).strip()
-    out_raw = str(payload.get("output_path", "")).strip() or "local_artifacts/converted_model.nnc"
+    out_raw = str(payload.get("output_path", "")).strip() or "local_artifacts/converted_desktop.nnc"
     generate_test = bool(payload.get("generate_test", not bool(in_raw)))
 
-    out_path = _resolve_repo_path(out_raw)
+    try:
+        out_path = _resolve_repo_path(out_raw)
+        if not (generate_test or not in_raw):
+            in_path = _resolve_repo_path(in_raw)
+        else:
+            in_path = LOCAL_ARTIFACTS / "selftest_input.tflite"
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     if generate_test or not in_raw:
-        in_path = LOCAL_ARTIFACTS / "selftest_input.tflite"
         in_bytes = _build_minimal_tflite_or_ennc(b"TFL3", "ExyNova Desktop Self-Test TFL3 Graph")
         in_path.write_bytes(in_bytes)
     else:
-        in_path = _resolve_repo_path(in_raw)
         if not in_path.is_file():
             return {"ok": False, "error": f"Input TFLite not found: {in_path}"}
         in_bytes = in_path.read_bytes()
@@ -469,6 +476,7 @@ def _run_adb_action(payload: dict[str, Any]) -> dict[str, Any]:
             }
         if action == "pull_report":
             remote = "/sdcard/Android/data/com.exynova.lab/files/exynova_app_report.json"
+            remote_live = "/sdcard/Android/data/com.exynova.lab/files/live_report.json"
             LOCAL_ARTIFACTS.mkdir(parents=True, exist_ok=True)
             p = subprocess.run(
                 [adb_exe, "pull", remote, str(APP_REPORT_FILE)],
@@ -476,12 +484,19 @@ def _run_adb_action(payload: dict[str, Any]) -> dict[str, Any]:
                 text=True,
                 timeout=15,
             )
+            p_live = subprocess.run(
+                [adb_exe, "pull", remote_live, str(LIVE_REPORT_FILE)],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
             return {
-                "ok": p.returncode == 0,
-                "command": f"adb pull {remote}",
-                "stdout": p.stdout.strip(),
-                "stderr": p.stderr.strip(),
+                "ok": (p.returncode == 0) or (p_live.returncode == 0),
+                "command": f"adb pull {remote} + live_report.json",
+                "stdout": (p.stdout + "\n" + p_live.stdout).strip(),
+                "stderr": (p.stderr + "\n" + p_live.stderr).strip(),
                 "app_report": _read_json_safe(APP_REPORT_FILE),
+                "live_report": _read_json_safe(LIVE_REPORT_FILE),
             }
         if action == "push_nnc":
             local_rel = str(payload.get("nnc_path", "")).strip()
@@ -490,7 +505,10 @@ def _run_adb_action(payload: dict[str, Any]) -> dict[str, Any]:
                 if not nncs:
                     return {"ok": False, "error": "No .nnc file selected or found"}
                 local_rel = nncs[0]
-            local_file = _resolve_repo_path(local_rel)
+            try:
+                local_file = _resolve_repo_path(local_rel)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
             if not local_file.is_file():
                 return {"ok": False, "error": f"Local .nnc not found: {local_file}"}
             remote = f"/data/local/tmp/{local_file.name}"
@@ -548,21 +566,28 @@ def _handle_chat(payload: dict[str, Any]) -> dict[str, Any]:
         models = _list_exyllm_models()
         if not rel_model and models:
             rel_model = models[0]["path"]
-        model_file = _resolve_repo_path(rel_model) if rel_model else None
+        try:
+            model_file = _resolve_repo_path(rel_model) if rel_model else None
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
         if not model_file or not model_file.is_file():
             return {"ok": False, "error": f".exyllm model not found: {rel_model or 'none'}"}
 
+        safe_user_prompt = prompt.replace("<|im_start|>", "").replace("<|im_end|>", "")
         max_tok = int(payload.get("max_tokens", 80) or 80)
         is_chatml = not model_file.name.startswith("stories")
         full_prompt = (
             f"<|im_start|>system\nDu bist {persona} in ExyNova Desktop (Windows Host CPU). Antworte klar.\n{skill_lines}<|im_end|>\n"
-            f"<|im_start|>user\n{prompt}<|im_end|>\n<|im_start|>assistant\n"
+            f"<|im_start|>user\n{safe_user_prompt}<|im_end|>\n<|im_start|>assistant\n"
             if is_chatml
-            else prompt
+            else safe_user_prompt
         )
         LOCAL_ARTIFACTS.mkdir(parents=True, exist_ok=True)
-        tmp_prompt = LOCAL_ARTIFACTS / "_desktop_prompt_tmp.txt"
-        tmp_prompt.write_text(full_prompt, encoding="utf-8")
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", suffix=".txt", prefix="_desktop_prompt_", dir=str(LOCAL_ARTIFACTS), delete=False
+        ) as tf:
+            tf.write(full_prompt)
+            tmp_prompt = Path(tf.name)
         try:
             proc = subprocess.run(
                 [str(cli_exe), "llm", str(model_file), "--prompt-file", str(tmp_prompt), str(max_tok), "--json"],
@@ -588,19 +613,44 @@ def _handle_chat(payload: dict[str, Any]) -> dict[str, Any]:
                 "meta": f"Host CPU {data.get('tokens_per_sec', 0.0):.2f} tok/s · {data.get('tokens_generated', 0)} Tokens · {model_file.name}",
             }
         except Exception as exc:
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": redact_secrets(str(exc))}
         finally:
             try:
                 tmp_prompt.unlink(missing_ok=True)
             except Exception:
                 pass
 
+    if mode == "provider":
+        pid = str(payload.get("provider_id", "openrouter")).strip()
+        pmodel = str(payload.get("gateway_model", "")).strip() or None
+        try:
+            from providers.adapters.factory import create_adapter
+            from providers.auth.credential_store import CredentialStore
+
+            cred = CredentialStore(ROOT_DIR / ".exynova" / "secrets.dpapi.json")
+            adapter = create_adapter(pid, credential_store=cred)
+            resp = adapter.chat(
+                messages=[{"role": "system", "content": skill_lines}, {"role": "user", "content": prompt}],
+                model=pmodel,
+            )
+            return {
+                "ok": True,
+                "mode": "provider",
+                "persona": persona,
+                "thought": f"Provider {resp.provider_id} | {resp.model}",
+                "reply": resp.text,
+                "meta": f"{resp.provider_id} · {resp.model} · {resp.latency_ms:.0f} ms",
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": redact_secrets(str(exc))}
+
     if mode == "gateway":
         gw_url = str(payload.get("gateway_url", "")).strip()
         gw_key = str(payload.get("gateway_key", "")).strip()
         gw_model = str(payload.get("gateway_model", "gpt-4o-mini")).strip() or "gpt-4o-mini"
-        if not gw_url:
-            return {"ok": False, "error": "Gateway URL is required"}
+        parsed_gw = urllib.parse.urlparse(gw_url)
+        if parsed_gw.scheme not in ("http", "https") or not parsed_gw.netloc:
+            return {"ok": False, "error": "Gateway URL must use http:// or https:// with a valid host"}
 
         sys_prompt = (
             f"You are {persona} in ExyNova Lab v2 Desktop (Exynos 1580 / S5E8855 / Xclipse 540).\n"
@@ -1129,7 +1179,18 @@ const PERSONAS = {
 };
 
 let currentPersona = localStorage.getItem("exynova_persona") || "codex";
-let proMode = localStorage.getItem("exynova_pro") === "1";
+let proMode = false; // DEC-004 A: Default Simple ChatGPT-clean landing mode; switchable to Pro
+const EXYNOVA_CSRF = "__EXYNOVA_CSRF_TOKEN__";
+function escHtml(v) {
+  return String(v ?? "").replace(/[&<>"']/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
+}
+async function postJson(url, bodyObj) {
+  return fetch(url, {
+    method: "POST",
+    headers: {"Content-Type": "application/json", "X-ExyNova-Token": EXYNOVA_CSRF},
+    body: JSON.stringify(bodyObj)
+  }).then(r => r.json());
+}
 let chatMode = "local";
 const chatMessages = [{
   user: false,
@@ -1241,10 +1302,10 @@ async function sendChat() {
     mode: chatMode,
     model_path: (document.getElementById("exyllmSelect") && document.getElementById("exyllmSelect").value) || "",
     gateway_url: localStorage.getItem("exynova_gw_url") || document.getElementById("gwUrl").value,
-    gateway_key: localStorage.getItem("exynova_gw_key") || document.getElementById("gwKey").value,
+    gateway_key: document.getElementById("gwKey").value,
     gateway_model: localStorage.getItem("exynova_gw_model") || document.getElementById("gwModel").value
   };
-  const res = await fetch("/api/chat", { method: "POST", body: JSON.stringify(payload) }).then(r => r.json());
+  const res = await postJson("/api/chat", payload);
   if (res.ok) {
     chatMessages.push({ user: false, thought: res.thought || "", body: res.reply, meta: res.meta });
   } else {
@@ -1255,7 +1316,7 @@ async function sendChat() {
 
 function saveGatewayConfig() {
   localStorage.setItem("exynova_gw_url", document.getElementById("gwUrl").value.trim());
-  localStorage.setItem("exynova_gw_key", document.getElementById("gwKey").value.trim());
+  localStorage.removeItem("exynova_gw_key"); // Never store API keys in plaintext localStorage
   localStorage.setItem("exynova_gw_model", document.getElementById("gwModel").value.trim());
   document.getElementById("gwDialog").close();
 }
@@ -1301,23 +1362,50 @@ function renderSkills(skills) {
     const card = document.createElement("div");
     card.className = "card";
     card.style.marginBottom = "0";
-    card.innerHTML = `
-      <div class="row" style="justify-content:space-between;margin-bottom:6px;">
-        <strong>${s.name}</strong>
-        <label class="row" style="font-size:12px;">
-          <input type="checkbox" ${s.enabled ? "checked" : ""} onchange="toggleSkill('${s.id}', this.checked)"> Active
-        </label>
-      </div>
-      <div class="brand-sub" style="color:var(--accent);margin-bottom:6px;">${s.id} · ${s.category}</div>
-      <div style="font-size:12.5px;margin-bottom:6px;">${s.summary}</div>
-      <pre style="white-space:pre-wrap;margin:0;font-size:11px;">${s.prompt_injection}</pre>
-    `;
+    const row = document.createElement("div");
+    row.className = "row";
+    row.style.justifyContent = "space-between";
+    row.style.marginBottom = "6px";
+    const title = document.createElement("strong");
+    title.textContent = s.name || s.id || "";
+    const lbl = document.createElement("label");
+    lbl.className = "row";
+    lbl.style.fontSize = "12px";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = !!s.enabled;
+    cb.onchange = () => toggleSkill(s.id, cb.checked);
+    lbl.appendChild(cb);
+    lbl.appendChild(document.createTextNode(" Active"));
+    row.appendChild(title);
+    row.appendChild(lbl);
+    card.appendChild(row);
+
+    const cat = document.createElement("div");
+    cat.className = "brand-sub";
+    cat.style.color = "var(--accent)";
+    cat.style.marginBottom = "6px";
+    cat.textContent = `${s.id || ""} · ${s.category || ""}`;
+    card.appendChild(cat);
+
+    const sum = document.createElement("div");
+    sum.style.fontSize = "12.5px";
+    sum.style.marginBottom = "6px";
+    sum.textContent = s.summary || "";
+    card.appendChild(sum);
+
+    const pre = document.createElement("pre");
+    pre.style.whiteSpace = "pre-wrap";
+    pre.style.margin = "0";
+    pre.style.fontSize = "11px";
+    pre.textContent = s.prompt_injection || "";
+    card.appendChild(pre);
     box.appendChild(card);
   });
 }
 
 async function toggleSkill(id, enabled) {
-  await fetch("/api/skills", { method: "POST", body: JSON.stringify({ action: "toggle", id, enabled }) });
+  await postJson("/api/skills", { action: "toggle", id, enabled });
   await loadStatusAndSkills();
 }
 
@@ -1329,7 +1417,7 @@ async function installSkill() {
     category: document.getElementById("newSkCat").value,
     prompt_injection: document.getElementById("newSkPrompt").value
   };
-  await fetch("/api/skills", { method: "POST", body: JSON.stringify(payload) });
+  await postJson("/api/skills", payload);
   document.getElementById("skillDialog").close();
   await loadStatusAndSkills();
 }
@@ -1340,19 +1428,19 @@ async function convertNnc(generateTest) {
     output_path: document.getElementById("convOut").value.trim(),
     generate_test: generateTest
   };
-  const res = await fetch("/api/convert-nnc", { method: "POST", body: JSON.stringify(payload) }).then(r => r.json());
+  const res = await postJson("/api/convert-nnc", payload);
   document.getElementById("convResult").textContent = JSON.stringify(res, null, 2);
   await loadStatusAndSkills();
 }
 
 async function inspectNnc() {
   const path = document.getElementById("nncSelect").value;
-  const res = await fetch("/api/inspect-nnc", { method: "POST", body: JSON.stringify({ path }) }).then(r => r.json());
+  const res = await postJson("/api/inspect-nnc", { path });
   document.getElementById("inspectResult").textContent = JSON.stringify(res, null, 2);
 }
 
 async function runAdb(action, extra = {}) {
-  const res = await fetch("/api/adb", { method: "POST", body: JSON.stringify({ action, ...extra }) }).then(r => r.json());
+  const res = await postJson("/api/adb", { action, ...extra });
   document.getElementById("adbOutput").textContent = JSON.stringify(res, null, 2);
   if (res.app_report) await loadStatusAndSkills();
 }
@@ -1378,7 +1466,7 @@ function renderTelemetry(app, bench) {
       ["NPU Dynamic Proof", `${(app.npu_dynamic || {}).outputs_differ ? "outputs_differ=true" : "-"}`],
       ["Flappy GPU", `${flGpu.mean_total_ms || "-"} ms (${flGpu.hz || "-"} Hz)`],
       ["Bild Studio", `${(app.studio_humanseg || {}).summary_de || "-"}`]
-    ].map(([k, v]) => `<div class="kv"><span>${k}</span><span>${v}</span></div>`).join("");
+    ].map(([k, v]) => `<div class="kv"><span>${escHtml(k)}</span><span>${escHtml(v)}</span></div>`).join("");
   } else {
     const vk = (app.probe && app.probe.vulkan) || {};
     const gb = app.gpu_bench || {};
@@ -1389,7 +1477,7 @@ function renderTelemetry(app, bench) {
       ["GPU MatMul 256", `${gb.gpu_p50_us || "-"} us (${gb.gpu_gflops || "-"} GFLOPS)`],
       ["ENN NPU", `${npu.version || "-"} · ${npu.ret_name || "-"} (${npu.exec_ms || "-"} ms)`],
       ["Compiler Fallback", `${app.compiler_demo ? app.compiler_demo.any_fallback : "-"}`]
-    ].map(([k, v]) => `<div class="kv"><span>${k}</span><span>${v}</span></div>`).join("");
+    ].map(([k, v]) => `<div class="kv"><span>${escHtml(k)}</span><span>${escHtml(v)}</span></div>`).join("");
   }
 
   const benchEl = document.getElementById("benchReportKv");
@@ -1435,9 +1523,19 @@ class ExyNovaRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _is_loopback_origin(self) -> bool:
+        origin = self.headers.get("Origin")
+        if not origin:
+            return True
+        p = urllib.parse.urlparse(origin)
+        return p.hostname in ("127.0.0.1", "localhost", "::1")
+
     def _read_json_body(self) -> dict[str, Any]:
-        length = int(self.headers.get("Content-Length", "0") or "0")
-        if length <= 0:
+        raw_len = self.headers.get("Content-Length", "0") or "0"
+        length = int(raw_len)
+        if length < 0 or length > MAX_BODY_BYTES:
+            raise ValueError(f"Request body exceeds limit ({MAX_BODY_BYTES} bytes)")
+        if length == 0:
             return {}
         raw = self.rfile.read(length).decode("utf-8", "replace")
         if not raw.strip():
@@ -1445,11 +1543,21 @@ class ExyNovaRequestHandler(BaseHTTPRequestHandler):
         return json.loads(raw)
 
     def do_GET(self) -> None:  # noqa: N802
+        if not self._is_loopback_origin():
+            self._send_json({"ok": False, "error": "Cross-origin access blocked"}, HTTPStatus.FORBIDDEN)
+            return
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path in ("/", "/index.html"):
-            self._send_html(INDEX_HTML)
+            self._send_html(INDEX_HTML.replace("__EXYNOVA_CSRF_TOKEN__", DESKTOP_CSRF_TOKEN))
         elif parsed.path == "/api/status":
             self._send_json(_collect_status())
+        elif parsed.path == "/api/providers":
+            try:
+                from providers.registry.catalog import list_providers
+
+                self._send_json({"ok": True, "providers": [p.to_contract_profile() for p in list_providers()]})
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 500)
         elif parsed.path == "/api/skills":
             self._send_json(_load_skills_state())
         elif parsed.path == "/api/inspect-nnc":
@@ -1461,6 +1569,13 @@ class ExyNovaRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": False, "error": f"Not found: {parsed.path}"}, HTTPStatus.NOT_FOUND)
 
     def do_POST(self) -> None:  # noqa: N802
+        if not self._is_loopback_origin():
+            self._send_json({"ok": False, "error": "Cross-origin POST blocked"}, HTTPStatus.FORBIDDEN)
+            return
+        csrf = self.headers.get("X-ExyNova-Token", "")
+        if not hmac.compare_digest(csrf, DESKTOP_CSRF_TOKEN):
+            self._send_json({"ok": False, "error": "Missing or invalid X-ExyNova-Token"}, HTTPStatus.FORBIDDEN)
+            return
         parsed = urllib.parse.urlparse(self.path)
         try:
             payload = self._read_json_body()
@@ -1512,7 +1627,7 @@ def run_self_test() -> int:
         req = urllib.request.Request(
             f"{base}/api/convert-nnc",
             data=json.dumps({"output_path": test_nnc, "generate_test": True}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "X-ExyNova-Token": DESKTOP_CSRF_TOKEN},
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=10) as r:
@@ -1526,7 +1641,7 @@ def run_self_test() -> int:
         req2 = urllib.request.Request(
             f"{base}/api/inspect-nnc",
             data=json.dumps({"path": test_nnc}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "X-ExyNova-Token": DESKTOP_CSRF_TOKEN},
             method="POST",
         )
         with urllib.request.urlopen(req2, timeout=5) as r:
@@ -1539,7 +1654,7 @@ def run_self_test() -> int:
         req3 = urllib.request.Request(
             f"{base}/api/chat",
             data=json.dumps({"prompt": "Status?", "persona": "codex", "mode": "local"}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "X-ExyNova-Token": DESKTOP_CSRF_TOKEN},
             method="POST",
         )
         with urllib.request.urlopen(req3, timeout=5) as r:
@@ -1559,7 +1674,7 @@ def run_self_test() -> int:
                     "model_path": tiny[0]["path"],
                     "max_tokens": 12,
                 }).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
+                headers={"Content-Type": "application/json", "X-ExyNova-Token": DESKTOP_CSRF_TOKEN},
                 method="POST",
             )
             with urllib.request.urlopen(req4, timeout=45) as r:
