@@ -90,6 +90,57 @@ class SsotTest(unittest.TestCase):
         }
         self.assertTrue(any("avg_ms" in p for p in validate_ssot(broke)))
 
+    def test_a56_gpu_table_lists_all_three_runs(self) -> None:
+        table = render_block(self.ssot, "a56_gpu", "en")
+        self.assertIn("Qwen2.5-0.5B", table)
+        self.assertIn("Qwen2.5-1.5B", table)
+        self.assertIn("Qwen2.5-3B", table)
+        self.assertIn("7.69 tok/s", table)
+        self.assertIn("mmap weights", table)
+        self.assertNotIn("Exit 255", table)
+
+    def test_a56_gpu_validation_and_evidence_semantics(self) -> None:
+        bad = {
+            **self.ssot,
+            "a56_gpu_runs": [{"id": "x", "model": "M", "tokens": "many"}],
+        }
+        problems = validate_ssot(bad)
+        self.assertTrue(any("condition" in p for p in problems), msg=problems)
+        self.assertTrue(any("tokens" in p for p in problems), msg=problems)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "evidence").mkdir()
+            rel = Path("evidence/gpu.json")
+            (root / rel).write_text(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "used_vulkan_gpu": True,
+                        "tokens_generated": 8,
+                        "decode_tok_s": 7.69,
+                        "peak_rss_mb": 454.37,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            doc = {
+                "runtime_measurements": [],
+                "a56_gpu_runs": [
+                    {
+                        "id": "gpu",
+                        "model": "Qwen2.5-0.5B",
+                        "tokens": 8,
+                        "decode_tok_s": 7.69,
+                        "peak_rss_mb": 454.37,
+                        "condition": "8 tokens",
+                        "evidence": rel.as_posix(),
+                    }
+                ],
+            }
+            problems, checked = verify_evidence(doc, root, evidence_dir=Path("evidence"))
+            self.assertEqual(checked, 1)
+            self.assertTrue(any("ok=true" in p for p in problems), msg=problems)
+
     def test_write_round_trip_is_stable(self) -> None:
         from tools.sync_benchmark_docs import DOC_TARGETS, _replace_block
 

@@ -50,12 +50,12 @@ DOC_TARGETS = (
     {
         "path": Path("BENCHMARKS.md"),
         "locale": "de",
-        "blocks": ("runtime32", "runtime4", "games"),
+        "blocks": ("runtime32", "runtime4", "games", "a56_gpu"),
     },
     {
         "path": Path("README.md"),
         "locale": "en",
-        "blocks": ("runtime32", "games"),
+        "blocks": ("runtime32", "games", "a56_gpu"),
     },
     {
         "path": Path("docs/i18n/README.de.md"),
@@ -102,6 +102,11 @@ LOCALE = {
         "game_rate": "Rate",
         "game_npu": "NPU",
         "game_gpu": "Vulkan GPU",
+        "gpu_model": "Modell",
+        "gpu_tokens": "Tokens",
+        "gpu_decode": "Decode",
+        "gpu_rss": "Peak-RSS",
+        "gpu_condition": "Bedingung",
     },
     "en": {
         "model": "Model",
@@ -120,6 +125,11 @@ LOCALE = {
         "game_rate": "Rate",
         "game_npu": "NPU",
         "game_gpu": "Vulkan GPU",
+        "gpu_model": "Model",
+        "gpu_tokens": "Tokens",
+        "gpu_decode": "Decode",
+        "gpu_rss": "Peak RSS",
+        "gpu_condition": "Condition",
     },
 }
 
@@ -230,6 +240,17 @@ def validate_ssot(ssot: dict[str, Any]) -> list[str]:
                 problems.append(f"games[{i}] missing numeric {field}")
         if entry.get("frames") is not None and not isinstance(entry["frames"], int):
             problems.append(f"games[{i}] frames must be int or null")
+    gpu_runs = ssot.get("a56_gpu_runs")
+    if not isinstance(gpu_runs, list) or not gpu_runs:
+        problems.append("a56_gpu_runs must be a non-empty list")
+        gpu_runs = []
+    for i, entry in enumerate(gpu_runs):
+        for field in ("id", "model", "condition", "evidence"):
+            if not entry.get(field):
+                problems.append(f"a56_gpu_runs[{i}] missing {field}")
+        for field in ("tokens", "decode_tok_s", "peak_rss_mb"):
+            if not isinstance(entry.get(field), (int, float)):
+                problems.append(f"a56_gpu_runs[{i}] missing numeric {field}")
     apk = ssot.get("apk_ui_verification")
     if not isinstance(apk, dict):
         problems.append("apk_ui_verification must be an object")
@@ -360,6 +381,23 @@ def render_games_table(ssot: dict[str, Any], locale: str) -> str:
     return "\n".join(lines)
 
 
+def render_a56_gpu_table(ssot: dict[str, Any], locale: str) -> str:
+    """Render the real A56 GPU runs (smaller models) with their conditions."""
+    words = LOCALE[locale]
+    header = (
+        f"| {words['gpu_model']} | {words['gpu_tokens']} | {words['gpu_decode']} | "
+        f"{words['gpu_rss']} | {words['gpu_condition']} |"
+    )
+    lines = [header, "|---|---:|---:|---:|---|"]
+    for entry in ssot.get("a56_gpu_runs", []):
+        lines.append(
+            f"| {entry.get('model', '')} | {entry.get('tokens', '')} | "
+            f"{_tok_s(entry.get('decode_tok_s'), locale)} | "
+            f"{_fmt(entry.get('peak_rss_mb'), locale)} MB | {entry.get('condition', '')} |"
+        )
+    return "\n".join(lines)
+
+
 def render_block(ssot: dict[str, Any], block: str, locale: str) -> str:
     if block == "runtime32":
         return render_runtime_table(ssot, 32, locale)
@@ -367,6 +405,8 @@ def render_block(ssot: dict[str, Any], block: str, locale: str) -> str:
         return render_runtime_table(ssot, 4, locale)
     if block == "games":
         return render_games_table(ssot, locale)
+    if block == "a56_gpu":
+        return render_a56_gpu_table(ssot, locale)
     raise SsotError(f"unknown block {block!r}")
 
 
@@ -506,12 +546,40 @@ def verify_evidence(
                 continue
             if expected != actual:
                 problems.append(f"{rel}: {field} {actual!r} != SSOT {expected!r}")
+    for entry in ssot.get("a56_gpu_runs", []):
+        rel = entry.get("evidence")
+        if not rel:
+            continue
+        path = root / rel
+        if not path.is_file():
+            continue
+        checked += 1
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            problems.append(f"{rel}: invalid JSON ({exc})")
+            continue
+        if record.get("ok") is not True:
+            problems.append(f"{rel}: a listed GPU run must record ok=true")
+        if record.get("used_vulkan_gpu") is not True:
+            problems.append(f"{rel}: listed GPU run must record used_vulkan_gpu=true")
+        for field in ("tokens", "decode_tok_s", "peak_rss_mb"):
+            expected = entry.get(field)
+            source = "tokens_generated" if field == "tokens" else field
+            actual = record.get(source)
+            if not isinstance(expected, (int, float)) or not isinstance(actual, (int, float)):
+                problems.append(f"{rel}: missing comparable {field}")
+                continue
+            tolerance = 1e-2 if field == "peak_rss_mb" else 5e-3
+            if abs(float(expected) - float(actual)) > tolerance:
+                problems.append(f"{rel}: {field} {actual!r} != SSOT {expected!r}")
     return problems, checked
 
 
 def missing_evidence(ssot: dict[str, Any], root: Path = ROOT) -> list[str]:
     missing: list[str] = []
-    for entry in ssot["runtime_measurements"]:
+    entries = list(ssot["runtime_measurements"]) + list(ssot.get("a56_gpu_runs", []))
+    for entry in entries:
         paths = [p for p in (entry.get("evidence"), entry.get("telemetry")) if p]
         if paths and not all((root / p).is_file() for p in paths):
             missing.append(entry["id"])

@@ -604,5 +604,46 @@
     },
     "nnapi": "accelerator_count=0 (nnapi-reference CPU only)",
     "evidence": "local_artifacts/live_report.json"
-  }
+  },
+  "a56_gpu_runs": [
+    {
+      "id": "qwen2.5-0.5b-a56-gpu",
+      "model": "Qwen2.5-0.5B",
+      "tokens": 8,
+      "decode_tok_s": 7.69,
+      "peak_rss_mb": 454.37,
+      "layers": 24,
+      "model_mb": 619.16,
+      "backend": "Vulkan GPU",
+      "hardware": "Xclipse 540 (Vulkan 1.3.304)",
+      "condition": "8 tokens, max-seq-len 128, gpu-cache 256 MB, mmap weights, A56 (SM-A566B), 2026-12-02",
+      "evidence": "local_artifacts/evidence/qwen25_0.5b_a56_gpu_8tok.json"
+    },
+    {
+      "id": "qwen2.5-1.5b-a56-gpu",
+      "model": "Qwen2.5-1.5B",
+      "tokens": 8,
+      "decode_tok_s": 2.16,
+      "peak_rss_mb": 1130.23,
+      "layers": 28,
+      "model_mb": 1476.78,
+      "backend": "Vulkan GPU",
+      "hardware": "Xclipse 540 (Vulkan 1.3.304)",
+      "condition": "8 tokens, max-seq-len 128, gpu-cache 256 MB, mmap weights, A56 (SM-A566B), 2026-12-02",
+      "evidence": "local_artifacts/evidence/qwen25_1.5b_a56_gpu_8tok.json"
+    },
+    {
+      "id": "qwen2.5-3b-a56-gpu",
+      "model": "Qwen2.5-3B",
+      "tokens": 6,
+      "decode_tok_s": 1.24,
+      "peak_rss_mb": 1884.97,
+      "layers": 36,
+      "model_mb": 2581.66,
+      "backend": "Vulkan GPU",
+      "hardware": "Xclipse 540 (Vulkan 1.3.304)",
+      "condition": "6 tokens, max-seq-len 64, gpu-cache 192 MB, mmap weights, A56 (SM-A566B), 2026-12-02",
+      "evidence": "local_artifacts/evidence/qwen25_3b_a56_gpu_6tok.json"
+    }
+  ]
 }

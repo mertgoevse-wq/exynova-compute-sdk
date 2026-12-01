@@ -7,6 +7,7 @@ from .contract_validator import (
     compute_tool_call_fingerprint,
     evaluate_permission,
     load_schema,
+    read_json_safe,
     redact_secrets,
     validate_against_schema,
 )
@@ -18,6 +19,7 @@ __all__ = [
     "compute_tool_call_fingerprint",
     "evaluate_permission",
     "load_schema",
+    "read_json_safe",
     "redact_secrets",
     "validate_against_schema",
 ]

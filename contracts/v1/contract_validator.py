@@ -152,6 +152,21 @@ def check_workspace_path_safe(
     return True, candidate_real
 
 
+def read_json_safe(path: str | Path) -> Any | None:
+    """Read a JSON file, returning None for a missing or unreadable file.
+
+    One owner for every desktop/controller reader: a corrupt local report must
+    degrade to ``None`` instead of raising into an HTTP handler.
+    """
+    p = Path(path)
+    if not p.is_file():
+        return None
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
 def redact_secrets(text: str, extra_literals: Iterable[str] = ()) -> str:
     """Redact API keys, bearer tokens, and caller-supplied sensitive literals from logs/prompts."""
     redacted = text

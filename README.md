@@ -95,6 +95,16 @@ manipulated second shard changes the source fingerprint.
 | Qwen2.5-3B | 2.52 GiB | **1.67 tok/s** | 0.35 tok/s | **4.8×** | — |
 <!-- ssot:runtime32:end -->
 
+<!-- ssot:a56_gpu:begin -->
+| Model | Tokens | Decode | Peak RSS | Condition |
+|---|---:|---:|---:|---|
+| Qwen2.5-0.5B | 8 | 7.69 tok/s | 454.37 MB | 8 tokens, max-seq-len 128, gpu-cache 256 MB, mmap weights, A56 (SM-A566B), 2026-12-02 |
+| Qwen2.5-1.5B | 8 | 2.16 tok/s | 1130.23 MB | 8 tokens, max-seq-len 128, gpu-cache 256 MB, mmap weights, A56 (SM-A566B), 2026-12-02 |
+| Qwen2.5-3B | 6 | 1.24 tok/s | 1884.97 MB | 6 tokens, max-seq-len 64, gpu-cache 192 MB, mmap weights, A56 (SM-A566B), 2026-12-02 |
+<!-- ssot:a56_gpu:end -->
+
+These three runs are the first real GPU LLM runs on the A56: 8/8/6 tokens with mmap weights, measured via `adb shell exynova_cli llm`.
+
 > This table is generated from [`benchmarks/ssot_metrics.json`](benchmarks/ssot_metrics.json)
 > (`python tools/sync_benchmark_docs.py --check`). SmolLM2-135M is submit-bound:
 > 6.0–7.1 tok/s on the A56 GPU vs 7.52 tok/s on the A56 CPU; those ranges are not

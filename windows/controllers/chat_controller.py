@@ -291,9 +291,6 @@ def handle_desktop_chat(
 
 
 def _read_json_safe(path: Path) -> Any | None:
-    if not path.is_file():
-        return None
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return None
+    from contracts.v1 import read_json_safe
+
+    return read_json_safe(path)

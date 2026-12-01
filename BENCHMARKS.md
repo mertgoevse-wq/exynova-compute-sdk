@@ -77,6 +77,14 @@ deshalb stehen beide Werte nebeneinander. Evidenz:
 | Qwen2.5-7B | 5.39 GiB | **nicht verifiziert (Exit 255)** | 0,07 tok/s | — | 0,14 tok/s |
 <!-- ssot:runtime4:end -->
 
+<!-- ssot:a56_gpu:begin -->
+| Modell | Tokens | Decode | Peak-RSS | Bedingung |
+|---|---:|---:|---:|---|
+| Qwen2.5-0.5B | 8 | 7,69 tok/s | 454,37 MB | 8 tokens, max-seq-len 128, gpu-cache 256 MB, mmap weights, A56 (SM-A566B), 2026-12-02 |
+| Qwen2.5-1.5B | 8 | 2,16 tok/s | 1130,23 MB | 8 tokens, max-seq-len 128, gpu-cache 256 MB, mmap weights, A56 (SM-A566B), 2026-12-02 |
+| Qwen2.5-3B | 6 | 1,24 tok/s | 1884,97 MB | 6 tokens, max-seq-len 64, gpu-cache 192 MB, mmap weights, A56 (SM-A566B), 2026-12-02 |
+<!-- ssot:a56_gpu:end -->
+
 Die Tabelle nutzt die neuesten 32-Token-Läufe; frühere Werte (0.5B 4,65–5,10/2,12–2,14; 1.5B 3,25–3,49/0,70; 3B 0,84 kalt) sind thermisch bedingte Abweichungen. 7B wurde aus zwei GGUF-Shards gemerged. Der A56-GPU-Ladeversuch lieferte keinen Output (Exit 255) und wird nicht als GPU-Erfolg gezählt; `MemAvailable` lag bei einem früheren Versuch bei ~2,5 GB bei 5,39 GiB Modellgröße. 7B-CPU lief mit 4,95 GB Peak-RSS und kohärentem Text; Host 5,66 GB.
 
 **7B-Speicherversuche vom `2026-12-02` (ehrlich, nicht als Erfolg gezählt):**
