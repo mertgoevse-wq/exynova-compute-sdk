@@ -13,6 +13,21 @@ Gemessen live auf **Samsung Galaxy A56 5G (`SM-A566B`, Exynos 1580, Vulkan 1.3.3
 | `MatVec Q4_0 Vocab (70000×64)` | `2514.69 µs` *(Vorher)* | **`1552.19 µs`** | **`1.62×`** | `9.537e-07` | Auto-Dispatch (`M >= 1536`) |
 | `MatVec Q4_0 & Q8_0 Batch (3× 256×512)` | — | **`62.03 µs`** | — | `0.000e+00` | Gebündelte Submit-Ausführung |
 
+### 1.1 Spiele-Benchmark im aktuellen APK (`2026-12-02`, 25 Frames/Modus)
+
+Live über den In-App-Button „Beide Spiele benchmarken“ auf `SM-A566B` gemessen (inkl. Per-Frame-Synchronisation des Benchmarks, daher absolut höher als die isolierte UI-Telemetrie in der README-Tabelle):
+
+| Modus | Ø Zeit / Frame | Rate |
+|---|---:|---:|
+| Flappy · `NPU` | `7,13 ms` | `140 Hz` |
+| Flappy · `NPU+GPU` | `9,47 ms` | `106 Hz` |
+| Flappy · `GPU` | `2,23 ms` | `449 Hz` |
+| Flappy · `GPU+NPU` | `9,50 ms` | `105 Hz` |
+| Swarm · `GPU` (128x MLP) | `1,97 ms` | `507 Hz` |
+| Swarm · `GPU+NPU` (128x+Scan) | `9,42 ms` | `106 Hz` |
+
+Evidenz: `local_artifacts/evidence/a56_apk_ui_verification_2026-12-02.json`. In derselben APK-Sitzung meldet das NPU-Studio **`NPU 7,63 ms vs. CPU 6,7 ms` (0,9×)** für HumanSeg auf `/dev/vertex10`.
+
 ## 2. Identische CPU-vs-Vulkan-Ablation auf `SM-A566B` (`M >= 1536` Dispatch, `2026-12-01`)
 
 - **Bedingungen:** identischer ChatML-Prompt (`19` Prompt-Tokens), `temperature=0.0`, Akku-Temperatur-Delta nach Testserie **`+0.2 °C`**.
@@ -26,7 +41,41 @@ Gemessen live auf **Samsung Galaxy A56 5G (`SM-A566B`, Exynos 1580, Vulkan 1.3.3
 
 > **Mess-Erkenntnis:** Durch Anheben der `matvec_q4_0_tiled4`-Schwelle von `M >= 4` auf `M >= 1536` vermeiden kleinere Aufmerksamkeitsschichten (`M < 1536`) Wave64-Unterauslastung, während große FFN-/Vokabular-Layer (`>= 1536`) bis zu **`2,79×`** Kernel-Beschleunigung nutzen.
 
-## 3. Host- & Bestands-Referenzen
+## 3. Compiler-v4-Skalierung (Qwen2.5, Q4_0 Body)
+
+<!-- ssot:runtime32:begin -->
+| Modell | Datei | A56 GPU (32 Tok.) | A56 CPU (32 Tok.) | GPU/CPU | Host CPU |
+|---|---:|---:|---:|---:|---:|
+| Qwen2.5-0.5B | 621.46 MiB | **6,36 tok/s** | 1,83 tok/s | **3,5×** | — |
+| Qwen2.5-1.5B | 1.44 GiB | **2,70 tok/s** | 0,76 tok/s | **3,6×** | — |
+| Qwen2.5-3B | 2.52 GiB | **1,67 tok/s** | 0,35 tok/s | **4,8×** | — |
+<!-- ssot:runtime32:end -->
+
+> Die Tabelle wird aus [`benchmarks/ssot_metrics.json`](benchmarks/ssot_metrics.json) erzeugt
+> (`python tools/sync_benchmark_docs.py --check`). SmolLM2-135M läuft submit-bound und
+> liegt bei 6,0–7,1 tok/s (A56 GPU) bzw. 7,52 tok/s (A56 CPU); die exakten Ranges sind
+> nicht als JSON-Evidenz hinterlegt und stehen deshalb nicht in der SSOT-Tabelle.
+
+### 3.1 Kurzlauf-Ablation (4 Tokens, reine JSON-Evidenz)
+
+<!-- ssot:runtime4:begin -->
+| Modell | Datei | A56 GPU (4 Tok.) | A56 CPU (4 Tok.) | GPU/CPU | Host CPU |
+|---|---:|---:|---:|---:|---:|
+| Qwen2.5-0.5B | 621.46 MiB | **15,07 tok/s** | 3,74 tok/s | **4,0×** | — |
+| Qwen2.5-1.5B | 1.44 GiB | **6,92 tok/s** | 1,20 tok/s | **5,8×** | — |
+| Qwen2.5-3B | 2.52 GiB | **1,21 tok/s** | 0,53 tok/s | **2,3×** | — |
+| Qwen2.5-7B | 5.39 GiB | **nicht verifiziert (Exit 255)** | 0,07 tok/s | — | 0,14 tok/s |
+<!-- ssot:runtime4:end -->
+
+Die Tabelle nutzt die neuesten 32-Token-Läufe; frühere Werte (0.5B 4,65–5,10/2,12–2,14; 1.5B 3,25–3,49/0,70; 3B 0,84 kalt) sind thermisch bedingte Abweichungen. 7B wurde aus zwei GGUF-Shards gemerged. Der A56-GPU-Ladeversuch lieferte keinen Output (Exit 255) und wird nicht als GPU-Erfolg gezählt; `MemAvailable` lag bei einem früheren Versuch bei ~2,5 GB bei 5,39 GiB Modellgröße. 7B-CPU lief mit 4,95 GB Peak-RSS und kohärentem Text; Host 5,66 GB.
+
+**7B-Speicherversuche vom `2026-12-02` (ehrlich, nicht als Erfolg gezählt):**
+
+- **A56-GPU, zweiter Versuch:** 45 Minuten ohne jeden Output, abwechselnd `R`/`D` (I/O-blockiert), `VmRSS ≈ 0,9 GiB`, Sys-CPU-Zeit ≈ 175 s, vom Agenten beendet. Telemetrie: `local_artifacts/evidence/qwen25_7b_a56_gpu_4tok.telemetry.json`.
+- **A56-CPU mit mmap:** `VmRSS` blieb bei **1,35–1,38 GiB** statt des Heap-Peaks von **4,95 GiB** (**−72 %**), aber das On-Demand-Paging machte den Lauf disk-gebunden: in 42 Minuten kein einziges Token. Vom Agenten beendet. Telemetrie: `local_artifacts/evidence/qwen25_7b_a56_cpu_mmap_4tok.telemetry.json`. Das belegt den RSS-Vorteil von mmap, **nicht** einen abgeschlossenen 7B-CPU-Lauf; der verifizierte 7B-CPU-Wert bleibt der Heap-Lauf (`0,07 tok/s`).
+- **NPU+GPU-Hybrid aus der CLI:** `blocked`, weil `EnnInitialize` aus `u:r:shell:s0` mit `ENN_RET_FAILED(1)` scheitert (`/dev/vertex10` `rw=NO`). Im APK-Kontext (`untrusted_app`) läuft dasselbe `.nnc` live (siehe §1.1). Evidenz: `local_artifacts/evidence/npu_gpu_hybrid_a56.json`.
+
+## 4. Host- & Bestands-Referenzen
 
 - **Host CPU (`Dell Latitude 5530`, `TinyStories-15M Q4_0`):** Load `44.27 ms`, TTFT `51.37 ms`, Decode **`87.16 tok/s`** (warm), Peak RSS `55.85 MiB`.
 - **Android Lab APK v6 (`ExyNovaHardwareLab-debug.apk`):** `Qwen2.5-1.5B Q4_0` Hybrid-Chat `2.85 tok/s`; 5/5 Samsung `.nnc` auf `/dev/vertex10` (`SRIB_HumanSeg` `6.34 ms`, `aifrc` `14.11 ms`, `SRIB_SID` `56.38 ms`, `Deblur` `140.22 ms`, `Upscaler 2X` `182.96 ms`).

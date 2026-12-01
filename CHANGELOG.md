@@ -1,10 +1,33 @@
 # ExyNova — Changelog
 
+## Compiler v4 Skalierung, K-Quants & Multi-Provider (`2026-12-01`)
+
+### Added
+- **Benchmark-SSOT:** [`benchmarks/ssot_metrics.json`](benchmarks/ssot_metrics.json) bündelt alle verifizierten Messwerte; `python tools/sync_benchmark_docs.py --write/--check` erzeugt und prüft die Tabellen in README (EN + 5 i18n) und BENCHMARKS.md und gleicht 15 Evidenzdateien ab. `tests/test_benchmark_ssot.py` deckt Rendering, Drift, Tamper-Erkennung und die Controller ab (11 Tests).
+- **Mehrsprachige READMEs:** primäre englische `README.md` mit Hero-Banner und Sprachumschalter sowie vollständige Übersetzungen unter `docs/i18n/` (DE, FR, ES, ZH-CN, HI).
+- **K-Quant-GGUF:** Q4_K, Q6_K und Q5_0 Dequantisierung byte-genau gegen `gguf.quants.dequantize`; echte Q4_K_M-Modelle kompilieren ohne Re-Export. Q5_0 ist nötig, weil das Qwen-Q4_K_M-GGUF Q5_0-Tensoren enthält. Nicht unterstützte K-Typen werden weiterhin explizit abgelehnt.
+- **Qwen2.5-0.5B/1.5B/3B/7B v4:** alle aus Q4_K_M-GGUF kompiliert, embedded Tokenizer, eine Datei, Host- und A56-Lauf. 0.5B: 621,46 MiB, 494.032.768 Parameter, Content-SHA `1c0acb4…fe2a9`; 1.5B: 1,44 GiB, 1.543.714.304 Parameter, `2ebbdbec…276de`; 3B: 2,52 GiB, 3.085.938.688 Parameter, `d3ccd178…f0a05`; 7B: 5,39 GiB, 7.615.616.512 Parameter, `50edd0dd…f1602`, Datei-SHA `b8f440a0…04ea1`; Host 0,14 tok/s, A56-CPU 0,07 tok/s, A56-GPU Exit 255 ohne Output.
+- **Gesplittete GGUFs:** `-00001-of-00002.gguf`-Familien werden vollständig aufgelöst und Tensor-für-Tensor gemerged; fehlende Shards werden abgelehnt. Das ist der Pfad für das 7B-Q4_K_M (zwei Shards).
+- **Streaming-Container:** Header/Manifest/Payload gehen direkt in die Zieldatei, SHA-256 wird inkrementell berechnet, die Verifikation liest CRC32/SHA in Chunks. Kein `BytesIO`-Duplikat und kein 3–4× Speicherpeak mehr.
+- **Multi-Provider-Fan-out:** `harness/router/multi_provider.py` mit `split_request`, `ProviderEndpoint`, `MultiProviderCoordinator`, local-first/Privacy-Filter, paralleler Ausführung, Fehlerisolierung und 6 Tests.
+- **Öffentliches NPU-Repo:** `https://github.com/mertgoevse-wq/exynova-npu` (Apache-2.0) mit ENNC/NCP-v26-Inspector, TFLite→ENNC-Container-Translator, synthetischen Beispielen, Tests und ehrlichen LiteCore-/App-Kontext-Notizen.
+
+### Fixed
+- **GGUF-Orientierung:** zusätzliches `.T` auf bereits `[out,in]`-flat-Tensoren entfernt; Qwen lieferte vorher Kauderwelsch. Regressionstest mit nicht-quadratischer Matrix.
+- **Path-Contract:** drei Aufrufer behandelten `check_workspace_path_safe()` als Dict statt als Tupel `(bool, str)` und drehten zusätzlich die Argumente. `/v1/rea/inspect`, `windows/controllers/studio_controller.py` und `providers/civitai_adapter.py` prüfen jetzt korrekt; ein Test erzwingt die Ablehnung außerhalb des Workspace.
+
+### Verified
+- **Qwen2.5-0.5B A56:** neueste 32-Token-Läufe GPU **6,36 tok/s**, CPU **1,83 tok/s** → **3,5×**; 737 MiB RSS. Frühere Läufe: 4,65–5,10/2,12–2,14.
+- **Qwen2.5-1.5B A56:** neueste 32-Token-Läufe GPU **2,70 tok/s**, CPU **0,76 tok/s** → **3,6×**; 1,63 GiB RSS. Frühere Läufe: 3,25–3,49/0,70. Text kohärent.
+- **Qwen2.5-3B A56:** neueste 32-Token-Läufe GPU **1,67 tok/s**, CPU **0,35 tok/s** → **4,8×**; 2,72 GB RSS. Frühere GPU-Läufe: 0,84 kalt/1,65 warm.
+- **Tests:** Python **89/89** (29 Compiler inkl. K-Quants/Orientierung/Sharding, 8 Multi-Provider, 11 SSOT/Controller), CTest **7/7**, öffentliches NPU-Repo **5/5**, `sync_benchmark_docs.py --check` grün.
+- **NPU:** Bildmodell im APK-Kontext real (`NPU 12,2 ms, 0,8× vs CPU` im älteren UI-Lauf; aktueller `live_report.json`: `6,46–7,44 ms` NPU vs. `6,48–7,60 ms` CPU); Shell bleibt SELinux-blockiert; LiteCore 1.2 unterstützt S5E8855 nicht. LLM-Lowering bleibt `blocked`, ohne Fake-Erfolg.
+
 ## Phase 3.5 — `exynova-compile` & Single-File `.exyllm v4` (`2026-12-01`)
 
 ### Added
-- **Model Compiler (`compiler/exynova_compile/`):** HF-safetensors-Frontend (BF16/F16/F32, sharded, tied embeddings, Qwen2-QKV-Bias), GGUF-Parser mit Dequant für F32/F16/BF16/Q8_0/Q4_0 (K-Quants werden explizit abgelehnt), typisierte IR, Passes (SwiGLU-Fusion, Quantisierung, FLOP-/Memory-Plan), Backend-Planner (Vulkan/CPU/NPU), Container-Writer, numpy-Referenz und `repack` für v3-Modelle.
-- **`.exyllm v4` Runtime:** 40-Byte-Header, JSON-Manifest, Section-Tabelle, 4096-Alignment, SHA-256 über das Gesamtpaket, CRC32 je Sektion, Streaming-Load des `CORE`-Streams, eingebetteter `ETOK`-Tokenizer und binärer `EXEP`-Plan (`runtime/src/exyllm_package.cpp`, `sha256.cpp`).
+- **Model Compiler (`compiler/exynova_compile/`):** HF-safetensors-Frontend (BF16/F16/F32, sharded, tied embeddings, Qwen2-QKV-Bias), GGUF-Parser mit Dequant für F32/F16/BF16/Q8_0/Q4_0 (später um Q4_K/Q6_K/Q5_0 ergänzt), typisierte IR, Passes (SwiGLU-Fusion, Quantisierung, FLOP-/Memory-Plan), Backend-Planner (Vulkan/CPU/NPU), Container-Writer, numpy-Referenz und `repack` für v3-Modelle.
+- **`.exyllm v4` Runtime:** 40-Byte-Header, JSON-Manifest, Section-Tabelle, 4096-Alignment, Content-SHA-256 über alle Bytes vor dem Trailing-Digest + Datei-SHA-256, CRC32 je Sektion, Streaming-Load des `CORE`-Streams, eingebetteter `ETOK`-Tokenizer und binärer `EXEP`-Plan (`runtime/src/exyllm_package.cpp`, `sha256.cpp`).
 - **CLI:** `exynova_cli package <model>` (Plan + Integritätsprüfung), `llm --token-ids`, JSON-Felder `package_v4`, `plan`, `token_ids`, `npu_status`; `exynova compile` / `python tools/exynova_compile.py` (`compile|repack|inspect|verify`).
 - **NPU-Paketierung:** `--npu-segments DIR` mit `npu_segments.json`; ENNC/TFL3-Magic-Check, `NPU0…`-Sektionen, Plan-Status `packaged`, `--npu require` ohne Fake-Fallback.
 - **Tests:** `tests/test_compiler_compile.py` (23/23) inkl. HF/GGUF-End-to-End, Repack, Cross-Language-Parität, Plan-/FLOP-Wahrheit, Tamper-Erkennung und reproduzierbaren Builds; `test_exyllm_v4` (5/5).

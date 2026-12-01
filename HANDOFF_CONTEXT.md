@@ -1,10 +1,11 @@
 # HANDOFF_CONTEXT.md — ExyNova (Universal Agent Harness & Compute SDK)
 
-**Datum:** `2026-12-01T19:05+01:00`
-**Status:** `Phasen 0–3 done · Phase 3.5 Compiler (.exyllm v4) auf Host + A56-GPU hardware-verifiziert · Phase 4 GGUF/llama.cpp-Brücke implementiert · NPU-Inferenz BLOCKED (BLK-05)`
+**Datum:** `2026-12-01T21:45+01:00`
+**Status:** `Phasen 0–3 done · Compiler v4: 0.5B/1.5B/3B A56-GPU, 7B Host + A56-CPU · K-Quant-GGUF done · Multi-Provider-Fan-out host_tested · NPU-Bildmodelle im App-Kontext live, NPU-LLM BLOCKED (BLK-05)`
 **Repos:**
 - Hauptprojekt: `c:\Users\Win11 Pro\Projects\ExyNova` (`main`)
 - Öffentliches Kernel-SDK: `C:\Users\Win11 Pro\Projects\exynova-kernels` (`main`)
+- Öffentliche NPU-Toolchain: `https://github.com/mertgoevse-wq/exynova-npu` (`master`)
 
 ---
 
@@ -26,7 +27,7 @@ ctest --test-dir "C:\Users\Win11 Pro\Projects\exynova-kernels\build-host" -C Rel
 ```powershell
 # HF-Ordner -> eine .exyllm v4 (Gewichte + Tokenizer + Plan + Hashes)
 python tools/exynova_compile.py compile <hf_dir> -o model.exyllm --quant mixed --max-seq-len 1024
-# GGUF (F32/F16/BF16/Q8_0/Q4_0-Tensoren)
+# GGUF (F32/F16/BF16/Q8_0/Q4_0/Q4_K/Q6_K; Q4_K_M direkt)
 python tools/exynova_compile.py compile model.gguf -o model.exyllm
 # bestehendes v3-Modell ohne Requantisierung migrieren
 python tools/exynova_compile.py repack alt.exyllm -o neu.exyllm --tokenizer alt.exyllm.tok
@@ -39,12 +40,14 @@ build-host\Release\exynova_cli.exe package model.exyllm
 
 ## 2. Verifizierter Stand dieser Session
 
-- **Compiler-Pipeline:** HF-safetensors (BF16/F16/F32, sharded, tied embeddings, Qwen2-Bias) und GGUF-Parser/Dequant (F32/F16/BF16/Q8_0/Q4_0; K-Quants werden **abgelehnt**) → IR (RMSNorm/RoPE/GQA/SwiGLU, Fusion, FLOP-Plan) → Backend-Plan → `.exyllm v4` (`CORE` + `TOK` + `PLAN` + optionale `NPU*` + Manifest + SHA-256/CRC32).
-- **Ein echtes Modell kompiliert:** SmolLM2-135M-Instruct (BF16) → **148,61 MiB** eine Datei in 8 s, SHA-256 `357341…fee25`.
+- **Compiler-Pipeline:** HF-safetensors (BF16/F16/F32, sharded, tied embeddings, Qwen2-Bias) und GGUF-Parser/Dequant (F32/F16/BF16/Q8_0/Q4_0/**Q4_K/Q6_K/Q5_0**) → IR (RMSNorm/RoPE/GQA/SwiGLU, Fusion, FLOP-Plan) → Backend-Plan → `.exyllm v4` (`CORE` + `TOK` + `PLAN` + optionale `NPU*` + Manifest + SHA-256/CRC32). Q4_K/Q6_K/Q5_0 sind byte-identisch zu `gguf.quants.dequantize` (`max_abs_err=0.0`); Q4_K_M-GGUFs laufen direkt.
+- **GGUF-Orientierung gefixt:** flat `[out,in]` wurde doppelt transponiert; jetzt `reshape(reversed(dims))` ohne `.T`, Regressionstest vorhanden.
+- **Fünf echte Modelle kompiliert:** SmolLM2-135M (148,61 MiB), Qwen2.5-0.5B (621,46 MiB), Qwen2.5-1.5B (1,44 GiB), Qwen2.5-3B (2,52 GiB), Qwen2.5-7B (5,39 GiB, 7,62B Parameter, Content-SHA `50edd0dd…f1602`, Datei-SHA `b8f440a0…04ea1`). Gesplittete GGUFs werden erkannt und gemerged.
 - **Parität:** synthetisches HF-Modell → v4 → C++-Runtime liefert exakt die numpy-Referenz-Token `[96,123,126,17,101,100]`; Host- und A56-GPU-Lauf erzeugen dieselben 24 Token-IDs.
-- **A56-Messung:** v4 GPU **6,0–7,1 tok/s** über wiederholte 64-Token-Läufe (TTFT 700–870 ms, 274 MiB RSS, Load 1,27 s inkl. SHA-256); CPU 7,52 tok/s → GPU/CPU **0,8–0,94×**. Die v3-Baseline schwankte unter derselben thermischen Last zwischen 6,3 und 9,1 tok/s; ein v4-spezifischer Rückschritt ist daraus nicht ableitbar. Kein erfundener Speedup.
+- **A56-Messung:** SmolLM2 GPU **6,0–7,1 tok/s** vs CPU 7,52 tok/s (**0,8–0,94×**). Qwen2.5-0.5B GPU **6,36** vs CPU 1,83 (**3,5×**), 737 MiB RSS. Qwen2.5-1.5B GPU **2,70** vs CPU 0,76 (**3,6×**), 1,63 GiB RSS. Qwen2.5-3B GPU **1,67** vs CPU 0,35 (**4,8×**), 2,72 GiB RSS. Frühere Läufe: 0.5B 4,65–5,10/2,12–2,14, 1.5B 3,25–3,49/0,70, 3B 0,84 kalt/0,35. Qwen2.5-7B Host 0,14 tok/s (5,66 GB RSS) und A56-CPU 0,07 tok/s (4,95 GB RSS); A56-GPU-Ladeversuch Exit 255 ohne Output, daher kein GPU-Erfolg. Alle Texte kohärent; kein erfundener Speedup.
 - **Integrität:** manipuliertes Byte wird per SHA-256 abgelehnt; `SOURCE_DATE_EPOCH` erzeugt byte-identische Pakete.
-- **Tests:** Python **40/40** (23 Compiler-Tests inkl. GGUF-F32/Q4_0-E2E, Repack, CPU-/GPU-Kernel-Wahrheit), Host-CTest **7/7** (neu `test_exyllm_v4`), `cargo` **8/8**, `exynova-kernels` **3/3**, A56 `test_vulkan_compute` `0 failure(s)`.
+- **Tests:** Python **89/89** (29 Compiler-Tests inkl. K-Quants/Orientierung/Sharding, 8 Multi-Provider, 11 SSOT-/Controller-Tests), Host-CTest **7/7**, `cargo` **8/8**, `exynova-kernels` **3/3**, A56 `test_vulkan_compute` `0 failure(s)`, öffentliches NPU-Repo **5/5**.
+- **Benchmark-SSOT & i18n:** `benchmarks/ssot_metrics.json` ist die einzige Zahlenquelle; `python tools/sync_benchmark_docs.py --check` prüft README (EN + DE/FR/ES/ZH-CN/HI), BENCHMARKS und 15 Evidenzdateien. Der Split-GGUF-Fingerprint hasht jetzt alle Shards (`test_split_gguf_fingerprint_covers_all_shards`).
 - **Plan & Metadaten korrigiert (Audit-Runde 1):** FLOP-Formel (`2·tokens·in·out`, SmolLM2 = 269,0 MFLOP/token statt 63,3 GFLOP), Kernelnamen spiegeln den echten Dispatch (`matvec_q4_0_tiled4` nur bei `M>=1536`, sonst `matvec_q4_0`; `matvec_q8_0`; kein GPU-Anspruch für F32), Fused-SwiGLU nutzt `matvec_q4_0_batch`; Repack leitet die Quantisierung aus den v3-Flags ab; tied LM-Head wird nur bei `tie_word_embeddings=true` aliast und nicht doppelt gezählt.
 - **Phase 4 ergänzt:** `inference/gguf/llamacpp_adapter.py` (Server-Lifecycle, `/completion`, `/v1/chat/completions`, JSON-Schema→GBNF), `model_manager.py` (kuratierte GGUF-Modelle, SHA-256, Disk-Check), `native.py` (`NativeBridge`, ehrlicher Vergleich). Qwen3.5-4B-Lauf steht noch aus.
 
@@ -52,7 +55,9 @@ build-host\Release\exynova_cli.exe package model.exyllm
 
 - `.exyllm v4` **kann** vorcompilierte ENN-Segmente paketieren (`--npu-segments`, `NPU0…`, `plan.npu.status=packaged`). `--npu require` bricht ohne Segmente ab.
 - **Kein Transformer-Lowering auf die NPU:** echte NPU-Ausführung (`TargetHw=4`) benötigt ein NCP-v26-Programm (`cmdq isa`, DMA/LLC) aus Samsungs nicht-öffentlichem Offline-Compiler; ohne ihn existiert kein ausführbares NPU-Programm.
-- **A56-Messung (Shell):** `EnnInitialize` → `ENN_RET_FAILED (1)`, `/dev/vertex10` `rw=NO`; NNAPI nur `nnapi-reference` (CPU), `accelerator_count=0`.
+- **A56 im App-Kontext:** ENN 2.3.30 initialisiert im APK; HumanSeg-`.nnc` läuft, UI **NPU 12,2 ms (0,8× vs CPU)** im älteren Lauf; aktueller `live_report.json`: **6,46–7,44 ms NPU vs. 6,48–7,60 ms CPU**. Bildmodelle sind real NPU-beschleunigt.
+- **A56 in der Shell:** `EnnInitialize` → `ENN_RET_FAILED (1)`, `/dev/vertex10` `rw=NO` (SELinux/Binder, kein Hardware-Defekt); NNAPI nur `nnapi-reference` (CPU), `accelerator_count=0`.
+- **LiteCore 1.2:** öffentlich, Compile-Ziele nur E9955/E9965 (Exynos 2500/2600); S5E8855 fehlt. Kein NCP-v26-Generator für den A56.
 - Der Compiler schreibt `npu.status=blocked` samt Begründung in jedes Paket und platziert **keine** Ops auf `NPU_ENN`. GPU-Arbeit wird nie als NPU bezeichnet.
 - Nächste Schritte: NPU-1 (ENN im APK-Kontext), NPU-2 (Vendor-Compiler/NCP-Emitter), NPU-3 (Segment-Lowering + numerische Prüfung). Siehe [`ROADMAP.md`](ROADMAP.md#npu-inferenz-track-blk-05-parallel-zu-phase-354).
 
