@@ -35,7 +35,7 @@ Galaxy A55/Rose sister models are in
 
 ## Live benchmarks & diagrams (Samsung Galaxy A56 5G / `SM-A566B`)
 
-Every number below is generated from [`benchmarks/ssot_metrics.json`](benchmarks/ssot_metrics.json)
+The benchmark tables below are generated from [`benchmarks/ssot_metrics.json`](benchmarks/ssot_metrics.json)
 and its JSON evidence files under `local_artifacts/evidence/`. The tables are checked
 with `python tools/sync_benchmark_docs.py --check`; a drifted table fails that check.
 

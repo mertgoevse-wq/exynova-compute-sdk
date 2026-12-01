@@ -3,7 +3,7 @@
 ## Compiler v4 Skalierung, K-Quants & Multi-Provider (`2026-12-01`)
 
 ### Added
-- **Benchmark-SSOT:** [`benchmarks/ssot_metrics.json`](benchmarks/ssot_metrics.json) bündelt alle verifizierten Messwerte; `python tools/sync_benchmark_docs.py --write/--check` erzeugt und prüft die Tabellen in README (EN + 5 i18n) und BENCHMARKS.md und gleicht 15 Evidenzdateien ab. `tests/test_benchmark_ssot.py` deckt Rendering, Drift, Tamper-Erkennung und die Controller ab (11 Tests).
+- **Benchmark-SSOT:** [`benchmarks/ssot_metrics.json`](benchmarks/ssot_metrics.json) bündelt alle verifizierten Messwerte; `python tools/sync_benchmark_docs.py --write/--check` erzeugt und prüft die Tabellen in README (EN + 5 i18n) und BENCHMARKS.md und gleicht 16 Evidenzdateien ab. `tests/test_benchmark_ssot.py` deckt Rendering, Drift, Tamper-Erkennung und die Controller ab (13 Tests).
 - **Mehrsprachige READMEs:** primäre englische `README.md` mit Hero-Banner und Sprachumschalter sowie vollständige Übersetzungen unter `docs/i18n/` (DE, FR, ES, ZH-CN, HI).
 - **K-Quant-GGUF:** Q4_K, Q6_K und Q5_0 Dequantisierung byte-genau gegen `gguf.quants.dequantize`; echte Q4_K_M-Modelle kompilieren ohne Re-Export. Q5_0 ist nötig, weil das Qwen-Q4_K_M-GGUF Q5_0-Tensoren enthält. Nicht unterstützte K-Typen werden weiterhin explizit abgelehnt.
 - **Qwen2.5-0.5B/1.5B/3B/7B v4:** alle aus Q4_K_M-GGUF kompiliert, embedded Tokenizer, eine Datei, Host- und A56-Lauf. 0.5B: 621,46 MiB, 494.032.768 Parameter, Content-SHA `1c0acb4…fe2a9`; 1.5B: 1,44 GiB, 1.543.714.304 Parameter, `2ebbdbec…276de`; 3B: 2,52 GiB, 3.085.938.688 Parameter, `d3ccd178…f0a05`; 7B: 5,39 GiB, 7.615.616.512 Parameter, `50edd0dd…f1602`, Datei-SHA `b8f440a0…04ea1`; Host 0,14 tok/s, A56-CPU 0,07 tok/s, A56-GPU Exit 255 ohne Output.

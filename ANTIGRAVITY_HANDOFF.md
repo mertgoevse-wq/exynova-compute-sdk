@@ -21,7 +21,7 @@ ExyNova ist eine lokale KI-Plattform für Windows und Samsung Exynos (Galaxy A56
 - Q4_K/Q6_K/Q5_0-Dequantisierung byte-identisch zu `gguf.quants.dequantize` (`max_abs_err=0.0`).
 - NPU-**Bildmodell** läuft im Android-App-Kontext real; NPU-**LLM** ist ohne Samsungs NCP-v26-Compiler blockiert.
 - 16 Provider im Katalog; Multi-Provider-Fan-out ist als Callable-Schicht getestet, aber **noch nicht** an echte Provider produktiv verdrahtet.
-- **Benchmark-SSOT:** `benchmarks/ssot_metrics.json` ist die einzige Zahlenquelle; `python tools/sync_benchmark_docs.py --check` prüft README (EN + DE/FR/ES/ZH-CN/HI), BENCHMARKS und 15 Evidenzdateien. Die Tabellen werden per `--write` erzeugt.
+- **Benchmark-SSOT:** `benchmarks/ssot_metrics.json` ist die einzige Zahlenquelle; `python tools/sync_benchmark_docs.py --check` prüft README (EN + DE/FR/ES/ZH-CN/HI), BENCHMARKS und 16 Evidenzdateien. Die Tabellen werden per `--write` erzeugt.
 - **Doku-Sprachen:** Primäre englische `README.md` plus vollständige Übersetzungen in `docs/i18n/` (DE, FR, ES, ZH-CN, HI).
 - Öffentliches NPU-Repo: <https://github.com/mertgoevse-wq/exynova-npu> (Apache-2.0; GitHub zeigt Lizenz als „Other“, weil die LICENSE eigene Zusätze enthält).
 

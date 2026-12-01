@@ -42,14 +42,29 @@ Tabelle lässt diesen Check fehlschlagen.
 ### 1. Flappy AI (4 Modi) & Neon Swarm (`128x KI`) im Live-Vergleich
 ![Flappy AI and Neon Swarm on Galaxy A56](../assets/flappy_ai_4modes_a56.svg)
 
-| Spiel / Modus | Ausgeführte Hardware | Ø Zeit / Frame | Max KI-Rate | NPU (`ENN`) | Vulkan GPU |
-|---|---|---|---|---|---|
-| **Flappy · `NPU`** | Samsung ENN `2.3.30` (`/dev/vertex10`, räumlich) | **`6.90 ms`** | `145 Hz` | `6.60 ms` | `0.000 ms` |
-| **Flappy · `NPU + GPU`** | ENN `.nnc` → Vulkan 64-Agent-MLP | **`8.92 ms`** | `112 Hz` | `6.34 ms` | `0.027 ms` |
-| **Flappy · `GPU`** | Xclipse 540 Vulkan `Conv2D` + 64-Agent-MLP | **`0.71 ms`** | **`1406 Hz`** | `0.000 ms` | `0.038 ms` |
-| **Flappy · `GPU + NPU`** | Vulkan MLP → ENN `.nnc` Hazard-Check | **`8.34 ms`** | `120 Hz` | `5.97 ms` | `0.028 ms` |
-| **Neon Swarm · `GPU`** | Vulkan `128`-Agent-MLP (`128×8 → 16 → 2`) | **`0.63 ms`** | **`1589 Hz`** | `0.000 ms` | `0.028 ms` |
-| **Neon Swarm · `GPU+NPU`** | Vulkan `128`-Agent-MLP + ENN Hazard-Scan | **`8.49 ms`** | `118 Hz` | `5.96 ms` | `0.031 ms` |
+<!-- ssot:games:begin -->
+| Modus | Ausführung | Lauf | Ø Zeit / Frame | Rate | NPU | Vulkan GPU |
+|---|---|---|---:|---:|---:|---:|
+| Flappy NPU | Samsung ENN 2.3.30 (/dev/vertex10, spatially) | isolated per-frame UI telemetry (older build) | 6,90 ms | 145 Hz | 6,60 ms | 0,00 ms |
+| Flappy NPU+GPU | ENN .nnc -> Vulkan 64-agent MLP | isolated per-frame UI telemetry (older build) | 8,92 ms | 112 Hz | 6,34 ms | 0,027 ms |
+| Flappy GPU | Xclipse 540 Vulkan Conv2D + 64-agent MLP | isolated per-frame UI telemetry (older build) | 0,710 ms | 1406 Hz | 0,00 ms | 0,038 ms |
+| Flappy GPU+NPU | Vulkan MLP -> ENN .nnc hazard check | isolated per-frame UI telemetry (older build) | 8,34 ms | 120 Hz | 5,97 ms | 0,028 ms |
+| Swarm GPU (128x MLP) | Vulkan 128-agent MLP (128x8 -> 16 -> 2) | isolated per-frame UI telemetry (older build) | 0,630 ms | 1589 Hz | 0,00 ms | 0,028 ms |
+| Swarm GPU+NPU (128x+Scan) | Vulkan 128-agent MLP + ENN hazard scan | isolated per-frame UI telemetry (older build) | 8,49 ms | 118 Hz | 5,96 ms | 0,031 ms |
+| Flappy NPU | Samsung ENN 2.3.30 (/dev/vertex10, spatially) | 25-frame in-app benchmark (current APK) | 7,13 ms | 140 Hz | — | — |
+| Flappy NPU+GPU | ENN .nnc -> Vulkan 64-agent MLP | 25-frame in-app benchmark (current APK) | 9,47 ms | 106 Hz | — | — |
+| Flappy GPU | Xclipse 540 Vulkan Conv2D + 64-agent MLP | 25-frame in-app benchmark (current APK) | 2,23 ms | 449 Hz | — | — |
+| Flappy GPU+NPU | Vulkan MLP -> ENN .nnc hazard check | 25-frame in-app benchmark (current APK) | 9,50 ms | 105 Hz | — | — |
+| Swarm GPU (128x MLP) | Vulkan 128-agent MLP (128x8 -> 16 -> 2) | 25-frame in-app benchmark (current APK) | 1,97 ms | 507 Hz | — | — |
+| Swarm GPU+NPU (128x+Scan) | Vulkan 128-agent MLP + ENN hazard scan | 25-frame in-app benchmark (current APK) | 9,42 ms | 106 Hz | — | — |
+<!-- ssot:games:end -->
+
+Beide Läufe sind echte Messungen unter unterschiedlichen Bedingungen; die
+Ursache der Abweichung ist nicht isoliert. Der zweite GPU-Versuch (45 min
+ohne Output, `VmRSS ≈ 0,9 GiB`) und der mmap-CPU-Lauf (42 min,
+`VmRSS ≈ 1,38 GiB` statt 4,95 GiB Heap) stehen als Telemetrie unter
+`local_artifacts/evidence/*.telemetry.json` und sind **keine**
+abgeschlossenen Läufe.
 
 ### 2. Quantisierungs-Vergleich (`FP32` vs `FP16` vs `Q8_0` vs `Q4_0`, `512×512` MatVec)
 ![Quantization latency on Galaxy A56](../assets/quantization_speedup_a56.svg)

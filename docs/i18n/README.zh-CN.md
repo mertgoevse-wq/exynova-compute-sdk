@@ -40,14 +40,27 @@
 ### 1. Flappy AI（4 种模式）与 Neon Swarm（`128x AI`）实时对比
 ![Galaxy A56 上的 Flappy AI 与 Neon Swarm](../../docs/assets/flappy_ai_4modes_a56.svg)
 
-| 游戏 / 模式 | 执行的硬件 | 平均每帧耗时 | 最高 AI 速率 | NPU（`ENN`） | Vulkan GPU |
-|---|---|---|---|---|---|
-| **Flappy · `NPU`** | Samsung ENN `2.3.30`（`/dev/vertex10`，空间执行） | **`6.90 ms`** | `145 Hz` | `6.60 ms` | `0.000 ms` |
-| **Flappy · `NPU + GPU`** | ENN `.nnc` → Vulkan 64 智能体 MLP | **`8.92 ms`** | `112 Hz` | `6.34 ms` | `0.027 ms` |
-| **Flappy · `GPU`** | Xclipse 540 Vulkan `Conv2D` + 64 智能体 MLP | **`0.71 ms`** | **`1406 Hz`** | `0.000 ms` | `0.038 ms` |
-| **Flappy · `GPU + NPU`** | Vulkan MLP → ENN `.nnc` 危险检测 | **`8.34 ms`** | `120 Hz` | `5.97 ms` | `0.028 ms` |
-| **Neon Swarm · `GPU`** | Vulkan `128` 智能体 MLP（`128×8 → 16 → 2`） | **`0.63 ms`** | **`1589 Hz`** | `0.000 ms` | `0.028 ms` |
-| **Neon Swarm · `GPU+NPU`** | Vulkan `128` 智能体 MLP + ENN 危险扫描 | **`8.49 ms`** | `118 Hz` | `5.96 ms` | `0.031 ms` |
+<!-- ssot:games:begin -->
+| Mode | Executed hardware | Run | Avg time / frame | Rate | NPU | Vulkan GPU |
+|---|---|---|---:|---:|---:|---:|
+| Flappy NPU | Samsung ENN 2.3.30 (/dev/vertex10, spatially) | isolated per-frame UI telemetry (older build) | 6.90 ms | 145 Hz | 6.60 ms | 0.00 ms |
+| Flappy NPU+GPU | ENN .nnc -> Vulkan 64-agent MLP | isolated per-frame UI telemetry (older build) | 8.92 ms | 112 Hz | 6.34 ms | 0.027 ms |
+| Flappy GPU | Xclipse 540 Vulkan Conv2D + 64-agent MLP | isolated per-frame UI telemetry (older build) | 0.710 ms | 1406 Hz | 0.00 ms | 0.038 ms |
+| Flappy GPU+NPU | Vulkan MLP -> ENN .nnc hazard check | isolated per-frame UI telemetry (older build) | 8.34 ms | 120 Hz | 5.97 ms | 0.028 ms |
+| Swarm GPU (128x MLP) | Vulkan 128-agent MLP (128x8 -> 16 -> 2) | isolated per-frame UI telemetry (older build) | 0.630 ms | 1589 Hz | 0.00 ms | 0.028 ms |
+| Swarm GPU+NPU (128x+Scan) | Vulkan 128-agent MLP + ENN hazard scan | isolated per-frame UI telemetry (older build) | 8.49 ms | 118 Hz | 5.96 ms | 0.031 ms |
+| Flappy NPU | Samsung ENN 2.3.30 (/dev/vertex10, spatially) | 25-frame in-app benchmark (current APK) | 7.13 ms | 140 Hz | — | — |
+| Flappy NPU+GPU | ENN .nnc -> Vulkan 64-agent MLP | 25-frame in-app benchmark (current APK) | 9.47 ms | 106 Hz | — | — |
+| Flappy GPU | Xclipse 540 Vulkan Conv2D + 64-agent MLP | 25-frame in-app benchmark (current APK) | 2.23 ms | 449 Hz | — | — |
+| Flappy GPU+NPU | Vulkan MLP -> ENN .nnc hazard check | 25-frame in-app benchmark (current APK) | 9.50 ms | 105 Hz | — | — |
+| Swarm GPU (128x MLP) | Vulkan 128-agent MLP (128x8 -> 16 -> 2) | 25-frame in-app benchmark (current APK) | 1.97 ms | 507 Hz | — | — |
+| Swarm GPU+NPU (128x+Scan) | Vulkan 128-agent MLP + ENN hazard scan | 25-frame in-app benchmark (current APK) | 9.42 ms | 106 Hz | — | — |
+<!-- ssot:games:end -->
+
+两次运行都是不同条件下的真实测量；差异原因尚未隔离。第二次 GPU 尝试
+（45 分钟无输出，`VmRSS ≈ 0,9 GiB`）和 mmap CPU 运行（42 分钟，
+`VmRSS ≈ 1,38 GiB`，而非 4,95 GiB 堆）作为遥测记录在
+`local_artifacts/evidence/*.telemetry.json` 中，**不是**已完成的运行。
 
 ### 2. 量化对比（`FP32` vs `FP16` vs `Q8_0` vs `Q4_0`，`512×512` MatVec）
 ![Galaxy A56 上的量化延迟](../../docs/assets/quantization_speedup_a56.svg)

@@ -60,27 +60,27 @@ DOC_TARGETS = (
     {
         "path": Path("docs/i18n/README.de.md"),
         "locale": "de",
-        "blocks": ("runtime32",),
+        "blocks": ("runtime32", "games"),
     },
     {
         "path": Path("docs/i18n/README.fr.md"),
         "locale": "en",
-        "blocks": ("runtime32",),
+        "blocks": ("runtime32", "games"),
     },
     {
         "path": Path("docs/i18n/README.es.md"),
         "locale": "en",
-        "blocks": ("runtime32",),
+        "blocks": ("runtime32", "games"),
     },
     {
         "path": Path("docs/i18n/README.zh-CN.md"),
         "locale": "en",
-        "blocks": ("runtime32",),
+        "blocks": ("runtime32", "games"),
     },
     {
         "path": Path("docs/i18n/README.hi.md"),
         "locale": "en",
-        "blocks": ("runtime32",),
+        "blocks": ("runtime32", "games"),
     },
 )
 
@@ -448,6 +448,7 @@ def verify_evidence(
         if entry.get("status") == "failed":
             # A failed run has no JSON body. Its evidence is the exit-code file
             # and/or the telemetry file; an empty JSON alone proves nothing.
+            # Its recorded peak RSS must also agree with the telemetry sample.
             exit_path = path.with_suffix(".exit")
             code = entry.get("exit_code")
             telemetry = entry.get("telemetry")
@@ -478,6 +479,16 @@ def verify_evidence(
                     problems.append(f"{telemetry}: a failed run must record ok=false")
                 if record.get("tokens_generated") not in (None, 0):
                     problems.append(f"{telemetry}: failed run must not claim generated tokens")
+                observed = record.get("observed") or {}
+                vmrss_kb = observed.get("vmrss_kb_last")
+                peak_mb = entry.get("peak_rss_mb")
+                if isinstance(vmrss_kb, (int, float)) and isinstance(peak_mb, (int, float)):
+                    derived_mb = float(vmrss_kb) * 1024.0 / 1_000_000.0
+                    if abs(derived_mb - float(peak_mb)) > 1.0:
+                        problems.append(
+                            f"{telemetry}: vmrss_kb_last implies {derived_mb:.2f} MB, "
+                            f"SSOT says {peak_mb} MB"
+                        )
             continue
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
