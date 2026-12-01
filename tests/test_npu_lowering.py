@@ -28,6 +28,7 @@ def _tiny_graph() -> Graph:
     g.add_node(Op.EMBED, "embed", ("tok",), ("x",), layer=-1)
     g.add_node(Op.RMSNORM, "L0.rmsnorm", ("x",), ("n",), layer=0)
     g.add_node(Op.LINEAR, "L0.wq", ("n",), ("q",), layer=0)
+    g.add_node(Op.ROPE, "L0.rope", ("q",), ("qr",), layer=0)
     g.add_node(Op.SILU_MUL, "L0.swiglu", ("n",), ("s",), layer=0)
     g.add_node(Op.LM_HEAD, "lm_head", ("n",), ("logits",), layer=-1)
     return g
@@ -46,8 +47,26 @@ class NpuLoweringTests(unittest.TestCase):
         swiglu = next(op for op in plan.ops if op.op == "silu_mul")
         self.assertEqual(swiglu.status, "decomposed")
         self.assertEqual([s["op"] for s in swiglu.steps], ["LOGISTIC", "MUL", "MUL"])
-        rope = plan_npu_lowering(_tiny_graph()).ops
-        self.assertTrue(all(op.status in ("decomposed", "vendor_required", "metadata") for op in rope))
+        rope = next(op for op in plan.ops if op.op == "rope")
+        self.assertEqual(rope.status, "decomposed")
+        self.assertEqual(
+            [s["op"] for s in rope.steps],
+            ["SLICE", "NEG", "CONCATENATION", "MUL", "MUL", "ADD"],
+        )
+        self.assertEqual(rope.inputs, ["q"])
+        self.assertEqual(rope.outputs, ["qr"])
+
+    def test_op_ids_match_the_samsung_translator_table(self) -> None:
+        import importlib.util
+
+        tool = Path(__file__).resolve().parents[1] / "tools" / "model_to_nnc.py"
+        spec = importlib.util.spec_from_file_location("model_to_nnc", tool)
+        module = importlib.util.module_from_spec(spec)
+        assert spec and spec.loader
+        spec.loader.exec_module(module)
+        reference = {name: op_id for op_id, name in module.TFLITE_BUILTIN_OPS.items() }
+        for name, op_id in TFLITE_OPS.items():
+            self.assertEqual(reference.get(name), op_id, msg=name)
 
     def test_matmuls_stay_vendor_required(self) -> None:
         plan = plan_npu_lowering(_tiny_graph(), model="qwen2.5-7b")
@@ -78,6 +97,12 @@ class NpuLoweringTests(unittest.TestCase):
             path.write_text(json.dumps({"format": "wrong"}), encoding="utf-8")
             with self.assertRaises(NpuLoweringError):
                 read_npu_plan(path)
+
+            forged = dict(written, executable=True)
+            path.write_text(json.dumps(forged), encoding="utf-8")
+            with self.assertRaises(NpuLoweringError) as ctx:
+                read_npu_plan(path)
+            self.assertIn("cannot declare itself executable", str(ctx.exception))
 
 
 if __name__ == "__main__":

@@ -121,7 +121,7 @@ Evidenz: `local_artifacts/evidence/a56_apk_ui_verification_2026-12-02.json`, Scr
 | 7B A56-CPU 0,07 tok/s | `adb shell "... 4 --backend cpu --json"` | `local_artifacts/evidence/qwen7b_a56_cpu_4tok.json` |
 | 7B A56-GPU Exit 255 | `adb shell "... 1 --backend gpu --json"` | `local_artifacts/evidence/qwen7b_a56_gpu.json` + `.exit` |
 | 7B Paket-SHA | A56 `package` | `local_artifacts/evidence/qwen7b_a56_package.txt`, Content-SHA `50edd0dd…f1602`, `EXIT:0` |
-| Tests | Python/CTest/Cargo/SSOT | letzte Läufe: 105/105, 7/7, 8/8, SSOT-Check grün |
+| Tests | Python/CTest/Cargo/SSOT | letzte Läufe: 106/106, 7/7, 8/8, SSOT-Check grün |
 
 **Hinweis:** Die Tabelle nutzt die neuesten 32-Token-Läufe. Frühere Messungen lagen bei 0.5B 4,65–5,10 GPU/2,12–2,14 CPU, 1.5B 3,25–3,49/0,70 und 3B 0,84 kalt; das sind thermische Abweichungen, keine anderen Builds. Die JSON-Logs unter `local_artifacts/evidence/` sind die Wahrheit.
 
@@ -353,7 +353,7 @@ ctest --test-dir build-host -C Release   # nur ExyNova: 7/7
 
 **Nicht** `ctest --test-dir build-host` für `exynova-kernels` verwenden: dieses Schwester-Repo/build liegt nicht in diesem Workspace. Die **3/3** stammen aus dem separaten Kernel-Repo und sind hier nicht reproduzierbar; für einen Nachweis den dortigen Build/Testbefehl verwenden.
 
-Erwarteter Stand in diesem Tree: Python **105/105**, Compiler **29/29**, CTest **7/7**, Cargo **8/8**, NPU-Repo **5/5**, `sync_benchmark_docs.py --check` grün. `exynova-kernels` **3/3** nur im Schwester-Repo.
+Erwarteter Stand in diesem Tree: Python **106/106**, Compiler **29/29**, CTest **7/7**, Cargo **8/8**, NPU-Repo **5/5**, `sync_benchmark_docs.py --check` grün. `exynova-kernels` **3/3** nur im Schwester-Repo.
 
 ### NPU-Repo (öffentlich, separat)
 

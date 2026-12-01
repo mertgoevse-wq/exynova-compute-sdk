@@ -35,6 +35,14 @@ def _print_compile(result, json_out: bool) -> None:
         print(f"  compression  : {s['compression_ratio']:.2f}x vs source")
     print(f"  content sha  : {s['sha256']} (bytes before trailing digest)")
     print(f"  file sha256  : {s['file_sha256']}")
+    lowering = result.manifest.get("npu_lowering") or {}
+    if lowering.get("counts"):
+        counts = lowering["counts"]
+        print(
+            f"  NPU lowering : {lowering.get('plan') or '(not written)'} — "
+            f"{counts.get('decomposed', 0)} decomposed, "
+            f"{counts.get('vendor_required', 0)} vendor_required"
+        )
     plan = result.plan
     gpu_nodes = sum(seg.node_count for seg in plan.segments if seg.backend == "GPU_VULKAN")
     cpu_nodes = sum(seg.node_count for seg in plan.segments if seg.backend != "GPU_VULKAN")
@@ -83,6 +91,7 @@ def _run_compile(args, *, force_repack: bool) -> int:
         gpu=gpu,
         progress=(None if args.quiet else (lambda m: print(f"  · {m}", file=sys.stderr))),
         verify=not args.no_verify,
+        npu_plan=args.npu_plan,
     )
     if force_repack:
         result = repack_v3(args.source, args.output, **common)
@@ -184,6 +193,7 @@ def build_parser() -> argparse.ArgumentParser:
         gpu_group.add_argument(
             "--no-gpu", action="store_true", help="plan for CPU-only execution"
         )
+        sp.add_argument("--npu-plan", type=Path, help="write the honest NPU lowering plan JSON")
         sp.add_argument("--no-verify", action="store_true")
         sp.add_argument("--json", action="store_true")
         sp.add_argument("--quiet", action="store_true")

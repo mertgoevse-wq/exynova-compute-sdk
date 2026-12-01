@@ -52,7 +52,7 @@
 
 ## 4. Test-Nachweise (alle nach dem letzten Edit ausgeführt)
 
-- `python -m unittest discover -s tests -p "test_*.py"`: **`105/105 PASS`** (inkl. 29 Compiler-Tests: HF, GGUF-F32/Q4_0/Q4_K/Q6_K/Q5_0, Sharding, Orientierung, Repack, CPU-/GPU-Plan, NPU; 6 Multi-Provider-Tests; 22 SSOT-/Controller-/NPU-Tests)
+- `python -m unittest discover -s tests -p "test_*.py"`: **`106/106 PASS`** (inkl. 29 Compiler-Tests: HF, GGUF-F32/Q4_0/Q4_K/Q6_K/Q5_0, Sharding, Orientierung, Repack, CPU-/GPU-Plan, NPU; 6 Multi-Provider-Tests; 28 SSOT-/Controller-/NPU-Tests)
 - `python tools/sync_benchmark_docs.py --check`: **grün** — SSOT, alle 7 Docs-Tabellen (README + 5 i18n + BENCHMARKS) und 16 Evidenzdateien stimmen überein
 - Standalone-NPU-Repo: **`5/5 PASS`** (`local_artifacts/exynova-npu-repo`, öffentlich)
 - `cargo test --manifest-path harness/rust/Cargo.toml`: **`8/8 PASS`**
@@ -67,3 +67,20 @@
 2. **NPU-Track:** App-Kontext ist für Bildmodelle verifiziert; ein NCP-v26-Emitter bleibt ohne Vendor-Compiler blockiert. Nächster sinnvoller Schritt ist ein lizenzierter `nncontainer-gen`-Lauf, dessen Ausgabe der öffentliche Inspector prüft.
 3. **Phase 4:** Multi-Provider-Router an echte Cloud-/Lokal-Adapter anschließen; die Callable-Schicht und Fehlerisolierung stehen, Provider-Streaming/Retry ist noch nicht verdrahtet.
 4. **Phase 5:** Android/Windows-UI auf v4-Compiler, K-Quant-Downloads und Multi-Provider-Status umstellen.
+
+## 6. A56-GPU-Läufe (`2026-12-02`)
+
+- **Qwen2.5-0.5B Q4_0 auf Vulkan GPU:** 8 Tokens, `decode 7,69 tok/s`,
+  `peak_rss 454,37 MB`, Text „ Paris. It is the largest city in“;
+  `used_vulkan_gpu: true`, `mmap_weights: true`;
+  Evidenz `local_artifacts/evidence/qwen25_0.5b_a56_gpu_8tok.json`.
+- **Qwen2.5-1.5B Q4_0 auf Vulkan GPU:** 8 Tokens, `decode 2,16 tok/s`,
+  `peak_rss 1130,23 MB`, Text „ Paris, and the capital of France is“;
+  Evidenz `local_artifacts/evidence/qwen25_1.5b_a56_gpu_8tok.json`.
+- **Qwen2.5-3B Q4_0 auf Vulkan GPU:** gestartet, blieb im Datei-I/O-Wait
+  (`RSS 1,44 GB`, `state D`, kein Ergebnis) — ehrlich offen, nicht als Erfolg
+  gezählt; Evidenz `local_artifacts/evidence/qwen25_3b_a56_gpu_6tok.json`.
+- **Folge:** die 0.5B/1.5B-Zahlen sind der erste echte GPU-LLM-Lauf auf dem
+  Gerät; als Nächstes: 3B mit kürzerer Sequenz/KV-Quant abschließen, dann 7B
+  erneut versuchen und den NPU-Plan gegen einen lizenzierten `nncontainer-gen`
+  diffen.

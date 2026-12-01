@@ -120,7 +120,7 @@ still names the kernels that dispatch actually uses:
 | Plan truth | FLOPs and kernels asserted in tests; repack quant flags asserted |
 | Sharded GGUF | llama.cpp `-00001-of-00002.gguf` families are resolved and merged tensor-by-tensor; missing siblings and mismatched architecture/version are rejected. 7B Q4_K_M ships as two shards, so this path is required for the 7B goal. |
 | Streaming container writer | Header/manifest/payload are written to the temp file with one incremental SHA-256 and one chunked verification pass; no `BytesIO` duplicate, so 3B compiled with the same pipeline and 7B is not blocked by a 3–4× memory peak. |
-| Python compiler tests | 29/29 PASS (`tests/test_compiler_compile.py`); full Python suite 105/105, `sync_benchmark_docs.py --check` green |
+| Python compiler tests | 31/31 PASS (`tests/test_compiler_compile.py`); full Python suite 106/106, `sync_benchmark_docs.py --check` green |
 | C++ v4 tests | 5/5 PASS (`tests/test_exyllm_v4.cpp`) |
 
 `GPU/CPU 0.8–0.94×` is reported honestly for SmolLM2-135M: small matvecs are
@@ -192,14 +192,22 @@ build-host/Release/exynova_cli package model.exyllm
 
 * K-quant coverage is Q4_K/Q6_K plus Q5_0 (the mixture used by common Q4_K_M
   exports). Q2_K/Q3_K/Q5_K/Q8_K are rejected explicitly, never approximated.
-* Qwen 0.5B, 1.5B and 3B are end-to-end verified on the A56 GPU. 7B is
-  end-to-end verified on the host and A56 CPU; its A56 GPU path is **not**
-  verified (exit 255, no output) and the cause is not isolated.
-  The source fingerprint for a split GGUF currently covers the first shard only;
-  this is a known manifest limitation, not a runtime correctness issue.
-* The CORE object stream is still assembled in RAM before the streaming writer;
-  the writer removed the extra 3–4× copy, but 7B still needs a host memory check.
-  The file-backed CORE emitter is implemented (`pipeline.py` streams CORE tensor-by-tensor into `*.core.tmp`); the next compiler step is the NPU lowering plan (`npu_lowering.py`), which decomposes RMSNorm/RoPE/SwiGLU/Embedding into standard TFLite op ids and marks every matmul/attention `vendor_required` until a licensed `nncontainer-gen` (NCP v26) run exists.
+* Qwen 0.5B and 1.5B are end-to-end verified on the A56 GPU (8 tokens each,
+  7.69 / 2.16 tok/s decode, peak RSS 454 / 1130 MB). The 3B run on the A56 is
+  **not** verified (still in file I/O wait at 1.22 GB RSS). 7B is verified on
+  the host and A56 CPU; its A56 GPU path is **not** verified (exit 255, no
+  output, 45 min retry telemetry) and the cause is not isolated.
+* A split GGUF fingerprint hashes every shard
+  (`test_split_gguf_fingerprint_covers_all_shards`); the old "first shard only"
+  note was stale.
+* The CORE object stream is written tensor-by-tensor into `*.core.tmp` and the
+  container streams the section from that path (`test_streaming_core_matches_buffered_and_cleans_temp`);
+  there is no 5 GB `bytes` object any more.
+  The NPU lowering plan is wired into the pipeline/CLI (`--npu-plan`), with a
+  13-test guard: it decomposes RMSNorm/RoPE/SwiGLU/Embedding into standard
+  TFLite op ids and marks every matmul/attention `vendor_required` until a
+  licensed `nncontainer-gen` (NCP v26) run exists; `read_npu_plan()` rejects a
+  plan that declares itself executable.
 * Per-layer mixed quantization is not yet represented in the object stream
   (uniform body quant + FP16 embedding + Q8_0 head today).
 * The plan is explicitly advisory (`authoritative=false`): the runtime still

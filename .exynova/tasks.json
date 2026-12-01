@@ -137,7 +137,7 @@
         "NPU-Status explizit (blocked/packaged), kein stiller CPU-/NPU-Fallback"
       ],
       "test_evidence": [
-        "tests/test_compiler_compile.py: 29/29 PASS (HF, GGUF-F32/Q4_0/Q4_K/Q6_K/Q5_0, Orientierung, Repack, CPU-/GPU-Plan, NPU)",
+        "tests/test_compiler_compile.py: 31/31 PASS (HF, GGUF-F32/Q4_0/Q4_K/Q6_K/Q5_0, Orientierung, Repack, CPU-/GPU-Plan, NPU)",
         "Qwen2.5-0.5B Q4_K_M -> 621.46 MiB v4, 494,032,768 Parameter, SHA-256 1c0acb4...fe2a9, 291 Nodes, 988.0 MFLOP/token",
         "Qwen2.5-1.5B Q4_K_M -> 1.44 GiB v4, 1,543,714,304 Parameter, SHA-256 2ebbdbec...276de, 339 Nodes, 3087.3 MFLOP/token",
         "A56 GPU 0.5B 4.65-5.10 tok/s vs CPU 2.12-2.14 (2.2-2.4x); 1.5B 3.25-3.49 vs 0.70 (4.6-5.0x); kohaerente Texte",
@@ -271,7 +271,7 @@
       "test_evidence": [
         "tests/test_benchmark_ssot.py: 11/11 PASS",
         "python tools/sync_benchmark_docs.py --check: SSOT, 7 Docs und 15 Evidenzdateien stimmen ueberein",
-        "python -m unittest discover: 105/105 PASS"
+        "python -m unittest discover: 106/106 PASS"
       ],
       "affected_files": [
         "benchmarks/ssot_metrics.json",

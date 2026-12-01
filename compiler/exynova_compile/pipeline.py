@@ -22,6 +22,7 @@ from .core_reader import read_core_config
 from .frontends.gguf import FrontendError, load_gguf, resolve_gguf_shards
 from .frontends.hf import HfModel, load_hf
 from .ir import Graph
+from .npu_lowering import plan_npu_lowering, write_npu_plan
 from .plan import ExecutionPlan, NpuSegment, TargetProfile, load_npu_segments, partition
 from .quant import QuantKind, QuantPolicy
 from .spec import ModelSpec, build_graph, write_core_stream
@@ -267,6 +268,7 @@ def compile_model(
     gpu: bool | None = None,
     progress: Callable[[str], None] | None = None,
     verify: bool = True,
+    npu_plan: str | Path | None = None,
 ) -> CompileResult:
     log = progress or (lambda _msg: None)
     src = Path(source_path)
@@ -302,6 +304,10 @@ def compile_model(
     )
     graph = build_graph(spec, policy)
     graph.validate()
+    lowering = plan_npu_lowering(graph, model=spec.name)
+    if npu_plan:
+        write_npu_plan(lowering, npu_plan)
+        log(f"wrote NPU lowering plan to {npu_plan}: {lowering.counts()}")
 
     npu_segments: list[NpuSegment] = []
     if npu_dir and npu != "off":
@@ -358,6 +364,12 @@ def compile_model(
             plan=plan,
             npu_segments=npu_segments,
         )
+        manifest["npu_lowering"] = {
+            "plan": str(npu_plan) if npu_plan else None,
+            "executable": False,
+            "counts": lowering.counts(),
+            "vendor_compiler": "nncontainer-gen (NCP v26)",
+        }
 
         # CORE is written last so the runtime can seek straight to it without a copy.
         sections = [Section("TOK", tok_bytes), Section("PLAN", plan_bytes)]

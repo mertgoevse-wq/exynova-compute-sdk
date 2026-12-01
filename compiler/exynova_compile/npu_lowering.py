@@ -6,16 +6,18 @@ an executable ``ENN_NPU`` blob is the closed ``nncontainer-gen`` (NCP v26).  Thi
 module therefore does the part that *is* possible without that binary:
 
 * it lowers every op it can express in standard TFLite/ENN builtins
-  (RMSNorm -> MUL/MEAN/RSQRT, RoPE -> SLICE/NEG/CONCAT/MUL, SwiGLU ->
-  LOGISTIC/MUL, embedding -> GATHER, ...);
+  (RMSNorm -> MUL/MEAN/ADD/RSQRT, RoPE -> SLICE/NEG/CONCAT/MUL, SwiGLU ->
+  LOGISTIC/MUL, embedding -> GATHER, residual -> ADD);
 * it marks every matrix multiplication and the fused attention kernel as
   ``vendor_required`` instead of pretending the NPU can run them;
-* it writes that plan as JSON with the exact TFLite operator ids so a licensed
-  ``nncontainer-gen`` run can be verified against it later.
+* it writes that plan as JSON with the exact TFLite operator ids and the real
+  tensor names/shapes so a licensed ``nncontainer-gen`` run can be diffed
+  against it later.
 
 ``require_executable=True`` is the honest guard: it raises instead of returning
-a plan whose ``executable`` flag is false, so no caller can silently ship a
-"NPU model" that is only a plan.
+a plan whose ``executable`` flag is false.  ``read_npu_plan()`` additionally
+refuses any file that declares itself executable, so a hand-edited plan cannot
+smuggle a fake "NPU model" past the readers.
 """
 
 from __future__ import annotations
@@ -27,35 +29,23 @@ from typing import Any
 
 from .ir import Graph, Node, Op
 
-# TFLite builtin operator ids (the same table tools/model_to_nnc.py reports on).
+# Only the operators this module actually emits, with their stable TFLite ids.
 TFLITE_OPS: dict[str, int] = {
     "ADD": 0,
-    "AVERAGE_POOL_2D": 1,
     "CONCATENATION": 2,
-    "CONV_2D": 3,
-    "DEPTHWISE_CONV_2D": 4,
-    "DEQUANTIZE": 6,
-    "EMBEDDING_LOOKUP": 7,
-    "FLOOR": 8,
     "FULLY_CONNECTED": 9,
     "LOGISTIC": 14,
     "MUL": 18,
-    "RELU": 19,
-    "RESHAPE": 22,
-    "SOFTMAX": 25,
-    "SUB": 42,
-    "PAD": 34,
-    "TRANSPOSE": 39,
+    "GATHER": 36,
     "MEAN": 40,
     "NEG": 59,
     "SLICE": 65,
-    "RSQRT": 76,
-    "TOPK_V2": 48,
-    "EXP": 47,
-    "GATHER": 36,
-    "MAXIMUM": 55,
-    "SILU": 89,
+    "RSQRT": 74,
 }
+
+PLAN_FORMAT = "exynova-npu-plan-1"
+VENDOR_COMPILER = "nncontainer-gen (NCP v26)"
+DEVICE = "/dev/vertex10"
 
 
 class NpuLoweringError(RuntimeError):
@@ -67,6 +57,8 @@ class LoweredOp:
     source: str
     op: str
     layer: int
+    inputs: list[str]
+    outputs: list[str]
     status: str  # decomposed | vendor_required | metadata
     steps: list[dict[str, Any]] = field(default_factory=list)
     reason: str = ""
@@ -76,6 +68,8 @@ class LoweredOp:
             "source": self.source,
             "op": self.op,
             "layer": self.layer,
+            "inputs": self.inputs,
+            "outputs": self.outputs,
             "status": self.status,
             "steps": self.steps,
             "reason": self.reason,
@@ -88,42 +82,61 @@ class NpuPlan:
     ops: list[LoweredOp]
     executable: bool
     reason: str
-    vendor_compiler: str = "nncontainer-gen (NCP v26)"
-    device: str = "/dev/vertex10"
+    device: str = DEVICE
+    vendor_compiler: str = VENDOR_COMPILER
 
-    def to_dict(self) -> dict[str, Any]:
+    def counts(self) -> dict[str, int]:
         counts: dict[str, int] = {}
         for op in self.ops:
             counts[op.status] = counts.get(op.status, 0) + 1
+        return counts
+
+    def to_dict(self) -> dict[str, Any]:
         return {
-            "format": "exynova-npu-plan-1",
+            "format": PLAN_FORMAT,
             "model": self.model,
             "device": self.device,
             "vendor_compiler": self.vendor_compiler,
             "executable": self.executable,
             "reason": self.reason,
-            "counts": counts,
+            "counts": self.counts(),
             "ops": [op.to_dict() for op in self.ops],
         }
 
 
 def _step(name: str, **attrs: Any) -> dict[str, Any]:
-    step: dict[str, Any] = {"op": name, "op_id": TFLITE_OPS.get(name)}
+    step: dict[str, Any] = {"op": name, "op_id": TFLITE_OPS[name]}
     step.update(attrs)
     return step
+
+
+def _lowered(
+    node: Node,
+    status: str,
+    reason: str,
+    steps: list[dict[str, Any]],
+) -> LoweredOp:
+    return LoweredOp(
+        source=node.name,
+        op=node.op.value,
+        layer=node.layer,
+        inputs=list(node.inputs),
+        outputs=list(node.outputs),
+        status=status,
+        steps=steps,
+        reason=reason,
+    )
 
 
 def lower_node(node: Node) -> LoweredOp:
     """Lower one IR node to standard builtins or mark it vendor-required."""
 
     if node.op is Op.RMSNORM:
-        return LoweredOp(
-            source=node.name,
-            op=node.op.value,
-            layer=node.layer,
-            status="decomposed",
-            reason="RMSNorm is elementwise: x * rsqrt(mean(x^2) + eps) * gamma",
-            steps=[
+        return _lowered(
+            node,
+            "decomposed",
+            "RMSNorm is elementwise: x * rsqrt(mean(x^2) + eps) * gamma",
+            [
                 _step("MUL", note="x * x"),
                 _step("MEAN", axes="last"),
                 _step("ADD", note="+ eps"),
@@ -133,13 +146,11 @@ def lower_node(node: Node) -> LoweredOp:
             ],
         )
     if node.op is Op.ROPE:
-        return LoweredOp(
-            source=node.name,
-            op=node.op.value,
-            layer=node.layer,
-            status="decomposed",
-            reason="RoPE is slice/negate/concat plus two elementwise multiplies",
-            steps=[
+        return _lowered(
+            node,
+            "decomposed",
+            "RoPE is slice/negate/concat plus two elementwise multiplies",
+            [
                 _step("SLICE", note="rotate_half(x)"),
                 _step("NEG", note="-x2"),
                 _step("CONCATENATION", note="[-x2, x1]"),
@@ -149,58 +160,36 @@ def lower_node(node: Node) -> LoweredOp:
             ],
         )
     if node.op in (Op.SWIGLU, Op.SILU_MUL):
-        return LoweredOp(
-            source=node.name,
-            op=node.op.value,
-            layer=node.layer,
-            status="decomposed",
-            reason="SwiGLU is sigmoid(gate) * gate * up",
-            steps=[
+        return _lowered(
+            node,
+            "decomposed",
+            "SwiGLU is sigmoid(gate) * gate * up",
+            [
                 _step("LOGISTIC", note="sigmoid(gate)"),
                 _step("MUL", note="gate * sigmoid(gate)"),
                 _step("MUL", note="silu(gate) * up"),
             ],
         )
     if node.op is Op.ADD:
-        return LoweredOp(
-            source=node.name,
-            op=node.op.value,
-            layer=node.layer,
-            status="decomposed",
-            reason="residual add is a single ADD",
-            steps=[_step("ADD")],
-        )
+        return _lowered(node, "decomposed", "residual add is a single ADD", [_step("ADD")])
     if node.op is Op.EMBED:
-        return LoweredOp(
-            source=node.name,
-            op=node.op.value,
-            layer=node.layer,
-            status="decomposed",
-            reason="embedding row lookup is GATHER(axis=0)",
-            steps=[_step("GATHER", note="embedding[token]")],
+        return _lowered(
+            node,
+            "decomposed",
+            "embedding row lookup is GATHER(axis=0)",
+            [_step("GATHER", note="embedding[token]")],
         )
     if node.op in (Op.LINEAR, Op.LM_HEAD, Op.ATTENTION):
-        return LoweredOp(
-            source=node.name,
-            op=node.op.value,
-            layer=node.layer,
-            status="vendor_required",
-            reason=(
-                "TFLite FULLY_CONNECTED exists, but emitting an executable "
-                "ENN_NPU matmul/attention blob requires the closed "
-                "nncontainer-gen (NCP v26); this plan keeps the shapes and the "
-                "exact standard op ids so a licensed run can be diffed against it"
-            ),
-            steps=[_step("FULLY_CONNECTED" if node.op is not Op.ATTENTION else "FULLY_CONNECTED")],
+        return _lowered(
+            node,
+            "vendor_required",
+            "TFLite FULLY_CONNECTED exists, but emitting an executable "
+            "ENN_NPU matmul/attention blob requires the closed "
+            "nncontainer-gen (NCP v26); the plan keeps shapes and exact "
+            "standard op ids so a licensed run can be diffed against it",
+            [_step("FULLY_CONNECTED")],
         )
-    return LoweredOp(
-        source=node.name,
-        op=node.op.value,
-        layer=node.layer,
-        status="metadata",
-        reason=f"no ENN lowering is known for {node.op.value}",
-        steps=[],
-    )
+    return _lowered(node, "metadata", f"no ENN lowering is known for {node.op.value}", [])
 
 
 def plan_npu_lowering(
@@ -209,14 +198,14 @@ def plan_npu_lowering(
     model: str = "exynova",
     require_executable: bool = False,
 ) -> NpuPlan:
-    """Lower a whole graph and return an honest plan (or raise if executable is required)."""
+    """Lower a whole graph and return an honest plan (or raise)."""
 
     lowered = [lower_node(node) for node in graph.nodes]
     vendor = sum(1 for op in lowered if op.status == "vendor_required")
     if vendor:
         reason = (
             f"{vendor} of {len(lowered)} ops are matmul/attention and stay "
-            "vendor_required without a licensed nncontainer-gen (NCP v26)"
+            f"vendor_required without a licensed {VENDOR_COMPILER}"
         )
     else:
         reason = "every op is decomposed into standard TFLite/ENN builtins"
@@ -241,11 +230,16 @@ def write_npu_plan(plan: NpuPlan, path: str | Path) -> dict[str, Any]:
 
 
 def read_npu_plan(path: str | Path) -> dict[str, Any]:
-    """Read a plan back and fail loudly if it is not the expected format."""
+    """Read a plan back and fail loudly on a forged or malformed file."""
 
     data = json.loads(Path(path).read_text(encoding="utf-8"))
-    if data.get("format") != "exynova-npu-plan-1":
+    if data.get("format") != PLAN_FORMAT:
         raise NpuLoweringError(f"{path}: unexpected plan format {data.get('format')!r}")
+    if data.get("executable") is not False:
+        raise NpuLoweringError(
+            f"{path}: a lowering plan cannot declare itself executable "
+            "(only a verified vendor run may upgrade a plan)"
+        )
     for op in data.get("ops", []):
         if op.get("status") not in ("decomposed", "vendor_required", "metadata"):
             raise NpuLoweringError(f"{path}: invalid op status {op.get('status')!r}")
