@@ -65,12 +65,12 @@ WeightMatrix make_weight_matrix(const float* src, uint32_t rows, uint32_t cols, 
 }
 
 template <typename T>
-bool read_pod(std::ifstream& ifs, T& val) {
+bool read_pod(std::istream& ifs, T& val) {
     ifs.read(reinterpret_cast<char*>(&val), sizeof(T));
     return static_cast<bool>(ifs);
 }
 
-bool read_f32_vec(std::ifstream& ifs, std::vector<float>& dst, size_t count) {
+bool read_f32_vec(std::istream& ifs, std::vector<float>& dst, size_t count) {
     dst.resize(count);
     if (count == 0) {
         return true;
@@ -80,7 +80,7 @@ bool read_f32_vec(std::ifstream& ifs, std::vector<float>& dst, size_t count) {
     return static_cast<bool>(ifs);
 }
 
-bool read_matrix(std::ifstream& ifs, uint32_t quant_type,
+bool read_matrix(std::istream& ifs, uint32_t quant_type,
                  uint32_t rows, uint32_t cols, WeightMatrix& out,
                  std::string* err) {
     out = WeightMatrix{};
@@ -518,6 +518,7 @@ bool LlmEngine::init_demo_tiny_lm(const LlmConfig& cfg,
                                   gpu::VulkanComputeBackend* vk,
                                   std::string* err,
                                   QuantType quant) {
+    package_ = ExyllmPackage{};
     if (!validate_config(cfg, err)) {
         return false;
     }
@@ -582,7 +583,10 @@ bool LlmEngine::load_vocab_file(const std::string& tok_path, std::string* err) {
         set_err(err, "Failed to open tokenizer file: " + tok_path);
         return false;
     }
+    return load_vocab_stream(ifs, err);
+}
 
+bool LlmEngine::load_vocab_stream(std::istream& ifs, std::string* err) {
     char magic[4] = {};
     ifs.read(magic, 4);
     if (!ifs || std::memcmp(magic, "ETOK", 4) != 0) {
@@ -642,12 +646,79 @@ bool LlmEngine::load_vocab_file(const std::string& tok_path, std::string* err) {
 bool LlmEngine::load_exyllm_file(const std::string& path,
                                  gpu::VulkanComputeBackend* vk,
                                  std::string* err) {
+    // Peek at the version so v4 single-file packages take the package path.
+    {
+        std::ifstream probe(path, std::ios::binary);
+        if (!probe.is_open()) {
+            set_err(err, "Failed to open .exyllm file: " + path);
+            return false;
+        }
+        char magic[4] = {};
+        uint32_t version = 0;
+        if (!probe.read(magic, 4) || std::memcmp(magic, "ELLM", 4) != 0) {
+            set_err(err, "Invalid .exyllm magic header (expected 'ELLM')");
+            return false;
+        }
+        if (!read_pod(probe, version)) {
+            set_err(err, "Failed to read .exyllm header");
+            return false;
+        }
+        if (version == EXYLLM_V4_VERSION) {
+            ExyllmPackage pkg;
+            std::string perr;
+            if (!ExyllmPackage::open(path, pkg, &perr)) {
+                set_err(err, "Invalid .exyllm v4 package: " + perr);
+                return false;
+            }
+            const ExyllmSection* core = pkg.find("CORE");
+            if (core == nullptr) {
+                set_err(err, "v4 package has no CORE section");
+                return false;
+            }
+            std::ifstream core_stream(path, std::ios::binary);
+            if (!core_stream.is_open()) {
+                set_err(err, "Failed to reopen .exyllm file for CORE streaming");
+                return false;
+            }
+            core_stream.seekg(static_cast<std::streamoff>(core->offset), std::ios::beg);
+            if (!load_exyllm_stream(core_stream, vk, err)) {
+                return false;
+            }
+            package_ = std::move(pkg);
+            if (!package_.tokenizer_bytes.empty()) {
+                std::istringstream tok_stream(
+                    std::string(reinterpret_cast<const char*>(package_.tokenizer_bytes.data()),
+                                package_.tokenizer_bytes.size()));
+                std::string terr;
+                if (!load_vocab_stream(tok_stream, &terr)) {
+                    set_err(err, "v4 embedded tokenizer: " + terr);
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+
     std::ifstream ifs(path, std::ios::binary);
     if (!ifs.is_open()) {
         set_err(err, "Failed to open .exyllm file: " + path);
         return false;
     }
+    if (!load_exyllm_stream(ifs, vk, err)) {
+        return false;
+    }
+    const std::string sidecar_tok = path + ".tok";
+    if (file_exists(sidecar_tok)) {
+        std::string tok_err;
+        load_vocab_file(sidecar_tok, &tok_err);
+    }
+    return true;
+}
 
+bool LlmEngine::load_exyllm_stream(std::istream& ifs,
+                                   gpu::VulkanComputeBackend* vk,
+                                   std::string* err) {
+    package_ = ExyllmPackage{};
     char magic[4] = {};
     ifs.read(magic, 4);
     if (!ifs || std::memcmp(magic, "ELLM", 4) != 0) {
@@ -779,12 +850,6 @@ bool LlmEngine::load_exyllm_file(const std::string& path,
     lm_head_ = std::move(head);
     allocate_state();
     initialized_ = true;
-
-    const std::string sidecar_tok = path + ".tok";
-    if (file_exists(sidecar_tok)) {
-        std::string tok_err;
-        load_vocab_file(sidecar_tok, &tok_err);
-    }
     return true;
 }
 
@@ -1506,6 +1571,13 @@ GenerationResult LlmEngine::generate(const std::string& prompt,
                                      uint32_t max_new_tokens,
                                      float temperature,
                                      StreamCallback on_token) {
+    return generate_tokens(encode_prompt(prompt), max_new_tokens, temperature, std::move(on_token));
+}
+
+GenerationResult LlmEngine::generate_tokens(const std::vector<uint32_t>& prompt_tokens_in,
+                                            uint32_t max_new_tokens,
+                                            float temperature,
+                                            StreamCallback on_token) {
     GenerationResult res;
     if (!initialized_) {
         return res;
@@ -1517,7 +1589,7 @@ GenerationResult LlmEngine::generate(const std::string& prompt,
     res.quant_name = quant_type_name(quant_type_);
     res.model_bytes = model_bytes();
 
-    std::vector<uint32_t> prompt_tokens = encode_prompt(prompt);
+    std::vector<uint32_t> prompt_tokens = prompt_tokens_in;
     if (prompt_tokens.empty()) {
         return res;
     }
@@ -1587,6 +1659,7 @@ GenerationResult LlmEngine::generate(const std::string& prompt,
             break;
         }
         recent_tokens.push_back(next_tok);
+        res.token_ids.push_back(next_tok);
         const std::string piece = decode_token(next_tok);
         if (has_vocab_ && (piece == "<|im_end|>" || piece == "<|endoftext|>" || piece == "</s>")) {
             break;

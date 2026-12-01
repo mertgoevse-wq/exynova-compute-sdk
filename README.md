@@ -1,10 +1,11 @@
 # ExyNova Compute SDK
 
-**Heterogener KI-Compiler, Multi-Quant-LLM-Engine (`Q4_0`/`Q8_0`/`FP16` inkl. `Qwen2.5-1.5B`), Samsung ENN NPU Bild-Studio & Sister-`.nnc`-Zoo (`5/5` live), NPU+GPU Hybrid-Chat, Flappy Bird 4-Modi AI & Android Lab v3 für Samsung Exynos 1580 (`S5E8855` / Galaxy A56 5G)**
+**Universal Model Compiler (`exynova-compile`: HF/GGUF → eine `.exyllm v4`-Datei), Multi-Quant-LLM-Engine (`Q4_0`/`Q8_0`/`FP16` inkl. `Qwen2.5-1.5B`), Samsung ENN NPU Bild-Studio & Sister-`.nnc`-Zoo (`5/5` live), NPU+GPU Hybrid-Chat, Flappy Bird 4-Modi AI & Android Lab v3 für Samsung Exynos 1580 (`S5E8855` / Galaxy A56 5G)**
 
 > *Unlock the compute potential through engineering, not assumptions.*
 
-[![Host CTest](https://img.shields.io/badge/Host_CTest-6%2F6_Passed-10B981?style=flat-square)](#schnellstart)
+[![Host CTest](https://img.shields.io/badge/Host_CTest-7%2F7_Passed-10B981?style=flat-square)](#schnellstart)
+[![Model Compiler](https://img.shields.io/badge/exynova--compile-1_File_.exyllm_v4-8B5CF6?style=flat-square)](docs/COMPILER.md)
 [![Vulkan 1.3](https://img.shields.io/badge/Xclipse_540-14%2F14_Kernels_2D_Vocab-00E5FF?style=flat-square)](#verifizierter-hardware-status-galaxy-a56-5g--sm-a566b)
 [![ENN NPU](https://img.shields.io/badge/Samsung_ENN_2.3.30-5%2F5_Sister_NNC_Live-D97757?style=flat-square)](#verifizierter-hardware-status-galaxy-a56-5g--sm-a566b)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue?style=flat-square)](LICENSE)
@@ -61,8 +62,9 @@ flowchart LR
     end
 
     subgraph Core["Compiler, Multi-Quant LLM & SDK (C++17 / C11 / JNI)"]
+        CMP["exynova-compile: HF/GGUF → IR → Plan → eine .exyllm v4 (SHA-256, NPU-Payloads)"]
         IR["ExyNova IR v1 + Partitioner + .exyn (CRC32)"]
-        LLM["LlmEngine v3 (Q4_0 / Q8_0 / FP16, Wort-BPE .tok, GQA KV-Cache, 960 MiB VRAM Cache)"]
+        LLM["LlmEngine v3/v4 (Q4_0 / Q8_0 / FP16, Wort-BPE .tok oder embedded ETOK, GQA KV-Cache)"]
         CONV["NNC Translator & Inspector (TFL3 → ENNC v211 + Sister/Rose .nnc Zoo)"]
         GAME["exynova_game_ai.h + examples/flappy_bird_ai/"]
     end
@@ -74,6 +76,7 @@ flowchart LR
     end
 
     UI --> Core
+    CMP --> LLM
     Core --> CPU
     Core --> GPU
     Core --> NPU

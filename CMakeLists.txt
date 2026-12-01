@@ -47,6 +47,8 @@ if(EXYNOVA_BUILD_HOST_TOOLS)
     enable_testing()
 
     add_library(exynova_host_runtime STATIC
+        runtime/src/sha256.cpp
+        runtime/src/exyllm_package.cpp
         runtime/src/vulkan_probe.cpp
         runtime/src/runtime_executors.cpp
         runtime/src/llm_engine.cpp
@@ -96,6 +98,12 @@ if(EXYNOVA_BUILD_HOST_TOOLS)
     target_link_libraries(test_llm_engine PRIVATE exynova_host_runtime)
     add_test(NAME test_llm_engine COMMAND test_llm_engine)
 
+    add_executable(test_exyllm_v4
+        tests/test_exyllm_v4.cpp
+    )
+    target_link_libraries(test_exyllm_v4 PRIVATE exynova_host_runtime)
+    add_test(NAME test_exyllm_v4 COMMAND test_exyllm_v4)
+
     add_executable(flappy_bird_ai_bench
         examples/flappy_bird_ai/flappy_bird_ai_bench.cpp
     )
@@ -120,6 +128,8 @@ endif()
 
 if(EXYNOVA_BUILD_ANDROID AND DEFINED CMAKE_TOOLCHAIN_FILE)
     add_library(exynova_runtime STATIC
+        runtime/src/sha256.cpp
+        runtime/src/exyllm_package.cpp
         runtime/src/vulkan_probe.cpp
         runtime/src/cpu_ref.cpp
         runtime/src/runtime_executors.cpp

@@ -1,0 +1,431 @@
+"""End-to-end compilation pipeline: checkpoint -> IR -> plan -> single-file package."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable
+
+from .container import (
+    ContainerInfo,
+    Section,
+    describe,
+    read_container,
+    write_container,
+)
+from .core_reader import read_core_config
+from .frontends.gguf import load_gguf
+from .frontends.hf import HfModel, load_hf
+from .ir import Graph
+from .plan import ExecutionPlan, NpuSegment, TargetProfile, load_npu_segments, partition
+from .quant import QuantPolicy
+from .spec import ModelSpec, build_core_stream, build_graph
+
+COMPILER_NAME = "exynova-compile"
+COMPILER_VERSION = "1.0.0"
+
+
+class CompileError(RuntimeError):
+    pass
+
+
+@dataclass
+class CompileResult:
+    path: Path
+    info: ContainerInfo
+    manifest: dict
+    plan: ExecutionPlan
+    graph: Graph
+    spec: ModelSpec
+    stats: dict[str, object]
+
+
+def _utc_now() -> str:
+    epoch = os.environ.get("SOURCE_DATE_EPOCH")
+    if epoch:
+        return datetime.fromtimestamp(int(epoch), tz=timezone.utc).isoformat()
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(4 * 1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _fingerprint_path(path: Path) -> tuple[str, int]:
+    if path.is_dir():
+        h = hashlib.sha256()
+        total = 0
+        for p in sorted(path.glob("*.safetensors")):
+            total += p.stat().st_size
+            h.update(p.name.encode())
+            h.update(bytes.fromhex(_sha256_file(p)))
+        for extra in ("config.json", "tokenizer.json", "model.safetensors.index.json"):
+            fp = path / extra
+            if fp.is_file():
+                h.update(extra.encode())
+                h.update(bytes.fromhex(_sha256_file(fp)))
+        return h.hexdigest(), total
+    return _sha256_file(path), path.stat().st_size
+
+
+def detect_source(path: Path) -> str:
+    if path.is_dir() and (path / "config.json").is_file():
+        return "hf-safetensors"
+    if path.is_file() and path.suffix.lower() == ".gguf":
+        return "gguf"
+    if path.is_file() and path.suffix.lower() == ".exyllm":
+        return "exyllm-v3"
+    raise CompileError(
+        f"cannot detect model format for {path}: expected a directory with config.json + *.safetensors, "
+        "a .gguf file, or an .exyllm file"
+    )
+
+
+def _model_parameters(spec: ModelSpec) -> int:
+    n = spec.vocab_size * spec.dim
+    per_layer = (
+        spec.dim
+        + spec.dim * spec.dim
+        + 2 * spec.kv_dim * spec.dim
+        + spec.dim * spec.dim
+        + spec.dim
+        + 3 * spec.hidden_dim * spec.dim
+    )
+    if spec.has_qkv_bias:
+        per_layer += spec.dim + 2 * spec.kv_dim
+    return n + spec.n_layers * per_layer + spec.dim + spec.vocab_size * spec.dim
+
+
+def _section_bytes(data: bytes) -> int:
+    return len(data)
+
+
+def compile_model(
+    source_path: str | Path,
+    output_path: str | Path,
+    *,
+    quant: str = "mixed",
+    target: str = "sm-a566b",
+    mode: str = "auto",
+    npu: str = "auto",
+    npu_dir: str | Path | None = None,
+    max_seq_len: int | None = None,
+    tokenizer_path: str | Path | None = None,
+    name: str | None = None,
+    gpu: bool = True,
+    progress: Callable[[str], None] | None = None,
+    verify: bool = True,
+) -> CompileResult:
+    log = progress or (lambda _msg: None)
+    src = Path(source_path)
+    kind = detect_source(src)
+    if kind == "exyllm-v3":
+        return repack_v3(
+            src,
+            output_path,
+            quant=quant,
+            target=target,
+            mode=mode,
+            npu=npu,
+            npu_dir=npu_dir,
+            tokenizer_path=tokenizer_path,
+            name=name,
+            gpu=gpu,
+            progress=progress,
+            verify=verify,
+        )
+
+    policy = QuantPolicy.parse(quant)
+    log(f"reading {kind} model from {src}")
+    model: HfModel
+    if kind == "hf-safetensors":
+        model = load_hf(src, max_seq_len=max_seq_len, tokenizer_path=tokenizer_path, name=name)
+    else:
+        model = load_gguf(src, max_seq_len=max_seq_len, name=name)
+    spec = model.spec
+
+    log(
+        f"lowering {spec.architecture}: {spec.n_layers} layers, dim {spec.dim}, "
+        f"heads {spec.n_heads}/{spec.n_kv_heads}, vocab {spec.vocab_size}"
+    )
+    graph = build_graph(spec, policy)
+    graph.validate()
+
+    npu_segments: list[NpuSegment] = []
+    if npu_dir:
+        npu_segments = load_npu_segments(npu_dir)
+        log(f"packaging {len(npu_segments)} vendor NPU segment(s)")
+
+    profile = _target_profile(target, gpu)
+    if npu == "require" and not npu_segments:
+        raise CompileError(
+            f"NPU compilation required, but no ENN segments were provided ({profile.npu_reason})"
+        )
+    plan = partition(
+        graph,
+        profile,
+        mode,
+        quant_body=policy.body,
+        npu_segments=npu_segments,
+    )
+    if npu == "off":
+        plan.npu_segments = npu_segments  # keep packaged payloads, but mark mode off
+        plan.npu_status = "none" if not npu_segments else "packaged"
+        plan.npu_reason = "NPU disabled by --npu off"
+
+    log("emitting object stream")
+    core_bytes, core_stats = build_core_stream(spec, model.source, policy)
+    tok_bytes = model.vocabulary.to_etok()
+    plan_bytes = plan.to_binary()
+
+    source_sha, source_bytes = _fingerprint_path(src)
+    manifest = {
+        "format": "exyllm-v4",
+        "created_utc": _utc_now(),
+        "compiler": {"name": COMPILER_NAME, "version": COMPILER_VERSION},
+        "source": {
+            "kind": kind,
+            # basename only: packages are shareable and must not leak local user paths
+            "path": src.name,
+            "sha256": source_sha,
+            "bytes": source_bytes,
+        },
+        "model": {
+            **spec.as_dict(),
+            "parameters": _model_parameters(spec),
+            "kv_cache_bytes_per_token": spec.n_layers * spec.kv_dim * 2 * 4,
+            "notes": model.notes,
+        },
+        "quant": {
+            **policy.describe(),
+            "core_bytes": len(core_bytes),
+            "tensor_count": core_stats["tensor_count"],
+            "flags": core_stats["flags"],
+        },
+        "tokenizer": {
+            "embedded": True,
+            "style": model.vocabulary.style,
+            "model": model.vocabulary.model,
+            "vocab_size": len(model.vocabulary.pieces),
+            "bos_id": spec.bos_id,
+            "eos_id": spec.eos_id,
+        },
+        "graph": graph.summary(),
+        "plan": plan.as_dict(),
+        "integrity": {
+            "core_sha256": hashlib.sha256(core_bytes).hexdigest(),
+            "tokenizer_sha256": hashlib.sha256(tok_bytes).hexdigest(),
+            "plan_sha256": hashlib.sha256(plan_bytes).hexdigest(),
+            "npu_sha256": [hashlib.sha256(s.blob).hexdigest() for s in npu_segments],
+        },
+    }
+
+    # CORE is written last so the runtime can stream it to EOF-32 without a copy.
+    sections = [
+        Section("TOK", tok_bytes),
+        Section("PLAN", plan_bytes),
+    ]
+    for i, seg in enumerate(npu_segments):
+        if i >= 10:
+            raise CompileError("at most 10 NPU segments can be packaged")
+        sections.append(Section(f"NPU{i}", seg.blob))
+    sections.append(Section("CORE", core_bytes))
+
+    out = Path(output_path)
+    log(f"writing {out}")
+    write_info = write_container(out, manifest, sections)
+    info = read_container(out, verify=verify)
+    if verify:
+        if not info.verified:
+            raise CompileError(f"container verification failed: {info.problems}")
+        core_section = info.read_section("CORE")
+        cfg = read_core_config(core_section)
+        if cfg.vocab_size != spec.vocab_size or cfg.n_layers != spec.n_layers:
+            raise CompileError("CORE section does not match the compiled spec")
+        tok = info.read_section("TOK")
+        if tok[:4] != b"ETOK":
+            raise CompileError("TOK section has no ETOK magic")
+
+    stats = {
+        "source_kind": kind,
+        "architecture": spec.architecture,
+        "parameters": _model_parameters(spec),
+        "quant": policy.describe(),
+        "core_bytes": len(core_bytes),
+        "tokenizer_bytes": len(tok_bytes),
+        "output_bytes": write_info["bytes"],
+        "sha256": write_info["sha256"],
+        "compression_ratio": (source_bytes / write_info["bytes"]) if source_bytes else None,
+        "npu_status": plan.npu_status,
+        "npu_segments": len(npu_segments),
+        "segments": len(plan.segments),
+        "notes": model.notes,
+    }
+    return CompileResult(out, info, manifest, plan, graph, spec, stats)
+
+
+def _target_profile(target: str, gpu: bool) -> TargetProfile:
+    target = target.lower()
+    if target in ("sm-a566b", "a56", "exynos1580", "s5e8855"):
+        return TargetProfile.a56(gpu_available=gpu)
+    if target in ("host", "windows", "pc"):
+        return TargetProfile.host(gpu_available=gpu)
+    if target in ("generic", "generic-arm64"):
+        return TargetProfile(
+            name="generic-arm64",
+            soc="generic",
+            gpu="Vulkan" if gpu else "none",
+            npu="none",
+            has_gpu=gpu,
+            npu_status="none",
+            npu_reason="generic target: no NPU backend selected",
+        )
+    raise CompileError(f"unknown target {target!r} (expected sm-a566b|host|generic-arm64)")
+
+
+def repack_v3(
+    v3_path: str | Path,
+    output_path: str | Path,
+    *,
+    quant: str = "mixed",
+    target: str = "sm-a566b",
+    mode: str = "auto",
+    npu: str = "auto",
+    npu_dir: str | Path | None = None,
+    tokenizer_path: str | Path | None = None,
+    name: str | None = None,
+    gpu: bool = True,
+    progress: Callable[[str], None] | None = None,
+    verify: bool = True,
+) -> CompileResult:
+    """Wrap an existing v3 object stream + tokenizer into the single-file v4 format.
+
+    The object stream is copied byte-for-byte (no requantization), so numerical
+    behaviour is identical to the source; this is the migration path for the
+    models already verified on the A56.
+    """
+    log = progress or (lambda _msg: None)
+    src = Path(v3_path)
+    data = src.read_bytes()
+    cfg = read_core_config(data)
+    log(f"repacking {src.name}: v{cfg.version}, {cfg.n_layers} layers, vocab {cfg.vocab_size}")
+
+    tok_path = Path(tokenizer_path) if tokenizer_path else Path(str(src) + ".tok")
+    if not tok_path.is_file():
+        raise CompileError(
+            f"tokenizer sidecar {tok_path} not found; pass --tokenizer for the single-file package"
+        )
+    tok_bytes = tok_path.read_bytes()
+    if tok_bytes[:4] != b"ETOK":
+        raise CompileError(f"{tok_path} is not an ETOK vocabulary")
+
+    spec = ModelSpec(
+        name=name or src.stem,
+        architecture="llama",
+        vocab_size=cfg.vocab_size,
+        dim=cfg.dim,
+        hidden_dim=cfg.hidden_dim,
+        n_layers=cfg.n_layers,
+        n_heads=cfg.n_heads,
+        n_kv_heads=cfg.n_kv_heads,
+        max_seq_len=cfg.max_seq_len,
+        rms_eps=cfg.rms_eps,
+        rope_theta=cfg.rope_theta,
+        rope_mode=cfg.rope_mode,
+        bos_id=cfg.bos_id,
+        eos_id=cfg.eos_id,
+        alt_eos_id=cfg.alt_eos_id,
+        has_qkv_bias=cfg.has_qkv_bias,
+        source_format="exyllm-v3",
+    )
+    policy = QuantPolicy.parse(quant)
+    graph = build_graph(spec, policy)
+    graph.validate()
+    npu_segments = load_npu_segments(npu_dir) if npu_dir else []
+    profile = _target_profile(target, gpu)
+    if npu == "require" and not npu_segments:
+        raise CompileError(f"NPU compilation required, but no ENN segments were provided ({profile.npu_reason})")
+    plan = partition(graph, profile, mode, quant_body=cfg.quant, npu_segments=npu_segments)
+    if npu == "off":
+        plan.npu_status = "none"
+
+    plan_bytes = plan.to_binary()
+    manifest = {
+        "format": "exyllm-v4",
+        "created_utc": _utc_now(),
+        "compiler": {"name": COMPILER_NAME, "version": COMPILER_VERSION},
+        "source": {
+            "kind": "exyllm-v3",
+            "path": src.name,
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "bytes": len(data),
+        },
+        "model": {
+            **spec.as_dict(),
+            "parameters": _model_parameters(spec),
+            "kv_cache_bytes_per_token": spec.n_layers * spec.kv_dim * 2 * 4,
+            "notes": ["repacked from v3 without requantization"],
+        },
+        "quant": {
+            **policy.describe(),
+            "core_bytes": len(data),
+            "tensor_count": 0,
+            "flags": cfg.flags,
+            "actual_body": cfg.quant.value,
+            "actual_head_q8": cfg.q8_head,
+            "actual_embedding_f16": cfg.fp16_embedding,
+        },
+        "tokenizer": {
+            "embedded": True,
+            "style": int.from_bytes(tok_bytes[20:24], "little"),
+            "vocab_size": cfg.vocab_size,
+            "bos_id": cfg.bos_id,
+            "eos_id": cfg.eos_id,
+        },
+        "graph": graph.summary(),
+        "plan": plan.as_dict(),
+        "integrity": {
+            "core_sha256": hashlib.sha256(data).hexdigest(),
+            "tokenizer_sha256": hashlib.sha256(tok_bytes).hexdigest(),
+            "plan_sha256": hashlib.sha256(plan_bytes).hexdigest(),
+            "npu_sha256": [hashlib.sha256(s.blob).hexdigest() for s in npu_segments],
+        },
+    }
+    sections = [Section("TOK", tok_bytes), Section("PLAN", plan_bytes)]
+    for i, seg in enumerate(npu_segments[:10]):
+        sections.append(Section(f"NPU{i}", seg.blob))
+    sections.append(Section("CORE", data))
+    out = Path(output_path)
+    write_info = write_container(out, manifest, sections)
+    info = read_container(out, verify=verify)
+    if verify and not info.verified:
+        raise CompileError(f"container verification failed: {info.problems}")
+    stats = {
+        "source_kind": "exyllm-v3",
+        "architecture": "llama",
+        "parameters": _model_parameters(spec),
+        "quant": {"actual_body": cfg.quant.value, "actual_head_q8": cfg.q8_head},
+        "core_bytes": len(data),
+        "tokenizer_bytes": len(tok_bytes),
+        "output_bytes": write_info["bytes"],
+        "sha256": write_info["sha256"],
+        "compression_ratio": None,
+        "npu_status": plan.npu_status,
+        "npu_segments": len(npu_segments),
+        "segments": len(plan.segments),
+        "notes": ["byte-identical object stream"],
+    }
+    return CompileResult(out, info, manifest, plan, graph, spec, stats)
+
+
+def inspect(path: str | Path) -> dict[str, object]:
+    info = read_container(path, verify=True)
+    return describe(info)

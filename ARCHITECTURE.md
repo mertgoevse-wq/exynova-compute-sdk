@@ -13,6 +13,7 @@ Hybrid-Architektur gemäß bestätigter Entscheidung **`DEC-001` (2026-12-01)**:
 | **MCP Bridge (Stdio)** | `apps/node_bridge/` (Node `v24.22.1` ESM, 0 npm deps) | Stdio JSON-RPC 2.0 MCP-Server (`exynova_list_providers`, `exynova_validate_path`, `exynova_hardware_summary`) für IDE-/Agenten-Kopplung |
 | **Unified CLI & Local API** | `apps/cli/`, `api/server.py`, `scripts/exynova.cmd` | `doctor`, `providers list/fetch/test/set-key/openrouter-pkce`, `chat`, `code`, `resume`, `benchmark`, `serve` (gehärteter `127.0.0.1` Server mit Bearer + Origin-Block + CSP Artifacts) |
 | **Compute SDK & Kernels** | `backends/vulkan/`, `backends/npu_enn/`, `runtime/`, `sdk/`, [`exynova-kernels`](../exynova-kernels) | Xclipse-540-Vulkan-Kernels (13 SPIR-V-Shader inkl. Wave64 `matvec_q4_0_tiled4`), ENN `2.3.30` NPU, `LlmEngine v3`, Android JNI + CLI |
+| **Model Compiler (Phase 3.5)** | `compiler/exynova_compile/` (Python/numpy), `runtime/src/exyllm_package.cpp`, `runtime/src/sha256.cpp` | HF-safetensors-/GGUF-Frontend → typisierte IR → Passes/Plan → **eine** `.exyllm v4`-Datei (CORE + TOK + PLAN + optionale NPU-Payloads + Manifest + SHA-256/CRC32); `exynova compile`, `repack`, `package`; NPU-Status explizit (`blocked`/`packaged`) |
 
 ## 2. Weitere Produktbereiche (Phasen 4–13 Roadmap)
 

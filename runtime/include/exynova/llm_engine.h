@@ -1,7 +1,10 @@
 #pragma once
 
+#include "exynova/exyllm_package.h"
+
 #include <cstdint>
 #include <functional>
+#include <istream>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -145,6 +148,7 @@ struct GenerationResult {
     uint32_t cached_prefix_tokens = 0;
     std::string quant_name;
     size_t model_bytes = 0;
+    std::vector<uint32_t> token_ids;
 };
 
 using StreamCallback = std::function<bool(const std::string& piece, uint32_t step)>;
@@ -180,6 +184,13 @@ public:
                               float temperature = 0.0f,
                               StreamCallback on_token = nullptr);
 
+    /// Generate from explicit token ids (bypasses the tokenizer; used by tests
+    /// and by callers that already own a token stream).
+    GenerationResult generate_tokens(const std::vector<uint32_t>& prompt_tokens,
+                                     uint32_t max_new_tokens,
+                                     float temperature = 0.0f,
+                                     StreamCallback on_token = nullptr);
+
     bool is_initialized() const { return initialized_; }
     bool is_demo_weights() const { return is_demo_; }
     bool has_vocab() const { return has_vocab_; }
@@ -187,6 +198,10 @@ public:
     size_t model_bytes() const;
     const LlmConfig& config() const { return cfg_; }
     std::vector<uint32_t> encode_prompt(const std::string& prompt) const;
+
+    /// True when the model was loaded from a single-file v4 package.
+    bool has_package() const { return package_.valid; }
+    const ExyllmPackage& package() const { return package_; }
 
 private:
     struct VocabEntry {
@@ -197,6 +212,8 @@ private:
     bool validate_config(const LlmConfig& cfg, std::string* err) const;
     void allocate_state();
     std::string decode_token(uint32_t token_id) const;
+    bool load_vocab_stream(std::istream& ifs, std::string* err);
+    bool load_exyllm_stream(std::istream& ifs, gpu::VulkanComputeBackend* vk, std::string* err);
 
     bool run_rmsnorm(const float* x, const float* w, float* out,
                      uint32_t cols, std::string* err);
@@ -214,6 +231,7 @@ private:
 
     LlmConfig cfg_;
     gpu::VulkanComputeBackend* vk_ = nullptr;
+    ExyllmPackage package_;  // set only for .exyllm v4 single-file packages
     bool initialized_ = false;
     bool is_demo_ = false;
     bool has_vocab_ = false;

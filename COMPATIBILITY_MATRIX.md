@@ -33,3 +33,13 @@ Alle untersuchten Repositories stehen unter **MIT** oder **Apache-2.0** (0 GPL/A
 | **Harmonora (`HarmonoraAI`)** | `...\Harmonora\HarmonoraAI`<br>Kotlin/Compose + C++ NDK/Oboe + LiteRT + Python (`uv`); **No-GPL** | Sprint 0 (Foundation) abgeschlossen; Sprint 1 (Oboe Audio-Engine + Canvas Waveform) als Nächstes | **Keine Doppelentwicklung:** ExyNova liefert KI-Komposition (`mido`/`pretty_midi`), lizenzfreie SoundFont-WAVs (`TinySoundFont`/`symusic`), 24-Bit WAV Stems für **FL Studio** und Exynos-Benchmarks; Austausch über Standard-SMF-Type-1 `.mid` + 24-Bit PCM `.wav` + JSON-Manifeste |
 | **TradeOra (`SpreadWerk`-Domäne)** | `...\TradeOra`<br>Python (`uv`) Desktop-App, SQLite, **Strikt `PAPER_ONLY`** | Loopback Control API (`127.0.0.1:8765–8775`, Bearer-Token `~/.tradeora/control_token`) + MCP-Server (`app.mcp.server`) implementiert; `LIVE` über `POST /v1/execution` per `403` gesperrt | **Phase 11 `ExyNova Finance`:** Anbindung über den bestehenden `TradeOra` MCP-Server / Loopback-API **ausschließlich** für Read/Paper-Endpoints (`allow_costs=false`, `execution_authority="NONE"`, harte Blockade aller `/v1/broker/*`-Schreibaufrufe) |
 | **`cc-commands`** | `...\cc-commands`<br>Persönliche CLI-Wrapper (`cc-nim`, `cc-blues`, `cc-kilo`, `codex-omni`, `cc-agent`) | Dokumentiert lokales `ccr`-Bridging (`127.0.0.1:3456`), `omniroute` (`20128`) und AgentRouter `401` | Rein als Verhaltensreferenz für `max_tokens=1` Live-Probes (`✓/!/✗/?`) und NIM 40-RPM-Pacing genutzt; Schlüsseldateien bleiben streng außerhalb von ExyNova |
+
+## 4. Modell- & Format-Kompatibilität (`exynova-compile`, Phase 3.5)
+
+| Quelle / Format | Unterstützte Varianten | Status | Einschränkung |
+|---|---|---|---|
+| **HuggingFace `safetensors`** | `llama`, `qwen2`, `mistral`, `smollm2`; BF16/F16/F32; sharded index; tied embeddings; Qwen2-QKV-Bias | `VERIFIED` (SmolLM2-135M real; synthetische Fixtures) | nur Decoder-only + RMSNorm + RoPE + GQA + SwiGLU |
+| **GGUF v2/v3** | Tensor-Typen F32/F16/BF16/Q8_0/Q4_0 | `IMPLEMENTED` (Dequant-Tests) | K-Quants (Q4_K/Q5_K/Q6_K) werden **explizit abgelehnt**; kein Qwen3-QK-Norm/MoE |
+| **`.exyllm v3`** | bestehende Native-Modelle | `VERIFIED` (`repack`, byte-identischer CORE) | Tokenizer muss als `.tok` mitgegeben werden, falls nicht eingebettet |
+| **`.exyllm v4`** | CORE + TOK + PLAN + `NPU0..9` + Manifest | `VERIFIED` (Host + SM-A566B Vulkan) | NPU-Payloads nur paketiert; Ausführung blockiert (BLK-05) |
+| **Samsung ENN `.nnc` (ENNC/TFL3)** | vorcompilierte Segmente | `IMPLEMENTED` (Magic-Check + Paketierung) | kein Transformer-Codegen ohne NCP-v26-Vendor-Compiler |

@@ -1,0 +1,315 @@
+"""Execution planning: op -> backend/kernel placement and NPU segment packaging.
+
+The plan is compiled from the IR, not guessed: it records the backend and kernel
+for every node, groups contiguous nodes into segments, counts FLOPs, and records
+the exact NPU status with its evidence.  The runtime executes the same kernels
+the plan names (the plan is stored in the container and reported by
+``exynova_cli package``).
+"""
+
+from __future__ import annotations
+
+import json
+import struct
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .ir import Graph, Op
+from .quant import QuantKind
+
+BACKEND_ENUM = {
+    "CPU_REFERENCE": 0,
+    "CPU_NEON": 1,
+    "GPU_VULKAN": 2,
+    "NPU_ENN": 5,
+}
+
+MODE_ENUM = {
+    "cpu": 0,
+    "gpu": 1,
+    "npu": 2,
+    "auto": 3,
+    "hybrid": 4,
+}
+
+NPU_STATUS_ENUM = {"none": 0, "ready": 1, "blocked": 2, "packaged": 3}
+
+
+@dataclass
+class TargetProfile:
+    name: str
+    soc: str
+    gpu: str
+    npu: str
+    has_gpu: bool
+    npu_status: str = "off"
+    npu_reason: str = "target has no NPU backend"
+
+    @staticmethod
+    def a56(gpu_available: bool = True, npu_status: str = "blocked") -> "TargetProfile":
+        return TargetProfile(
+            name="sm-a566b",
+            soc="S5E8855 (Exynos 1580)",
+            gpu="Samsung Xclipse 540 (Vulkan 1.3, SPIR-V)",
+            npu="Samsung ENN 2.3.30 / vertex10",
+            has_gpu=gpu_available,
+            npu_status=npu_status,
+            npu_reason=(
+                "ENN runtime present but EnnInitialize returned ENN_RET_FAILED(1) on the connected A56; "
+                "NNAPI exposes only the CPU reference device (0 accelerators). NPU segments can be "
+                "packaged from vendor-compiled .nnc files, but no public NCP v26 compiler exists "
+                "off-device, so transformer graphs cannot be lowered to the NPU yet."
+            ),
+        )
+
+    @staticmethod
+    def host(gpu_available: bool) -> "TargetProfile":
+        return TargetProfile(
+            name="host",
+            soc="host",
+            gpu="Vulkan device (if present)" if gpu_available else "none",
+            npu="none",
+            has_gpu=gpu_available,
+            npu_status="none",
+            npu_reason="Host target has no NPU backend; NPU segments are packaged but not executed.",
+        )
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "target": self.name,
+            "soc": self.soc,
+            "gpu": self.gpu,
+            "npu": self.npu,
+            "gpu_available": self.has_gpu,
+            "npu_status": self.npu_status,
+            "npu_reason": self.npu_reason,
+        }
+
+
+@dataclass
+class NpuSegment:
+    name: str
+    blob: bytes
+    layer: int = -1
+    ops: str = "custom"
+    source_file: str = ""
+
+
+@dataclass
+class Segment:
+    segment_id: int
+    backend: str
+    node_start: int
+    node_count: int
+    flops: int
+    layer: int
+
+
+@dataclass
+class ExecutionPlan:
+    mode: str
+    target: TargetProfile
+    segments: list[Segment] = field(default_factory=list)
+    npu_segments: list[NpuSegment] = field(default_factory=list)
+    npu_status: str = "off"
+    npu_reason: str = ""
+    kernels: list[str] = field(default_factory=list)
+    node_count: int = 0
+    total_flops: int = 0
+
+    def as_dict(self) -> dict[str, object]:
+        counts = {"CPU_NEON": 0, "GPU_VULKAN": 0, "NPU_ENN": 0, "CPU_REFERENCE": 0}
+        for seg in self.segments:
+            counts[seg.backend] = counts.get(seg.backend, 0) + seg.node_count
+        return {
+            "mode": self.mode,
+            "target": self.target.as_dict(),
+            "node_count": self.node_count,
+            "segments": [
+                {
+                    "id": s.segment_id,
+                    "backend": s.backend,
+                    "node_start": s.node_start,
+                    "node_count": s.node_count,
+                    "flops": s.flops,
+                    "layer": s.layer,
+                }
+                for s in self.segments
+            ],
+            "op_counts": counts,
+            "total_flops_per_token": self.total_flops,
+            "kernels": sorted(set(self.kernels)),
+            "npu": {
+                "status": self.npu_status,
+                "reason": self.npu_reason,
+                "packaged_segments": [
+                    {"name": s.name, "bytes": len(s.blob), "layer": s.layer, "ops": s.ops}
+                    for s in self.npu_segments
+                ],
+            },
+        }
+
+    def to_binary(self) -> bytes:
+        out = bytearray(b"EXEP")
+        out += struct.pack(
+            "<5IQH22s",
+            1,
+            MODE_ENUM.get(self.mode, 3),
+            len(self.segments),
+            self.node_count,
+            len(self.npu_segments),
+            self.total_flops,
+            NPU_STATUS_ENUM.get(self.npu_status, 0),
+            self.target.name.encode("ascii", "replace")[:21].ljust(22, b"\0"),
+        )
+        for seg in self.segments:
+            out += struct.pack(
+                "<4IiIQ",
+                seg.segment_id,
+                BACKEND_ENUM.get(seg.backend, 0),
+                seg.node_start,
+                seg.node_count,
+                seg.layer,
+                0,
+                seg.flops,
+            )
+        return bytes(out)
+
+
+def _node_quant(graph: Graph, node) -> QuantKind | None:
+    for name in node.inputs[1:]:
+        t = graph.tensors.get(name)
+        if t is not None and t.quant is not None:
+            return t.quant
+    return None
+
+
+def _kernel_for(node, quant: QuantKind | None) -> str:
+    if node.op in (Op.LINEAR, Op.EMBED, Op.LM_HEAD) or node.op is Op.SWIGLU:
+        if quant is QuantKind.Q4_0:
+            return "matvec_q4_0_tiled4"
+        if quant is QuantKind.Q8_0:
+            return "matvec_q8_0_2d"
+        if quant is QuantKind.F16:
+            return "matvec_f16"
+        return "matmul_f32"
+    return {
+        Op.RMSNORM: "rmsnorm_cpu_f32",
+        Op.ROPE: "rope_neox_cpu_f32",
+        Op.ATTENTION: "attention_cpu_kv_cache",
+        Op.ADD: "vec_add_cpu_f32",
+        Op.SILU_MUL: "silu_mul_cpu_f32",
+    }.get(node.op, "cpu_reference")
+
+
+def partition(
+    graph: Graph,
+    target: TargetProfile,
+    mode: str = "auto",
+    *,
+    quant_body: QuantKind | None = None,
+    npu_segments: list[NpuSegment] | None = None,
+) -> ExecutionPlan:
+    if mode not in MODE_ENUM:
+        raise ValueError(f"unknown execution mode {mode!r}")
+    npu_segments = npu_segments or []
+    plan = ExecutionPlan(
+        mode=mode,
+        target=target,
+        node_count=len(graph.nodes),
+        total_flops=sum(n.flops for n in graph.nodes),
+    )
+    plan.npu_segments = npu_segments
+
+    if npu_segments:
+        plan.npu_status = "packaged"
+        plan.npu_reason = (
+            "NPU segments are vendor-compiled .nnc payloads embedded in this container. "
+            "They are not yet numerically wired into transformer execution; the LLM runs on "
+            "the GPU/CPU path while the segments remain available for device verification."
+        )
+    elif mode == "npu":
+        plan.npu_status = "blocked"
+        plan.npu_reason = target.npu_reason
+    elif target.npu_status in ("blocked", "ready"):
+        plan.npu_status = "blocked" if target.npu_status == "blocked" else "ready"
+        plan.npu_reason = target.npu_reason
+    else:
+        plan.npu_status = "none"
+        plan.npu_reason = target.npu_reason
+
+    # GPU placement only where the runtime actually dispatches matvecs to Vulkan.
+    gpu_ok = target.has_gpu and mode in ("auto", "gpu", "hybrid")
+    if mode == "cpu":
+        gpu_ok = False
+    if mode == "gpu" and not target.has_gpu:
+        raise ValueError("GPU execution requested but the target profile has no Vulkan device")
+
+    backends: list[str] = []
+    for node in graph.nodes:
+        is_matvec = node.op in (Op.LINEAR, Op.SWIGLU, Op.LM_HEAD, Op.EMBED)
+        backend = "GPU_VULKAN" if (is_matvec and gpu_ok) else "CPU_NEON"
+        if node.op is Op.EMBED:
+            backend = "CPU_NEON"  # embedding lookup is a table read, not a matvec
+        if node.op is Op.LM_HEAD:
+            backend = "GPU_VULKAN" if gpu_ok else "CPU_NEON"
+        node.backend = backend
+        node.kernel = _kernel_for(node, _node_quant(graph, node) or quant_body)
+        plan.kernels.append(node.kernel)
+        backends.append(backend)
+
+    start = 0
+    for i in range(1, len(backends) + 1):
+        if i == len(backends) or backends[i] != backends[start]:
+            nodes = graph.nodes[start:i]
+            plan.segments.append(
+                Segment(
+                    segment_id=len(plan.segments),
+                    backend=backends[start],
+                    node_start=start,
+                    node_count=i - start,
+                    flops=sum(n.flops for n in nodes),
+                    layer=nodes[0].layer if nodes else -1,
+                )
+            )
+            start = i
+    return plan
+
+
+def load_npu_segments(directory: str | Path) -> list[NpuSegment]:
+    """Load precompiled ENN segments from a sidecar directory.
+
+    ``npu_segments.json``: ``{"segments": [{"name": "...", "file": "x.nnc",
+    "layer": 0, "ops": "ffn"}]}``.  Payloads must carry the ENNC/TFL3 magic;
+    nothing is invented when a file is missing.
+    """
+    directory = Path(directory)
+    manifest_path = directory / "npu_segments.json"
+    if not manifest_path.is_file():
+        raise ValueError(f"{manifest_path} not found")
+    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    entries = data.get("segments", [])
+    if not isinstance(entries, list):
+        raise ValueError("npu_segments.json: 'segments' must be a list")
+    out: list[NpuSegment] = []
+    for entry in entries:
+        if not isinstance(entry, dict) or "file" not in entry:
+            raise ValueError(f"npu_segments.json: invalid entry {entry!r}")
+        blob_path = directory / str(entry["file"])
+        if not blob_path.is_file():
+            raise ValueError(f"NPU segment file missing: {blob_path}")
+        blob = blob_path.read_bytes()
+        if len(blob) < 8 or blob[4:8] not in (b"ENNC", b"TFL3"):
+            raise ValueError(f"{blob_path}: not an ENNC/TFL3 model (bad magic)")
+        if len(blob) > 256 * 1024 * 1024:
+            raise ValueError(f"{blob_path}: segment exceeds 256 MiB")
+        out.append(
+            NpuSegment(
+                name=str(entry.get("name") or blob_path.stem),
+                blob=blob,
+                layer=int(entry.get("layer", -1)),
+                ops=str(entry.get("ops", "custom")),
+                source_file=blob_path.name,
+            )
+        )
+    return out

@@ -68,7 +68,8 @@ void print_usage() {
     printf("  exynova_cli compile <output.exyn> [auto|cpu|gpu|npu|hybrid]\n");
     printf("  exynova_cli run <input.exyn> [auto|cpu|gpu]\n");
     printf("  exynova_cli bench [--size N] [--iters K] [--json]\n");
-    printf("  exynova_cli llm <model.exyllm> <prompt|--prompt-file path> [max_tokens] [--backend auto|cpu|gpu] [--warmup] [--json]\n");
+    printf("  exynova_cli llm <model.exyllm> <prompt|--prompt-file path|--token-ids 1,2,3> [max_tokens] [--backend auto|cpu|gpu] [--warmup] [--json]\n");
+    printf("  exynova_cli package <model.exyllm> [--json]\n");
     printf("  exynova_cli info <model.exyn>\n");
 }
 
@@ -350,8 +351,54 @@ int cmd_bench(uint32_t dim, int iters, bool json) {
     return 0;
 }
 
+int cmd_package(const std::string& model_path, bool json) {
+    exynova::llm::ExyllmPackage pkg;
+    std::string err;
+    if (!exynova::llm::ExyllmPackage::open(model_path, pkg, &err)) {
+        if (json) {
+            printf("{\"ok\":false,\"error\":\"");
+            print_json_escaped(err);
+            printf("\"}\n");
+        } else {
+            fprintf(stderr, "ERROR: %s\n", err.c_str());
+        }
+        return 1;
+    }
+    if (json) {
+        printf("{\"ok\":true,\"path\":\"");
+        print_json_escaped(model_path);
+        printf("\",\"sha256\":\"%s\",\"bytes\":%llu,\"sections\":[",
+               pkg.digest_hex.c_str(), static_cast<unsigned long long>(pkg.file_size));
+        for (size_t i = 0; i < pkg.sections.size(); ++i) {
+            printf("%s{\"name\":\"%s\",\"bytes\":%llu}",
+                   i == 0 ? "" : ",", pkg.sections[i].name.c_str(),
+                   static_cast<unsigned long long>(pkg.sections[i].length));
+        }
+        printf("],\"plan\":{\"summary\":\"");
+        print_json_escaped(pkg.plan.dump_summary());
+        printf("\",\"npu_status\":\"%s\",\"npu_payloads\":%zu,\"segments\":%u},\"manifest\":%s}\n",
+               pkg.plan.npu_status_name(), pkg.npu_segments.size(),
+               pkg.plan.segment_count, pkg.manifest_json.c_str());
+    } else {
+        printf("PACKAGE %s\n", model_path.c_str());
+        printf("  format   : .exyllm v4 single-file (%llu bytes)\n",
+               static_cast<unsigned long long>(pkg.file_size));
+        printf("  sha256   : %s\n", pkg.digest_hex.c_str());
+        printf("  plan     : %s\n", pkg.plan.dump_summary().c_str());
+        printf("  NPU      : %s, %zu embedded payload(s)\n",
+               pkg.plan.npu_status_name(), pkg.npu_segments.size());
+        printf("  sections :");
+        for (const auto& s : pkg.sections) {
+            printf(" %s(%llu)", s.name.c_str(), static_cast<unsigned long long>(s.length));
+        }
+        printf("\n");
+    }
+    return 0;
+}
+
 int cmd_llm(const std::string& model_path,
             const std::string& prompt,
+            const std::vector<uint32_t>& token_ids,
             uint32_t max_tokens,
             const std::string& requested_backend,
             bool warmup,
@@ -404,10 +451,12 @@ int cmd_llm(const std::string& model_path,
     auto t_load1 = std::chrono::steady_clock::now();
     const double load_ms = std::chrono::duration<double, std::milli>(t_load1 - t_load0).count();
 
-    const uint32_t prompt_tokens = static_cast<uint32_t>(llm.encode_prompt(prompt).size());
+    const std::vector<uint32_t> prompt_ids =
+        token_ids.empty() ? llm.encode_prompt(prompt) : token_ids;
+    const uint32_t prompt_tokens = static_cast<uint32_t>(prompt_ids.size());
 
     if (warmup) {
-        (void)llm.generate(prompt, 4, 0.0f);
+        (void)llm.generate_tokens(prompt_ids, 4, 0.0f);
         llm.reset_kv_cache();
     }
 
@@ -423,7 +472,7 @@ int cmd_llm(const std::string& model_path,
         return true;
     };
 
-    auto res = llm.generate(prompt, max_tokens, 0.0f, cb);
+    auto res = llm.generate_tokens(prompt_ids, max_tokens, 0.0f, cb);
     if (!got_first_tok) {
         ttft_ms = res.prefill_ms;
     }
@@ -445,7 +494,8 @@ int cmd_llm(const std::string& model_path,
                "\"ttft_ms\":%.2f,\"prefill_ms\":%.2f,\"decode_ms\":%.2f,"
                "\"prefill_tok_s\":%.2f,\"decode_tok_s\":%.2f,"
                "\"tokens_per_sec\":%.2f,\"peak_rss_mb\":%.2f,"
-               "\"vocab\":%u,\"layers\":%u,\"qkv_bias\":%s,\"text\":\"",
+               "\"vocab\":%u,\"layers\":%u,\"qkv_bias\":%s,"
+               "\"package_v4\":%s,\"plan\":\"%s\",\"text\":\"",
                requested_backend.c_str(),
                res.used_vulkan_gpu ? "true" : "false",
                operator_placement,
@@ -464,9 +514,16 @@ int cmd_llm(const std::string& model_path,
                peak_rss_mb,
                llm.config().vocab_size,
                llm.config().n_layers,
-               llm.config().has_qkv_bias ? "true" : "false");
+               llm.config().has_qkv_bias ? "true" : "false",
+               llm.has_package() ? "true" : "false",
+               llm.has_package() ? llm.package().plan.dump_summary().c_str() : "none");
         print_json_escaped(res.text);
-        printf("\"}\n");
+        printf("\",\"token_ids\":[");
+        for (size_t i = 0; i < res.token_ids.size(); ++i) {
+            printf("%s%u", i == 0 ? "" : ",", res.token_ids[i]);
+        }
+        printf("],\"npu_status\":\"%s\"}\n",
+               llm.has_package() ? llm.package().plan.npu_status_name() : "none");
     } else {
         printf("LLM [%s] req=%s placement=%s warm=%s | load=%.1f ms ttft=%.1f ms | "
                "prefill=%.1f ms (%.2f tok/s, %u ptok) decode=%.1f ms (%.2f tok/s, %u gtok) | rss=%.1f MiB\n%s\n",
@@ -490,6 +547,7 @@ int main(int argc, char** argv) {
     bool json = false;
     bool warmup = false;
     std::string backend = "auto";
+    std::vector<uint32_t> token_ids;
     uint32_t dim = 256;
     int iters = 10;
 
@@ -506,6 +564,23 @@ int main(int argc, char** argv) {
                 backend = argv[++i];
             } else if (a == "--prompt-file" && i + 1 < argc) {
                 prompt_file = argv[++i];
+            } else if (a == "--token-ids" && i + 1 < argc) {
+                std::string spec = argv[++i];
+                size_t start = 0;
+                while (start <= spec.size()) {
+                    const size_t comma = spec.find(',', start);
+                    const std::string part = spec.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+                    if (!part.empty()) {
+                        try {
+                            token_ids.push_back(static_cast<uint32_t>(std::stoul(part)));
+                        } catch (...) {
+                            fprintf(stderr, "ERROR: invalid --token-ids entry '%s'\n", part.c_str());
+                            return 1;
+                        }
+                    }
+                    if (comma == std::string::npos) break;
+                    start = comma + 1;
+                }
             } else {
                 pos.push_back(a);
             }
@@ -517,7 +592,17 @@ int main(int argc, char** argv) {
         const std::string model_path = pos[0];
         std::string prompt;
         size_t max_tok_idx = 1;
-        if (!prompt_file.empty()) {
+        if (!token_ids.empty() && prompt_file.empty()) {
+            if (pos.size() >= 2) {
+                try {
+                    max_tok_idx = 1;
+                    const uint32_t parsed = static_cast<uint32_t>(std::stoul(pos[1]));
+                    (void)parsed;
+                } catch (...) {
+                    max_tok_idx = 1;
+                }
+            }
+        } else if (!prompt_file.empty()) {
             std::ifstream pfs(prompt_file, std::ios::binary);
             if (!pfs) {
                 fprintf(stderr, "ERROR opening prompt file: %s\n", prompt_file.c_str());
@@ -539,7 +624,7 @@ int main(int argc, char** argv) {
                 max_toks = 32;
             }
         }
-        return cmd_llm(model_path, prompt, max_toks, backend, warmup, json);
+        return cmd_llm(model_path, prompt, token_ids, max_toks, backend, warmup, json);
     }
 
     for (int i = 2; i < argc; ++i) {
@@ -550,6 +635,7 @@ int main(int argc, char** argv) {
     }
 
     if (cmd == "probe") return cmd_probe(json);
+    if (cmd == "package" && argc >= 3) return cmd_package(argv[2], json);
     if (cmd == "compile" && argc >= 3) {
         return cmd_compile(argv[2], argc >= 4 ? parse_mode(argv[3]) : exynova::ExecutionMode::AUTO);
     }

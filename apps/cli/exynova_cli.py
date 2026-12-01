@@ -305,12 +305,30 @@ def build_parser() -> argparse.ArgumentParser:
 
     sb = sub.add_parser("benchmark", help="Run host + A56 hardware ablation audit")
     sb.set_defaults(is_bench=True)
+
+    sub.add_parser(
+        "compile",
+        add_help=False,
+        help="Compile an HF/GGUF LLM into one .exyllm v4 for GPU/NPU execution",
+    )
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "compile":
+        from compiler.exynova_compile.cli import main as compile_main
+
+        rest = argv[1:]
+        if not rest or rest[0] not in {"compile", "repack", "inspect", "verify"}:
+            rest = ["compile", *rest]
+        return compile_main(rest)
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.cmd == "compile":
+        from compiler.exynova_compile.cli import main as compile_main
+
+        return compile_main([])
     if args.cmd == "doctor":
         return _cmd_doctor()
     if args.cmd == "providers":

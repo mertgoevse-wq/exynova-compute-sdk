@@ -1,56 +1,64 @@
 # HANDOFF_CONTEXT.md — ExyNova (Universal Agent Harness & Compute SDK)
 
-**Datum:** `2026-12-01T18:17+01:00`  
-**Status:** `Phase 0 done · Phase 1–3 Kernbasis implementiert & verifiziert · Wave64 Tiled4 Kernel auf Galaxy A56 & exynova-kernels verifiziert · Bereit für Phase 4 (lokale Inferenz / Qwen3.5-4B / llama.cpp)`  
+**Datum:** `2026-12-01T19:05+01:00`
+**Status:** `Phasen 0–3 done · Phase 3.5 Compiler (.exyllm v4) auf Host + A56-GPU hardware-verifiziert · Phase 4 GGUF/llama.cpp-Brücke implementiert · NPU-Inferenz BLOCKED (BLK-05)`
 **Repos:**
 - Hauptprojekt: `c:\Users\Win11 Pro\Projects\ExyNova` (`main`)
 - Öffentliches Kernel-SDK: `C:\Users\Win11 Pro\Projects\exynova-kernels` (`main`)
 
 ---
 
-## 1. Schnelle Weiterarbeit für Claude Code, Codex & Freebuff
+## 1. Schnelle Weiterarbeit (Claude Code, Codex, Freebuff, Antigravity)
 
-Egal welcher Agent oder welches CLI übernimmt — starte immer mit diesen Fakten & Prüfbefehlen (PowerShell, **NIEMALS** MSVC und NDK parallel bauen!):
+Pflichtlektüre: [`AGENTS.md`](AGENTS.md) → [`PROJECT_STATE.md`](PROJECT_STATE.md) →
+[`ROADMAP.md`](ROADMAP.md) → [`DECISIONS.md`](DECISIONS.md) → [`.exynova/tasks.json`](.exynova/tasks.json).
 
-1. **Pflichtlektüre im Repo:** [`AGENTS.md`](AGENTS.md) -> [`PROJECT_STATE.md`](PROJECT_STATE.md) -> [`DECISIONS.md`](DECISIONS.md) -> [`.exynova/tasks.json`](.exynova/tasks.json).
-2. **Schnell-Gesundheitscheck:**
-   ```powershell
-   python apps/cli/exynova_cli.py doctor
-   python -m unittest discover -s tests -p "test_*.py" -v
-   cargo test --manifest-path harness/rust/Cargo.toml
-   ctest --test-dir build-host -C Release --output-on-failure
-   ctest --test-dir "C:\Users\Win11 Pro\Projects\exynova-kernels\build-host" -C Release --output-on-failure
-   ```
-3. **Modell-Katalog & Provider sofort prüfen (alle 16 registriert):**
-   ```powershell
-   python apps/cli/exynova_cli.py providers list
-   python apps/cli/exynova_cli.py providers fetch openrouter
-   python apps/cli/exynova_cli.py providers set-key <provider_id>   # verschlüsselt via Windows DPAPI in .exynova/secrets.dpapi.json
-   ```
-4. **Sicherheits- & Lizenzregeln (strikt):**
-   - Niemals Keys aus `~/.cc-providers`, `~/.bluesminds`, `~/.tradeora` oder `.env` lesen/loggen/committen.
-   - Niemals Header/Client-IDs spoofen (AgentRouter `401` bleibt ehrlich `BLOCKED`).
-   - Niemals ADB-Seriennummern, `.apk`, `.exyllm`, `.nnc`, `.secrets*` oder `harness/rust/target/` committen.
-   - Strikte **No-GPL/AGPL**-Regel.
+```powershell
+python apps/cli/exynova_cli.py doctor
+python -m unittest discover -s tests -p "test_*.py" -v
+cargo test --manifest-path harness/rust/Cargo.toml
+ctest --test-dir build-host -C Release --output-on-failure
+ctest --test-dir "C:\Users\Win11 Pro\Projects\exynova-kernels\build-host" -C Release --output-on-failure
+```
 
----
+**Compiler (neu, Phase 3.5):**
 
-## 2. Was in dieser Session verifiziert wurde
+```powershell
+# HF-Ordner -> eine .exyllm v4 (Gewichte + Tokenizer + Plan + Hashes)
+python tools/exynova_compile.py compile <hf_dir> -o model.exyllm --quant mixed --max-seq-len 1024
+# GGUF (F32/F16/BF16/Q8_0/Q4_0-Tensoren)
+python tools/exynova_compile.py compile model.gguf -o model.exyllm
+# bestehendes v3-Modell ohne Requantisierung migrieren
+python tools/exynova_compile.py repack alt.exyllm -o neu.exyllm --tokenizer alt.exyllm.tok
+python tools/exynova_compile.py inspect model.exyllm
+python tools/exynova_compile.py verify model.exyllm
+# Ausführen (v3/v4 werden automatisch erkannt)
+build-host\Release\exynova_cli.exe llm model.exyllm "Hallo" 32 --backend gpu --json
+build-host\Release\exynova_cli.exe package model.exyllm
+```
 
-- **Rust global:** `rustc 1.100.1`, `cargo 1.100.1`, `clippy`, `rustfmt` eingerichtet; `harness/rust/target/release/exynova-guard.exe` (`8/8 cargo test`, SHA-256 Parität).
-- **Phase 1–3 Software-Stack (`17/17` Python Unit/E2E/Provider Tests PASS):**
-  - `harness/`: 16-Schritte `ExyNovaAgent`, SQLite+FTS5, `PolicyEngine`, `ContextCompactor`, `symbol_lookup`, `AdaptiveRouter`.
-  - `providers/`: 16 Provider, DPAPI `CredentialStore`, OpenRouter PKCE `S256`, Live-`/models`-Abruf getestet (`openrouter` 469, `kilo` 461, `orcarouter` 214, `bazaarlink` 139, `huggingface` 98, `llm7` 87, `bynara` 47, `nvidia-nim` 30, `antigravity-cli` 20, `exynova-native` 6).
-  - `apps/node_bridge/exynova-mcp-server.mjs`: Node v24 MCP stdio Server (`0` npm deps).
-  - `api/server.py` & `apps/cli/exynova_cli.py`: Gehärteter `127.0.0.1` Control-Server (`401`/`403`/`413`/CSP) + einheitliches CLI.
-- **Galaxy A56 (`SM-A566B`) Vulkan Wave64 Kernel #13 (`matvec_q4_0_tiled4`):**
-  - `test_vulkan_compute`: **`0 failure(s)`** (`4096×1536` FFN **`2.79×`** faster `306.64 µs` vs `856.91 µs`; `256×512` `1.35×`; Vocab `1552.19 µs`).
-  - Auto-Dispatch sauber auf `M >= 1536` begrenzt; `Qwen2.5-0.5B Q4_0` GPU Hybrid `4.54 tok/s` (`2.142×` vs CPU `2.12 tok/s`, `TTFT 3930 ms vs 9560 ms`, `exact_match=true`).
-  - Kernel + Chart-Fix (`tools/generate_benchmark_charts.py` ohne Fake-Fallbacks) sauber in `exynova-kernels` synchronisiert (`3/3 ctest PASS`).
+## 2. Verifizierter Stand dieser Session
 
----
+- **Compiler-Pipeline:** HF-safetensors (BF16/F16/F32, sharded, tied embeddings, Qwen2-Bias) und GGUF-Parser/Dequant (F32/F16/BF16/Q8_0/Q4_0; K-Quants werden **abgelehnt**) → IR (RMSNorm/RoPE/GQA/SwiGLU, Fusion, FLOP-Plan) → Backend-Plan → `.exyllm v4` (`CORE` + `TOK` + `PLAN` + optionale `NPU*` + Manifest + SHA-256/CRC32).
+- **Ein echtes Modell kompiliert:** SmolLM2-135M-Instruct (BF16) → **148,52 MiB** eine Datei in 10 s, SHA-256 `39f600…b92e7a`.
+- **Parität:** synthetisches HF-Modell → v4 → C++-Runtime liefert exakt die numpy-Referenz-Token `[96,123,126,17,101,100]`; Host- und A56-GPU-Lauf erzeugen dieselben 24 Token-IDs.
+- **A56-Messung:** v4 GPU **7,11 tok/s** (TTFT 671 ms, 280 MiB RSS, Load 1,36 s inkl. SHA-256); CPU 7,52 tok/s → GPU/CPU **0,94×**; v3-Baseline 6,67–7,26 tok/s → **v4 auf Parität**. Ehrlich berichtet, kein erfundener Speedup.
+- **Integrität:** manipuliertes Byte wird per SHA-256 abgelehnt; `SOURCE_DATE_EPOCH` erzeugt byte-identische Pakete.
+- **Tests:** Python **28/28**, Host-CTest **7/7** (neu `test_exyllm_v4`), `cargo` **8/8**, `exynova-kernels` **3/3**, A56 `test_vulkan_compute` `0 failure(s)`.
+- **Phase 4 ergänzt:** `inference/gguf/llamacpp_adapter.py` (Server-Lifecycle, `/completion`, `/v1/chat/completions`, JSON-Schema→GBNF), `model_manager.py` (kuratierte GGUF-Modelle, SHA-256, Disk-Check), `native.py` (`NativeBridge`, ehrlicher Vergleich). Qwen3.5-4B-Lauf steht noch aus.
 
-## 3. Offener nächster Schritt (Phase 4 & 5)
+## 3. NPU-Wahrheit (nicht überspringen)
 
-- **Phase 4 (`TASK-004`):** `llama.cpp` / GGUF-Adapter in `inference/gguf/` anbinden, **Qwen3.5-4B** (Gated DeltaNet + Partial M-RoPE + Vision `mmproj`) testen und Vulkan Batched Prefill evaluieren (wartet ggf. auf `DEC-004` bezüglich GGUF-Downloadgröße / UI-Standardmodus).
-- **Phase 5 (`TASK-005`):** Legacy-Desktop (`windows/exynova_desktop.py`) & Android-App (`MainActivity.java`) über gehärtete `api/server.py` / Unified Core verbinden und SHA-256-Download-Prüfung + `skills/builtin_skills.json`-Vereinheitlichung umsetzen.
+- `.exyllm v4` **kann** vorcompilierte ENN-Segmente paketieren (`--npu-segments`, `NPU0…`, `plan.npu.status=packaged`). `--npu require` bricht ohne Segmente ab.
+- **Kein Transformer-Lowering auf die NPU:** echte NPU-Ausführung (`TargetHw=4`) benötigt ein NCP-v26-Programm (`cmdq isa`, DMA/LLC) aus Samsungs nicht-öffentlichem Offline-Compiler; ohne ihn existiert kein ausführbares NPU-Programm.
+- **A56-Messung (Shell):** `EnnInitialize` → `ENN_RET_FAILED (1)`, `/dev/vertex10` `rw=NO`; NNAPI nur `nnapi-reference` (CPU), `accelerator_count=0`.
+- Der Compiler schreibt `npu.status=blocked` samt Begründung in jedes Paket und platziert **keine** Ops auf `NPU_ENN`. GPU-Arbeit wird nie als NPU bezeichnet.
+- Nächste Schritte: NPU-1 (ENN im APK-Kontext), NPU-2 (Vendor-Compiler/NCP-Emitter), NPU-3 (Segment-Lowering + numerische Prüfung). Siehe [`ROADMAP.md`](ROADMAP.md#npu-inferenz-track-blk-05-parallel-zu-phase-354).
+
+## 4. Sicherheits- & Lizenzregeln (strikt)
+
+- Niemals Keys aus `~/.cc-providers`, `~/.bluesminds`, `~/.tradeora` oder `.env` lesen/loggen/committen.
+- Niemals Header/Client-IDs spoofen (AgentRouter `401` bleibt ehrlich `BLOCKED`).
+- Niemals ADB-Seriennummern, `.apk`, `.exyllm`, `.nnc`, `.secrets*` oder `harness/rust/target/` committen.
+- Strikte **No-GPL/AGPL**-Regel; llama.cpp wird nur als separater Prozess (MIT) angebunden, nicht gelinkt.
+- `.exyllm`-Dateien sind Build-Artefakte und bleiben in `local_artifacts/` (gitignored).

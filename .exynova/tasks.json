@@ -1,152 +1,218 @@
 {
-  "schema_version": "1.0.0",
-  "updated_at": "2026-12-01T18:17:00+01:00",
-  "tasks": [
-    {
-      "id": "TASK-000",
-      "phase": "Phase 0",
-      "description": "Forensischer Projekt-, Sicherheits-, Provider- und Hardware-Wahrheitsaudit inkl. contracts/v1/",
-      "status": "done",
-      "priority": "P0",
-      "dependencies": [],
-      "owner_agent": "Principal Engineer + Phase0 Auditors",
-      "acceptance_criteria": [
-        "4 Audit-/Recherche-Subagenten abgeschlossen",
-        "exynova_cli Ablation kompiliert und auf Host + A56 ausgeführt",
-        "7 JSON-Schemas + Validator + Sicherheitstests bestanden",
-        "SSOT-Dokumente und DEC-001..003 aufgelöst"
-      ],
-      "test_evidence": [
-        "tests/test_phase0_contracts.py: 7/7 PASS",
-        "SM-A566B phase0_hardware_audit.json gespeichert"
-      ],
-      "affected_files": [
-        "tools/exynova_cli.cpp",
-        "tools/phase0_hardware_audit.py",
-        "contracts/v1/",
-        "tests/test_phase0_contracts.py"
-      ],
-      "blockers": [],
-      "next_step": "Abgeschlossen."
-    },
-    {
-      "id": "TASK-001",
-      "phase": "Phase 1",
-      "description": "ExyNova Core Minimal-Harness (16-Schritte Agent Loop, SQLite+FTS5 Sessions/Checkpoints, Policy, Rust Guard)",
-      "status": "host_tested",
-      "priority": "P0",
-      "dependencies": ["TASK-000"],
-      "owner_agent": "Compiler & Runtime + Worker 1",
-      "acceptance_criteria": [
-        "Rust 1.100.1 global eingerichtet & exynova-guard gebaut",
-        "read_file, list_files, search_files, patch_file, write_file, run_tests, git_status, symbol_lookup aktiv",
-        "Agent löst echte Coding-Aufgabe E2E inkl. Testverifikation, Resume und Loop-Break"
-      ],
-      "test_evidence": [
-        "tests/test_phase1_e2e_harness.py: 3/3 PASS",
-        "cargo test (harness/rust): 8/8 PASS, 0 clippy warnings"
-      ],
-      "affected_files": [
-        "harness/core/",
-        "harness/tools/",
-        "harness/agent_loop/",
-        "harness/router/",
-        "harness/rust/"
-      ],
-      "blockers": [],
-      "next_step": "Optional Live-Chat-Run sobald Nutzer Cloud-Key oder laufenden OmniRoute/llama-server bereitstellt."
-    },
-    {
-      "id": "TASK-002",
-      "phase": "Phase 2",
-      "description": "16-Provider Engine, DPAPI Credential Store, OpenRouter PKCE, Node v24 MCP Bridge & Live /models Fetch",
-      "status": "host_tested",
-      "priority": "P0",
-      "dependencies": ["TASK-001"],
-      "owner_agent": "Worker 2 (Provider Engine & MCP)",
-      "acceptance_criteria": [
-        "Alle 16 Provider im Katalog (inkl. OmniRoute, agy CLI, OpenRouter PKCE, Kilo, Groq, NIM, OrcaRouter, BazaarLink, LLM7, Bynara, BluesMinds, AgentRouter, Gemini, HF, Custom, Native)",
-        "DPAPI-Speicher und Node v24 stdio MCP-Server getestet",
-        "Ehrliche Live-/models-Abrufe ohne Header-Spoofing"
-      ],
-      "test_evidence": [
-        "tests/test_phase2_providers.py: 7/7 PASS",
-        "Live /models fetch OK: openrouter(469), kilo(461), orcarouter(214), bazaarlink(139), hf(98), llm7(87), bynara(47), nim(30), agy(20), native(6)"
-      ],
-      "affected_files": [
-        "providers/",
-        "apps/node_bridge/",
-        "tests/test_phase2_providers.py"
-      ],
-      "blockers": [
-        "agentrouter: HTTP 401 für Nicht-Claude-Clients (kein Spoofing)"
-      ],
-      "next_step": "Optional Live-Chat-Tests mit konfigurierten Cloud-Keys via exynova providers set-key."
-    },
-    {
-      "id": "TASK-003",
-      "phase": "Phase 3",
-      "description": "ExyNova CLI, gehärteter localhost Control-/Artifact-Server, Project Indexer & Wave64 Kernel-Upgrade",
-      "status": "hardware_verified",
-      "priority": "P1",
-      "dependencies": ["TASK-001", "TASK-002"],
-      "owner_agent": "Compiler & Runtime + Worker 3",
-      "acceptance_criteria": [
-        "api/server.py erzwingt Bearer (401), Origin-Block (403), 2 MiB Limit und CSP-Sandboxed Artifacts",
-        "apps/cli/exynova_cli.py + scripts/exynova.cmd decken doctor, providers, chat, code, resume, benchmark, serve ab",
-        "Vulkan Wave64 matvec_q4_0_tiled4 auf SM-A566B verifiziert und in exynova-kernels gespiegelt",
-        "generate_benchmark_charts.py ohne Fake-Fallback-Werte"
-      ],
-      "test_evidence": [
-        "tests/test_phase1_e2e_harness.py: API Security PASS",
-        "SM-A566B test_vulkan_compute: 0 failure(s), 4096x1536 = 2.79x",
-        "exynova-kernels ctest: 3/3 PASS"
-      ],
-      "affected_files": [
-        "api/server.py",
-        "apps/cli/exynova_cli.py",
-        "scripts/exynova.cmd",
-        "backends/vulkan/",
-        "tools/generate_benchmark_charts.py"
-      ],
-      "blockers": [],
-      "next_step": "Abgeschlossen auf Host + A56; UI-Migration folgt in Phase 5."
-    },
-    {
-      "id": "TASK-004",
-      "phase": "Phase 4",
-      "description": "Lokale Inferenz: llama.cpp / GGUF Adapter, Qwen3.5-4B (Gated DeltaNet + Vision) & Vulkan Batched Prefill",
-      "status": "planned",
-      "priority": "P1",
-      "dependencies": ["TASK-002", "TASK-003"],
-      "owner_agent": "GPU & Vulkan Engineering",
-      "acceptance_criteria": [
-        "llama-server / GGUF Adapter in inference/gguf/ integriert",
-        "Qwen3.5-4B oder kompatibles Qwen-GGUF lokal + im Agent-Loop verglichen",
-        "Vulkan GPU-RMSNorm/RoPE/Batched Prefill geprüft"
-      ],
-      "test_evidence": [],
-      "affected_files": ["inference/gguf/", "inference/native/", "backends/vulkan/"],
-      "blockers": ["Entscheidung DEC-004 zu Download-Budget für Qwen3.5-4B GGUF"],
-      "next_step": "Auf Antwort zu DEC-004 warten bzw. GGUF/llama.cpp Adapter-Struktur vorbereiten."
-    },
-    {
-      "id": "TASK-005",
-      "phase": "Phase 5",
-      "description": "Vereinheitlichung Android Lab & Windows Desktop (Simple / Pro IDE / Swarm) auf gehärteten Core",
-      "status": "planned",
-      "priority": "P1",
-      "dependencies": ["TASK-003", "TASK-004"],
-      "owner_agent": "Compiler & Runtime",
-      "acceptance_criteria": [
-        "windows/exynova_desktop.py nutzt api/server.py ohne XSS/Path-Traversal",
-        "Android MainActivity lädt skills/builtin_skills.json + SHA-256 Download-Check",
-        "Installation & Smoke Test auf Host und SM-A566B"
-      ],
-      "test_evidence": [],
-      "affected_files": ["windows/exynova_desktop.py", "android/src/com/exynova/lab/", "sdk/src/exynova_jni.cpp"],
-      "blockers": [],
-      "next_step": "Nach Phase 4."
-    }
-  ]
+ "schema_version": "1.0.0",
+ "updated_at": "2026-12-01T19:05:00+01:00",
+ "tasks": [
+  {
+   "id": "TASK-000",
+   "phase": "Phase 0",
+   "description": "Forensischer Projekt-, Sicherheits-, Provider- und Hardware-Wahrheitsaudit inkl. contracts/v1/",
+   "status": "done",
+   "priority": "P0",
+   "dependencies": [],
+   "owner_agent": "Principal Engineer + Phase0 Auditors",
+   "acceptance_criteria": [
+    "4 Audit-/Recherche-Subagenten abgeschlossen",
+    "exynova_cli Ablation kompiliert und auf Host + A56 ausgeführt",
+    "7 JSON-Schemas + Validator + Sicherheitstests bestanden",
+    "SSOT-Dokumente und DEC-001..003 aufgelöst"
+   ],
+   "test_evidence": [
+    "tests/test_phase0_contracts.py: 7/7 PASS",
+    "SM-A566B phase0_hardware_audit.json gespeichert"
+   ],
+   "affected_files": [
+    "tools/exynova_cli.cpp",
+    "tools/phase0_hardware_audit.py",
+    "contracts/v1/",
+    "tests/test_phase0_contracts.py"
+   ],
+   "blockers": [],
+   "next_step": "Abgeschlossen."
+  },
+  {
+   "id": "TASK-001",
+   "phase": "Phase 1",
+   "description": "ExyNova Core Minimal-Harness (16-Schritte Agent Loop, SQLite+FTS5 Sessions/Checkpoints, Policy, Rust Guard)",
+   "status": "host_tested",
+   "priority": "P0",
+   "dependencies": [
+    "TASK-000"
+   ],
+   "owner_agent": "Compiler & Runtime + Worker 1",
+   "acceptance_criteria": [
+    "Rust 1.100.1 global eingerichtet & exynova-guard gebaut",
+    "read_file, list_files, search_files, patch_file, write_file, run_tests, git_status, symbol_lookup aktiv",
+    "Agent löst echte Coding-Aufgabe E2E inkl. Testverifikation, Resume und Loop-Break"
+   ],
+   "test_evidence": [
+    "tests/test_phase1_e2e_harness.py: 3/3 PASS",
+    "cargo test (harness/rust): 8/8 PASS, 0 clippy warnings"
+   ],
+   "affected_files": [
+    "harness/core/",
+    "harness/tools/",
+    "harness/agent_loop/",
+    "harness/router/",
+    "harness/rust/"
+   ],
+   "blockers": [],
+   "next_step": "Optional Live-Chat-Run sobald Nutzer Cloud-Key oder laufenden OmniRoute/llama-server bereitstellt."
+  },
+  {
+   "id": "TASK-002",
+   "phase": "Phase 2",
+   "description": "16-Provider Engine, DPAPI Credential Store, OpenRouter PKCE, Node v24 MCP Bridge & Live /models Fetch",
+   "status": "host_tested",
+   "priority": "P0",
+   "dependencies": [
+    "TASK-001"
+   ],
+   "owner_agent": "Worker 2 (Provider Engine & MCP)",
+   "acceptance_criteria": [
+    "Alle 16 Provider im Katalog (inkl. OmniRoute, agy CLI, OpenRouter PKCE, Kilo, Groq, NIM, OrcaRouter, BazaarLink, LLM7, Bynara, BluesMinds, AgentRouter, Gemini, HF, Custom, Native)",
+    "DPAPI-Speicher und Node v24 stdio MCP-Server getestet",
+    "Ehrliche Live-/models-Abrufe ohne Header-Spoofing"
+   ],
+   "test_evidence": [
+    "tests/test_phase2_providers.py: 7/7 PASS",
+    "Live /models fetch OK: openrouter(469), kilo(461), orcarouter(214), bazaarlink(139), hf(98), llm7(87), bynara(47), nim(30), agy(20), native(6)"
+   ],
+   "affected_files": [
+    "providers/",
+    "apps/node_bridge/",
+    "tests/test_phase2_providers.py"
+   ],
+   "blockers": [
+    "agentrouter: HTTP 401 für Nicht-Claude-Clients (kein Spoofing)"
+   ],
+   "next_step": "Optional Live-Chat-Tests mit konfigurierten Cloud-Keys via exynova providers set-key."
+  },
+  {
+   "id": "TASK-003",
+   "phase": "Phase 3",
+   "description": "ExyNova CLI, gehärteter localhost Control-/Artifact-Server, Project Indexer & Wave64 Kernel-Upgrade",
+   "status": "hardware_verified",
+   "priority": "P1",
+   "dependencies": [
+    "TASK-001",
+    "TASK-002"
+   ],
+   "owner_agent": "Compiler & Runtime + Worker 3",
+   "acceptance_criteria": [
+    "api/server.py erzwingt Bearer (401), Origin-Block (403), 2 MiB Limit und CSP-Sandboxed Artifacts",
+    "apps/cli/exynova_cli.py + scripts/exynova.cmd decken doctor, providers, chat, code, resume, benchmark, serve ab",
+    "Vulkan Wave64 matvec_q4_0_tiled4 auf SM-A566B verifiziert und in exynova-kernels gespiegelt",
+    "generate_benchmark_charts.py ohne Fake-Fallback-Werte"
+   ],
+   "test_evidence": [
+    "tests/test_phase1_e2e_harness.py: API Security PASS",
+    "SM-A566B test_vulkan_compute: 0 failure(s), 4096x1536 = 2.79x",
+    "exynova-kernels ctest: 3/3 PASS"
+   ],
+   "affected_files": [
+    "api/server.py",
+    "apps/cli/exynova_cli.py",
+    "scripts/exynova.cmd",
+    "backends/vulkan/",
+    "tools/generate_benchmark_charts.py"
+   ],
+   "blockers": [],
+   "next_step": "Abgeschlossen auf Host + A56; UI-Migration folgt in Phase 5."
+  },
+  {
+   "id": "TASK-003B",
+   "phase": "Phase 3.5",
+   "description": "exynova-compile: HF-safetensors/GGUF -> eine .exyllm-v4-Datei (Gewichte, Tokenizer, Plan, optionale NPU-Payloads, SHA-256/CRC32) fuer GPU/CPU/NPU",
+   "status": "hardware_verified",
+   "priority": "P0",
+   "dependencies": [
+    "TASK-003"
+   ],
+   "owner_agent": "Compiler & Runtime",
+   "acceptance_criteria": [
+    "HF- und GGUF-Frontend erzeugen eine Datei ohne Sidecar",
+    "Numerische Paritaet zum unabhaengigen numpy-Referenzpfad",
+    "Ausfuehrung auf Host und SM-A566B (Vulkan) verifiziert",
+    "Reproduzierbar via SOURCE_DATE_EPOCH, Tamper-Erkennung per SHA-256",
+    "NPU-Status explizit (blocked/packaged), kein stiller CPU-/NPU-Fallback"
+   ],
+   "test_evidence": [
+    "tests/test_compiler_compile.py: 11/11 PASS",
+    "test_exyllm_v4: 5/5 PASS",
+    "SmolLM2-135M-Instruct -> 148.52 MiB v4, SHA-256 39f6006241aab4ac6baaf1da7b18ccc369374ede034adf475d38a1bb18b92e7a",
+    "Host-CPU 5.56 tok/s; A56 GPU 7.11 tok/s, TTFT 671 ms, Token-IDs identisch zum Host",
+    "A56 v4 GPU/CPU 0.94x; v3-Baseline 6.67-7.26 tok/s -> Paritaet"
+   ],
+   "affected_files": [
+    "compiler/exynova_compile/",
+    "runtime/src/exyllm_package.cpp",
+    "runtime/src/sha256.cpp",
+    "runtime/src/llm_engine.cpp",
+    "tools/exynova_cli.cpp",
+    "tools/exynova_compile.py",
+    "tests/test_compiler_compile.py",
+    "docs/COMPILER.md"
+   ],
+   "blockers": [
+    "NPU-Lowering: kein oeffentlicher NCP-v26-Compiler (BLK-05)"
+   ],
+   "next_step": "NPU-1/2 laut ROADMAP; Phase 4 Qwen3.5-4B-Lauf."
+  },
+  {
+   "id": "TASK-004",
+   "phase": "Phase 4",
+   "description": "Lokale Inferenz: llama.cpp / GGUF Adapter, Qwen3.5-4B (Gated DeltaNet + Vision) & Vulkan Batched Prefill",
+   "status": "in_progress",
+   "priority": "P1",
+   "dependencies": [
+    "TASK-002",
+    "TASK-003"
+   ],
+   "owner_agent": "GPU & Vulkan Engineering",
+   "acceptance_criteria": [
+    "llama-server / GGUF Adapter in inference/gguf/ integriert",
+    "Qwen3.5-4B oder kompatibles Qwen-GGUF lokal + im Agent-Loop verglichen",
+    "Vulkan GPU-RMSNorm/RoPE/Batched Prefill geprüft"
+   ],
+   "test_evidence": [
+    "GGUF-Parser/Dequant (F32/F16/BF16/Q8_0/Q4_0) implementiert und getestet",
+    "llama.cpp-HTTP-Bridge + GBNF-Konverter implementiert",
+    "ModelManager mit SHA-256 und Disk-Check implementiert"
+   ],
+   "affected_files": [
+    "inference/gguf/",
+    "inference/native/",
+    "backends/vulkan/"
+   ],
+   "blockers": [
+    "Entscheidung DEC-004 zu Download-Budget für Qwen3.5-4B GGUF"
+   ],
+   "next_step": "Qwen3.5-4B/GGUF real laden, im Agent-Loop vergleichen, Vulkan-Prefill messen."
+  },
+  {
+   "id": "TASK-005",
+   "phase": "Phase 5",
+   "description": "Vereinheitlichung Android Lab & Windows Desktop (Simple / Pro IDE / Swarm) auf gehärteten Core",
+   "status": "planned",
+   "priority": "P1",
+   "dependencies": [
+    "TASK-003",
+    "TASK-004"
+   ],
+   "owner_agent": "Compiler & Runtime",
+   "acceptance_criteria": [
+    "windows/exynova_desktop.py nutzt api/server.py ohne XSS/Path-Traversal",
+    "Android MainActivity lädt skills/builtin_skills.json + SHA-256 Download-Check",
+    "Installation & Smoke Test auf Host und SM-A566B"
+   ],
+   "test_evidence": [],
+   "affected_files": [
+    "windows/exynova_desktop.py",
+    "android/src/com/exynova/lab/",
+    "sdk/src/exynova_jni.cpp"
+   ],
+   "blockers": [],
+   "next_step": "Nach Phase 4."
+  }
+ ]
 }
