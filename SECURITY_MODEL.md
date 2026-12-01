@@ -24,13 +24,13 @@ Implementiert und getestet in `evaluate_permission(autonomy_mode, permission_tie
    - **TradeOra / SpreadWerk** ausschließlich im `PAPER_ONLY`-Modus ohne Order-Ausführungsbefugnis (`allow_costs=false`, `execution_authority="NONE"`).
    - Strenge **No-GPL/AGPL-Policy** für alle neuen Python-/C++/Kotlin-/TS-Abhängigkeiten.
 
-## 3. Forensische Audit-Befunde am Bestandscode (Phase 0)
+## 3. Forensische Audit-Befunde am Bestandscode & Schließungsstatus
 
-Diese realen Schwachstellen wurden im Phase-0-Audit gefunden und werden vor Produktivschaltung in Phase 1–5 systematisch geschlossen:
+Diese Befunde wurden im Phase-0-Audit entdeckt. Der neue Core (`api/`, `harness/`, `providers/`) setzt die Korrekturen bereits um; Legacy-UIs werden in Phase 5 umgestellt:
 
-| Komponente | Befund (verifiziert im Code) | Risiko | Behebungsphase |
+| Komponente | Befund (verifiziert im Code) | Risiko | Status / Phase |
 |---|---|---|---|
-| `windows/exynova_desktop.py` | Unauthentifizierter HTTP-Server (`_read_json_body` ohne Größenlimit, `--host` konfigurierbar ohne Token/Origin-Check; CSRF via fehlendem JSON-Content-Type-Zwang) | Mittel–Hoch (lokal) | Phase 1 / Phase 3 |
-| `windows/exynova_desktop.py` | `_resolve_repo_path` (`L341-345`) prüft kein Containment in `ROOT_DIR`; Gateway-URL ohne Host-Allowlist (SSRF-Risiko); `innerHTML`-Interpolation in `renderSkills`/`renderTelemetry`; API-Key in `localStorage`; gemeinsames `_desktop_prompt_tmp.txt` Race | Hoch (lokal/XSS) | Phase 3 / Phase 5 |
-| `sdk/src/exynova_jni.cpp` | JNI-Pfade ohne Pfad-Containment; direkte `<|im_start|>`-Interpolation (ChatML-Tag-Injection); `NewStringUTF` auf rohe Modellbytes (`llm_engine.cpp#L1435`); fehlende Header-Größenlimits in `load_exyllm_file` | Mittel | Phase 4 / Phase 5 |
-| `android/.../MainActivity.java` & `AndroidManifest.xml` | `MainActivity` `android:exported="true"` akzeptiert unsanierte `auto_model`/`auto_nnc`-Intent-Pfade; Modell-Downloads ohne SHA-256-Prüfung/Byte-Limit; `usesCleartextTraffic="false"` nicht explizit; `ChatSessionStore` ohne ChatML-Sanitizing | Mittel | Phase 5 |
+| `api/server.py` (Neu Phase 3) | Abgesicherte Alternative: strikt `127.0.0.1`, zufälliger Bearer-Token (`401`), CSRF-`Origin`-Block (`403`), `2 MiB` Limit (`413`), CSP-Sandboxed Artifact Viewer | Niedrig (gehärtet) | **`VERIFIED` (`Phase 3`, getestet in `test_phase1_e2e_harness.py`)** |
+| `providers/auth/credential_store.py` & `harness/rust` (Neu Phase 1–2) | Windows DPAPI (`CryptProtectData`), env-Overrides, `exynova-guard.exe` Pfad-/NTFS-Junction-Schutz & Secret-Redacting | Niedrig (gehärtet) | **`VERIFIED` (`8/8 cargo test`, `7/7 test_phase2_providers.py`)** |
+| `windows/exynova_desktop.py` (Legacy UI) | Unauthentifizierter HTTP-Server, fehlendes Pfad-Containment in `_resolve_repo_path`, SSRF-Risiko im Legacy-Gateway, `innerHTML` XSS in Skills/Telemetry, Key in `localStorage` | Mittel–Hoch (lokal) | Migration auf `api/server.py` in Phase 5 |
+| `sdk/src/exynova_jni.cpp` & `android/.../MainActivity.java` | JNI-/Intent-Pfade ohne Pfad-Containment, ChatML-Tag-Injection, Modell-Downloads ohne SHA-256/Byte-Limit, `usesCleartextTraffic="false"` explizit setzen | Mittel | Phase 4 / Phase 5 |

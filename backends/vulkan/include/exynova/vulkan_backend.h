@@ -24,6 +24,7 @@ public:
 
     bool is_initialized() const;
     const PhysicalDeviceCaps& device_caps() const;
+    bool supports_subgroup_arithmetic() const;
 
     bool add(const float* a, const float* b, float* out, size_t count,
              double* gpu_us = nullptr, std::string* err = nullptr);
@@ -58,6 +59,16 @@ public:
                      uint32_t M, uint32_t K,
                      double* gpu_us = nullptr, std::string* err = nullptr,
                      bool cache_weights = false);
+    bool matvec_q4_0_scalar_ref(const uint32_t* weights_q4, const float* scales,
+                                const float* x, float* y,
+                                uint32_t M, uint32_t K,
+                                double* out_gpu_us = nullptr, std::string* err = nullptr,
+                                bool cache_weights = false);
+    bool matvec_q4_0_tiled4(const uint32_t* weights_q4, const float* scales,
+                            const float* x, float* y,
+                            uint32_t M, uint32_t K,
+                            double* out_gpu_us = nullptr, std::string* err = nullptr,
+                            bool cache_weights = false);
     bool matvec_f16(const uint32_t* packed_f16x2,
                     const float* x, float* y,
                     uint32_t M, uint32_t K,

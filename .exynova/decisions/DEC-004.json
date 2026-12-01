@@ -1,0 +1,15 @@
+{
+  "id": "DEC-004",
+  "title": "Phase 4 & 5: Qwen3.5-4B Offline-Download & Standard-Oberfläche",
+  "status": "OPEN",
+  "phase": "Phase 4-5",
+  "created_at": "2026-12-01T18:18:00+01:00",
+  "recommended": "A",
+  "options": {
+    "A": "llama.cpp / GGUF-Engine einbinden, Qwen3.5-4B Q4_K_M (~2,8 GB) erst auf Abruf laden und die App im aufgeräumten Einfach-Modus (mit Umschalter zu Pro IDE) starten.",
+    "B": "Erst vollständigen GPU-RMSNorm/RoPE/Batched-Prefill für unser bestehendes Qwen2.5-.exyllm perfektionieren, Qwen3.5-4B noch zurückstellen.",
+    "C": "Direkt im Pro-IDE-Modus starten (mit Projektbaum, Terminal & Hardware-Monitor sichtbar) + Qwen3.5-4B inklusive Vision-Projektor (~3,6 GB) laden.",
+    "D": "Eigene Idee oder Kombination"
+  },
+  "resolution": null
+}

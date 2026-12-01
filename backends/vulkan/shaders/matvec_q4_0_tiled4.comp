@@ -1,0 +1,134 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+layout(local_size_x = 64) in;
+
+layout(push_constant) uniform PushConstants {
+    uint M;
+    uint K;
+} pc;
+
+// Block-32 Q4_0 layout (matches matvec_q4_0.comp bit-for-bit):
+// Each 32-weight block is packed into 4 uint32 words (8 4-bit nibbles per uint32)
+// plus 1 float scale. Each nibble u in [0..15] decodes to float(int(u) - 8) * scale.
+layout(set = 0, binding = 0) readonly buffer BufWeightsQ4 { uint weights_q4[]; };
+layout(set = 0, binding = 1) readonly buffer BufScales { float scales[]; };
+layout(set = 0, binding = 2) readonly buffer BufX { float x_data[]; };
+layout(set = 0, binding = 3) writeonly buffer BufY { float y_data[]; };
+
+shared float sdata[4][8];
+
+float dot8_q4(uint word,
+              float x0, float x1, float x2, float x3,
+              float x4, float x5, float x6, float x7) {
+    int q0 = int((word >>  0u) & 0xFu) - 8;
+    int q1 = int((word >>  4u) & 0xFu) - 8;
+    int q2 = int((word >>  8u) & 0xFu) - 8;
+    int q3 = int((word >> 12u) & 0xFu) - 8;
+    int q4 = int((word >> 16u) & 0xFu) - 8;
+    int q5 = int((word >> 20u) & 0xFu) - 8;
+    int q6 = int((word >> 24u) & 0xFu) - 8;
+    int q7 = int((word >> 28u) & 0xFu) - 8;
+    return float(q0) * x0 + float(q1) * x1 + float(q2) * x2 + float(q3) * x3 +
+           float(q4) * x4 + float(q5) * x5 + float(q6) * x6 + float(q7) * x7;
+}
+
+void main() {
+    uint wg_id = gl_WorkGroupID.y * 32768u + gl_WorkGroupID.x;
+    uint base_row = wg_id * 4u;
+    if (base_row >= pc.M || pc.K == 0u) {
+        return;
+    }
+
+    uint tid = gl_LocalInvocationID.x;
+    uint words_per_row = pc.K >> 3u;
+    uint blocks_per_row = pc.K >> 5u;
+
+    uint w_base0 = (base_row + 0u) * words_per_row;
+    uint w_base1 = (base_row + 1u) * words_per_row;
+    uint w_base2 = (base_row + 2u) * words_per_row;
+    uint w_base3 = (base_row + 3u) * words_per_row;
+
+    uint s_base0 = (base_row + 0u) * blocks_per_row;
+    uint s_base1 = (base_row + 1u) * blocks_per_row;
+    uint s_base2 = (base_row + 2u) * blocks_per_row;
+    uint s_base3 = (base_row + 3u) * blocks_per_row;
+
+    bool v1 = (base_row + 1u) < pc.M;
+    bool v2 = (base_row + 2u) < pc.M;
+    bool v3 = (base_row + 3u) < pc.M;
+
+    float acc0 = 0.0;
+    float acc1 = 0.0;
+    float acc2 = 0.0;
+    float acc3 = 0.0;
+
+    for (uint w = tid; w < words_per_row; w += 64u) {
+        uint k_base = w << 3u;
+        uint blk = k_base >> 5u;
+
+        float x0 = x_data[k_base + 0u];
+        float x1 = x_data[k_base + 1u];
+        float x2 = x_data[k_base + 2u];
+        float x3 = x_data[k_base + 3u];
+        float x4 = x_data[k_base + 4u];
+        float x5 = x_data[k_base + 5u];
+        float x6 = x_data[k_base + 6u];
+        float x7 = x_data[k_base + 7u];
+
+        acc0 += scales[s_base0 + blk] *
+                dot8_q4(weights_q4[w_base0 + w], x0, x1, x2, x3, x4, x5, x6, x7);
+        if (v1) {
+            acc1 += scales[s_base1 + blk] *
+                    dot8_q4(weights_q4[w_base1 + w], x0, x1, x2, x3, x4, x5, x6, x7);
+        }
+        if (v2) {
+            acc2 += scales[s_base2 + blk] *
+                    dot8_q4(weights_q4[w_base2 + w], x0, x1, x2, x3, x4, x5, x6, x7);
+        }
+        if (v3) {
+            acc3 += scales[s_base3 + blk] *
+                    dot8_q4(weights_q4[w_base3 + w], x0, x1, x2, x3, x4, x5, x6, x7);
+        }
+    }
+
+    float sg0 = subgroupAdd(acc0);
+    float sg1 = subgroupAdd(acc1);
+    float sg2 = subgroupAdd(acc2);
+    float sg3 = subgroupAdd(acc3);
+
+    if (gl_NumSubgroups == 1u) {
+        if (gl_SubgroupInvocationID == 0u) {
+            y_data[base_row + 0u] = sg0;
+            if (v1) y_data[base_row + 1u] = sg1;
+            if (v2) y_data[base_row + 2u] = sg2;
+            if (v3) y_data[base_row + 3u] = sg3;
+        }
+    } else {
+        if (gl_SubgroupInvocationID == 0u && gl_SubgroupID < 8u) {
+            sdata[0][gl_SubgroupID] = sg0;
+            sdata[1][gl_SubgroupID] = sg1;
+            sdata[2][gl_SubgroupID] = sg2;
+            sdata[3][gl_SubgroupID] = sg3;
+        }
+        barrier();
+        if (tid == 0u) {
+            uint nsg = min(gl_NumSubgroups, 8u);
+            float t0 = 0.0;
+            float t1 = 0.0;
+            float t2 = 0.0;
+            float t3 = 0.0;
+            for (uint s = 0u; s < nsg; ++s) {
+                t0 += sdata[0][s];
+                t1 += sdata[1][s];
+                t2 += sdata[2][s];
+                t3 += sdata[3][s];
+            }
+            y_data[base_row + 0u] = t0;
+            if (v1) y_data[base_row + 1u] = t1;
+            if (v2) y_data[base_row + 2u] = t2;
+            if (v3) y_data[base_row + 3u] = t3;
+        }
+    }
+}

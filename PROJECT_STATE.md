@@ -1,34 +1,23 @@
 # ExyNova — Aktueller Projektstand (`PROJECT_STATE.md`, SSOT)
 
-**Stand:** `2026-12-01T17:52+01:00` · **Aktive Phase:** `Phase 0 (Audit & Entscheidungen)` · **Branch:** `main` (Basis `5a48836`; `exynova-kernels` auf `ba8956d`)
+**Stand:** `2026-12-01T18:17+01:00` · **Aktive Phase:** `Phasen 0–3 Kernbasis auf Host verifiziert · Vulkan Wave64 Kernel auf A56 & in exynova-kernels verifiziert · Bereit für Phase 4`
 
-## 1. Maßgebliche Informationsorte (Kein Dokument-Wildwuchs)
+## 1. Abgeschlossene & verifizierte Bausteine
 
-| Thema | Maßgebliche Datei |
-|---|---|
-| Nutzerfestlegungen (nicht erneut fragen) | [`USER_PREFERENCES.md`](USER_PREFERENCES.md) |
-| Modulare Zielarchitektur & Technologie | [`ARCHITECTURE.md`](ARCHITECTURE.md) |
-| Roadmap & Abnahmekriterien (Phase 0–13) | [`ROADMAP.md`](ROADMAP.md) & [`.exynova/tasks.json`](.exynova/tasks.json) |
-| Feature- & Lückenstatus | [`FEATURE_MATRIX.md`](FEATURE_MATRIX.md) |
-| Hardware-Wahrheit & Operator-Platzierung | [`HARDWARE_CAPABILITIES.md`](HARDWARE_CAPABILITIES.md) |
-| Reproduzierbare Messwerte & Ablationen | [`BENCHMARKS.md`](BENCHMARKS.md) & [`.exynova/benchmarks/phase0_hardware_audit.json`](.exynova/benchmarks/phase0_hardware_audit.json) |
-| Provider-Endpunkte & Limits | [`PROVIDER_MATRIX.md`](PROVIDER_MATRIX.md) |
-| Standards, OSS & Companion-Bridges | [`COMPATIBILITY_MATRIX.md`](COMPATIBILITY_MATRIX.md) |
-| Sicherheitsmodell & Code-Audit-Befunde | [`SECURITY_MODEL.md`](SECURITY_MODEL.md) |
-| Entscheidungen & Offene Fragen | [`DECISIONS.md`](DECISIONS.md), [`OPEN_QUESTIONS.md`](OPEN_QUESTIONS.md), [`.exynova/decisions/`](.exynova/decisions/) |
-| Maschinenlesbare Verträge & Guards | [`contracts/v1/`](contracts/v1/) & [`tests/test_phase0_contracts.py`](tests/test_phase0_contracts.py) |
+- **Phase 0 (`done`):** Forensischer Audit, `contracts/v1/` (7 Schemas + Security-Validator), erweiterte `exynova_cli`-Ablation, alle SSOT-Dokumente.
+- **Entscheidungen (`RESOLVED`):**
+  - `DEC-001`: Hybrid-Monorepo (**Python 3.14 + Rust `1.100.1` + Node `v24` + C++17/Vulkan**; `exynova-kernels` separat mit neuen optimierten Kernels synchronisiert).
+  - `DEC-002`: **16-Provider-Katalog** inkl. Live-`/models`-Abruf (`omniroute`, `antigravity-cli`, `openrouter`, `kilo`, `groq`, `nvidia-nim`, `orcarouter`, `bazaarlink`, `llm7`, `bynara`, `bluesminds`, `agentrouter` ohne Header-Spoofing, `gemini-api`, `huggingface`, `custom-http`, `exynova-native`).
+  - `DEC-003`: Phasen 1–4 zuerst, danach `Harmonora` (Phase 9) & `TradeOra` `PAPER_ONLY` (Phase 11).
+- **Phase 1 (`host_tested`):** `harness/` (16-Schritte `ExyNovaAgent`, SQLite+FTS5 Sessions/Checkpoints, `PolicyEngine`, `ContextCompactor`, `ToolRegistry`, `symbol_lookup` Project Indexer, `AdaptiveRouter`) + natives Rust Binary `harness/rust/target/release/exynova-guard.exe` (`8/8 cargo test PASS`, `0 clippy warnings`).
+- **Phase 2 (`implemented`, Katalog live getestet):** `providers/` (16 Provider, Windows DPAPI `CredentialStore`, OpenRouter PKCE `S256`, OpenAI/Gemini/`agy`/Offline-Adapter) + Pure Node v24 MCP-Server (`apps/node_bridge/exynova-mcp-server.mjs`). Live-Abruf: `openrouter` (`469`), `kilo` (`461`), `orcarouter` (`214`), `bazaarlink` (`139`), `huggingface` (`98`), `llm7` (`87`), `bynara` (`47`), `nvidia-nim` (`30`), `antigravity-cli` (`20`), `exynova-native` (`6`).
+- **Phase 3 (`host_tested`):** Abgesicherter `127.0.0.1` Control- & Artifact-Server (`api/server.py`) und einheitliches CLI (`apps/cli/exynova_cli.py`, `scripts/exynova.cmd`).
+- **Compute-Optimierung & Chart-Fix:** Wave64 Vulkan-Shader #13 `matvec_q4_0_tiled4.comp` auf Galaxy A56 verifiziert (**`2.79×`** bei `4096×1536`, `0 failure(s)`), in [`exynova-kernels`](../exynova-kernels) übernommen (`3/3 ctest`), Fallback-Fakewerte aus `tools/generate_benchmark_charts.py` entfernt.
 
-## 2. Verifizierter Ist-Stand nach Phase-0-Audit
+## 2. Test-Nachweise (alle nach letztem Edit ausgeführt)
 
-- **Host-Umgebung (Windows 11 Pro, `C:` `51 GB` frei):** MSVC 2022, Android NDK `27.2.12479018`, Python `3.14.7`, Node `v24.22.1`, PowerShell `7.7.0`, FFmpeg `9.0.2`, SQLite `3.50.6` betriebsbereit. `rustup` hat **keine** installierte Standard-Toolchain.
-- **Angeschlossenes Gerät:** `Samsung Galaxy A56 5G (SM-A566B)` via USB/ADB aktiv (`Android 17`, `SDK 37`, Kernel `6.6.127`).
-- **Bestehende Test-Suites:**
-  - Host CTest: **`6/6 PASS`** (`0.15 s`) inkl. aktualisiertem `exynova_cli` mit Ablations-Telemetrie.
-  - `exynova-kernels` Host CTest: **`3/3 PASS`** (`0.25 s`).
-  - Phase-0 Contracts & Security Tests (`test_phase0_contracts.py`): **`7/7 PASS`** (`0.013 s`).
-  - Neue Phase-0 Live-Ablation auf A56: `Qwen2.5-0.5B Q4_0` GPU Hybrid **`2.365×` schneller** als CPU (`5.18 vs 2.19 tok/s`, TTFT `3.71 s vs 9.16 s`, bit-identische Greedy-Antwort, `0.0 °C` Akku-Delta).
-- **Wichtige Audit-Entdeckungen:**
-  1. `LlmEngine v3` nutzt Vulkan bisher nur für `MatVec`, noch nicht für 1D-Ops/Attention/Batched-Prefill; **Qwen3.5-4B** braucht `llama.cpp`/GGUF + M-RoPE/Gated-DeltaNet.
-  2. Eigene LLMs auf physischer NPU (`/dev/vertex10`) bleiben durch Samsungs geschlossenen `NCP v26`-Compiler blockiert (`BLK-05`).
-  3. Konkrete Sicherheitsbefunde in `windows/exynova_desktop.py`, `sdk/src/exynova_jni.cpp` und `MainActivity.java` sowie Fallback-Werte in `tools/generate_benchmark_charts.py` wurden dokumentiert und terminiert.
-  4. Lokale Companion-Projekte **`Harmonora`** (`HarmonoraAI`, No-GPL Studio DAW) und **`TradeOra`** (`127.0.0.1:8765`, `PAPER_ONLY` + MCP) sind vorhanden und dokumentiert.
+- `python -m unittest discover -s tests -p "test_*.py" -v`: **`17/17 PASS`**
+- `cargo test --manifest-path harness/rust/Cargo.toml`: **`8/8 PASS`**
+- `ctest --test-dir build-host -C Release --output-on-failure`: **`6/6 PASS`**
+- `exynova-kernels` `ctest --test-dir build-host -C Release`: **`3/3 PASS`**
+- `SM-A566B` `test_vulkan_compute`: **`0 failure(s)`** (`MatVec Q4_0 Tiled4 4096×1536` `306.64 µs`, `2.79×`)

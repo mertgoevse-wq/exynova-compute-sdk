@@ -35,3 +35,7 @@ local.properties
 .exynova/artifacts/
 .exynova/benchmarks/*.raw.json
 .exynova/**/_tmp_*
+.exynova/secrets*
+harness/rust/target/
+*.db-wal
+*.db-shm

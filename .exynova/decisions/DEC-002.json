@@ -1,15 +1,13 @@
 {
   "id": "DEC-002",
   "title": "Erster echter Arbeitsablauf und Start-Anbieter für Phase 1",
-  "status": "OPEN",
-  "phase": "Phase 0",
+  "status": "RESOLVED",
+  "phase": "Phase 0 -> Phase 2",
   "created_at": "2026-12-01T17:50:00+01:00",
-  "recommended": "C",
+  "resolved_at": "2026-12-01T18:05:00+01:00",
+  "chosen": "C+Extended_Providers",
   "options": {
-    "A": "Zuerst Cloud-Anbindung (OpenAI-kompatibel für NIM/OpenRouter/BluesMinds + Gemini) für schnelle Coding- & Recherche-Ergebnisse.",
-    "B": "Zuerst 100 % offline mit lokalem Modell (ExyNova CLI + Vorbereitung llama.cpp/GGUF) ohne Cloud-Anbieter.",
-    "C": "Kombi-Start: Ein gemeinsamer Adapter-Standard in Phase 1, der sofort sowohl einen vorhandenen Cloud-Key/Endpunkt (z. B. NVIDIA NIM, OpenRouter, Gemini oder Custom Endpoint) als auch das lokale ExyNova-CLI/GGUF-Backend bedient.",
-    "D": "Eigene Idee oder Kombination"
+    "C": "Kombi-Start Cloud + Lokal ab Phase 1 mit Live-Modellabruf für 16 Provider"
   },
-  "resolution": null
+  "resolution": "Kombi-Start Cloud + Lokal inkl. Live-/models-Abruf & ehrlichem Status-Check für: OmniRoute (localhost:20128), Antigravity CLI (offizielles agy), OpenRouter (+ PKCE), Kilo Code, Groq, NVIDIA NIM, OrcaRouter, BazaarLink, LLM7.io, Bynara (NaraRouter), BluesMinds, AgentRouter (API-Key ohne Header-Spoofing), Gemini API, Hugging Face, Custom HTTP und lokal exynova-native (.exyllm)."
 }

@@ -35,6 +35,7 @@ inline void set_error(std::string* err, const std::string& msg) {
 
 struct VulkanComputeBackend::Impl {
     bool initialized = false;
+    bool supports_subgroup_arithmetic = false;
 };
 
 VulkanComputeBackend::VulkanComputeBackend() : impl_(std::make_unique<Impl>()) {}
@@ -61,6 +62,10 @@ bool VulkanComputeBackend::is_initialized() const {
 
 const PhysicalDeviceCaps& VulkanComputeBackend::device_caps() const {
     return caps_;
+}
+
+bool VulkanComputeBackend::supports_subgroup_arithmetic() const {
+    return impl_ && impl_->supports_subgroup_arithmetic;
 }
 
 bool VulkanComputeBackend::add(const float*, const float*, float*, size_t, double*, std::string* err) {
@@ -113,6 +118,16 @@ bool VulkanComputeBackend::matvec_q4_0(const uint32_t*, const float*, const floa
     return false;
 }
 
+bool VulkanComputeBackend::matvec_q4_0_scalar_ref(const uint32_t*, const float*, const float*, float*, uint32_t, uint32_t, double*, std::string* err, bool) {
+    set_error(err, "VulkanComputeBackend is not available on host");
+    return false;
+}
+
+bool VulkanComputeBackend::matvec_q4_0_tiled4(const uint32_t*, const float*, const float*, float*, uint32_t, uint32_t, double*, std::string* err, bool) {
+    set_error(err, "VulkanComputeBackend is not available on host");
+    return false;
+}
+
 bool VulkanComputeBackend::matvec_f16(const uint32_t*, const float*, float*, uint32_t, uint32_t, double*, std::string* err, bool) {
     set_error(err, "VulkanComputeBackend is not available on host");
     return false;
@@ -154,6 +169,7 @@ enum class KernelId : uint32_t {
     RoPE,
     MatVecQ8_0,
     MatVecQ4_0,
+    MatVecQ4_0Tiled4,
     MatVecF16,
     Conv2D,
 };
@@ -187,6 +203,8 @@ KernelSpec get_kernel_spec(KernelId id) {
             return {spv::kShader_matvec_q8_0, sizeof(spv::kShader_matvec_q8_0), 4, 2 * sizeof(uint32_t)};
         case KernelId::MatVecQ4_0:
             return {spv::kShader_matvec_q4_0, sizeof(spv::kShader_matvec_q4_0), 4, 2 * sizeof(uint32_t)};
+        case KernelId::MatVecQ4_0Tiled4:
+            return {spv::kShader_matvec_q4_0_tiled4, sizeof(spv::kShader_matvec_q4_0_tiled4), 4, 2 * sizeof(uint32_t)};
         case KernelId::MatVecF16:
             return {spv::kShader_matvec_f16, sizeof(spv::kShader_matvec_f16), 3, 2 * sizeof(uint32_t)};
         case KernelId::Conv2D:
@@ -236,6 +254,8 @@ struct VulkanComputeBackend::Impl {
     VkFence                          fence                = VK_NULL_HANDLE;
     VkQueryPool                      query_pool           = VK_NULL_HANDLE;
     float                            timestamp_period_ns  = 0.0f;
+    bool                             supports_subgroup_arithmetic = false;
+    const KernelPipeline*            pipe_matvec_q4_0_tiled4 = nullptr;
     std::unordered_map<uint32_t, KernelPipeline> pipelines;
     std::unordered_map<const void*, GpuBuffer>   weight_cache;
     VkDeviceSize                                 cached_bytes = 0;
@@ -302,6 +322,8 @@ struct VulkanComputeBackend::Impl {
         compute_queue_family = UINT32_MAX;
         timestamp_valid_bits = 0;
         timestamp_period_ns = 0.0f;
+        supports_subgroup_arithmetic = false;
+        pipe_matvec_q4_0_tiled4 = nullptr;
         initialized = false;
     }
 
@@ -820,6 +842,41 @@ struct VulkanComputeBackend::Impl {
         return true;
     }
 
+    bool dispatch_q4_0(KernelId id,
+                       const uint32_t* packed_q4, const float* scales,
+                       const float* x, float* y,
+                       uint32_t M, uint32_t K,
+                       double* gpu_us, std::string* err,
+                       bool cache_weights) {
+        if (M == 0 || K == 0) {
+            if (gpu_us) *gpu_us = 0.0;
+            return true;
+        }
+        if (!packed_q4 || !scales || !x || !y) {
+            set_error(err, "Null pointer passed to Q4_0 matvec");
+            return false;
+        }
+        if (K % 32u != 0u) {
+            set_error(err, "Q4_0 matvec requires K to be a multiple of 32");
+            return false;
+        }
+        const VkDeviceSize bytes_w = static_cast<VkDeviceSize>(M) * (K / 8u) * sizeof(uint32_t);
+        const VkDeviceSize bytes_s = static_cast<VkDeviceSize>(M) * (K / 32u) * sizeof(float);
+        const VkDeviceSize bytes_x = static_cast<VkDeviceSize>(K) * sizeof(float);
+        const VkDeviceSize bytes_y = static_cast<VkDeviceSize>(M) * sizeof(float);
+        const uint32_t pc[2] = {M, K};
+        const BufferBinding bindings[4] = {
+            {packed_q4, nullptr, bytes_w, cache_weights},
+            {scales, nullptr, bytes_s, cache_weights},
+            {x, nullptr, bytes_x, false},
+            {nullptr, y, bytes_y, false},
+        };
+        const uint32_t groups = (id == KernelId::MatVecQ4_0Tiled4) ? ((M + 3u) / 4u) : M;
+        const uint32_t gx = std::min(groups, 32768u);
+        const uint32_t gy = (groups + 32767u) / 32768u;
+        return dispatch_kernel(id, bindings, 4, pc, sizeof(pc), gx, gy, 1, gpu_us, err);
+    }
+
     bool dispatch_matvec_batch(KernelId id,
                                const BufferBinding* w_binds,
                                const BufferBinding* s_binds,
@@ -949,8 +1006,9 @@ struct VulkanComputeBackend::Impl {
                                     kp->pipeline_layout, 0, 1, &dsets[b], 0, nullptr);
             const uint32_t pc[2] = {Ms[b], K};
             vkCmdPushConstants(cmd_buf, kp->pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), pc);
-            const uint32_t gx = std::min(Ms[b], 32768u);
-            const uint32_t gy = (Ms[b] + 32767u) / 32768u;
+            const uint32_t groups = (id == KernelId::MatVecQ4_0Tiled4) ? ((Ms[b] + 3u) / 4u) : Ms[b];
+            const uint32_t gx = std::min(groups, 32768u);
+            const uint32_t gy = (groups + 32767u) / 32768u;
             vkCmdDispatch(cmd_buf, gx, gy, 1u);
         }
 
@@ -1093,6 +1151,26 @@ bool VulkanComputeBackend::initialize(std::string* err) {
     impl_->phys_dev = chosen_dev;
     caps_ = std::move(best_probe.caps);
     impl_->timestamp_period_ns = caps_.timestamp_period_ns;
+    impl_->supports_subgroup_arithmetic = false;
+    if (caps_.api_version >= VK_MAKE_VERSION(1, 1, 0)) {
+        auto pfn_props2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
+            vkGetInstanceProcAddr(impl_->instance, "vkGetPhysicalDeviceProperties2"));
+        if (pfn_props2) {
+            VkPhysicalDeviceSubgroupProperties subgroup_props{};
+            subgroup_props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES;
+            VkPhysicalDeviceProperties2 props2{};
+            props2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+            props2.pNext = &subgroup_props;
+            pfn_props2(impl_->phys_dev, &props2);
+
+            const VkSubgroupFeatureFlags required_ops =
+                VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
+            if ((subgroup_props.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0 &&
+                (subgroup_props.supportedOperations & required_ops) == required_ops) {
+                impl_->supports_subgroup_arithmetic = true;
+            }
+        }
+    }
 
     uint32_t qf_count = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(impl_->phys_dev, &qf_count, nullptr);
@@ -1195,6 +1273,15 @@ bool VulkanComputeBackend::initialize(std::string* err) {
         }
     }
 
+    if (impl_->supports_subgroup_arithmetic) {
+        std::string pipe_err;
+        impl_->pipe_matvec_q4_0_tiled4 =
+            impl_->get_or_create_pipeline(KernelId::MatVecQ4_0Tiled4, &pipe_err);
+        if (!impl_->pipe_matvec_q4_0_tiled4) {
+            impl_->supports_subgroup_arithmetic = false;
+        }
+    }
+
     impl_->initialized = true;
     return true;
 }
@@ -1221,6 +1308,10 @@ bool VulkanComputeBackend::is_initialized() const {
 
 const PhysicalDeviceCaps& VulkanComputeBackend::device_caps() const {
     return caps_;
+}
+
+bool VulkanComputeBackend::supports_subgroup_arithmetic() const {
+    return impl_ && impl_->supports_subgroup_arithmetic;
 }
 
 bool VulkanComputeBackend::add(const float* a, const float* b, float* out, size_t count,
@@ -1456,33 +1547,37 @@ bool VulkanComputeBackend::matvec_q4_0(const uint32_t* packed_q4, const float* s
                                        uint32_t M, uint32_t K,
                                        double* gpu_us, std::string* err,
                                        bool cache_weights) {
-    if (M == 0 || K == 0) {
-        if (gpu_us) *gpu_us = 0.0;
-        return true;
+    // Use Wave64 4-row tiling only on wide layers where (M/4) workgroups saturate CUs.
+    if (impl_->pipe_matvec_q4_0_tiled4 != nullptr && (K % 32u) == 0u && M >= 1536u) {
+        return matvec_q4_0_tiled4(packed_q4, scales, x, y, M, K, gpu_us, err, cache_weights);
     }
-    if (!packed_q4 || !scales || !x || !y) {
-        set_error(err, "Null pointer passed to VulkanComputeBackend::matvec_q4_0");
+    return matvec_q4_0_scalar_ref(packed_q4, scales, x, y, M, K, gpu_us, err, cache_weights);
+}
+
+bool VulkanComputeBackend::matvec_q4_0_scalar_ref(const uint32_t* weights_q4, const float* scales,
+                                                  const float* x, float* y,
+                                                  uint32_t M, uint32_t K,
+                                                  double* out_gpu_us, std::string* err,
+                                                  bool cache_weights) {
+    return impl_->dispatch_q4_0(KernelId::MatVecQ4_0, weights_q4, scales, x, y, M, K,
+                                out_gpu_us, err, cache_weights);
+}
+
+bool VulkanComputeBackend::matvec_q4_0_tiled4(const uint32_t* weights_q4, const float* scales,
+                                              const float* x, float* y,
+                                              uint32_t M, uint32_t K,
+                                              double* out_gpu_us, std::string* err,
+                                              bool cache_weights) {
+    if (!impl_->initialized) {
+        set_error(err, "VulkanComputeBackend is not initialized");
         return false;
     }
-    if (K % 32u != 0u) {
-        set_error(err, "VulkanComputeBackend::matvec_q4_0 requires K to be a multiple of 32");
+    if (!impl_->supports_subgroup_arithmetic || impl_->pipe_matvec_q4_0_tiled4 == nullptr) {
+        set_error(err, "VulkanComputeBackend::matvec_q4_0_tiled4 requires subgroup arithmetic support");
         return false;
     }
-    const VkDeviceSize bytes_w = static_cast<VkDeviceSize>(M) * (K / 8u) * sizeof(uint32_t);
-    const VkDeviceSize bytes_s = static_cast<VkDeviceSize>(M) * (K / 32u) * sizeof(float);
-    const VkDeviceSize bytes_x = static_cast<VkDeviceSize>(K) * sizeof(float);
-    const VkDeviceSize bytes_y = static_cast<VkDeviceSize>(M) * sizeof(float);
-    const uint32_t pc[2] = {M, K};
-    const BufferBinding bindings[4] = {
-        {packed_q4, nullptr, bytes_w, cache_weights},
-        {scales, nullptr, bytes_s, cache_weights},
-        {x, nullptr, bytes_x, false},
-        {nullptr, y, bytes_y, false},
-    };
-    const uint32_t gx = std::min(M, 32768u);
-    const uint32_t gy = (M + 32767u) / 32768u;
-    return impl_->dispatch_kernel(KernelId::MatVecQ4_0, bindings, 4,
-                                  pc, sizeof(pc), gx, gy, 1, gpu_us, err);
+    return impl_->dispatch_q4_0(KernelId::MatVecQ4_0Tiled4, weights_q4, scales, x, y, M, K,
+                                out_gpu_us, err, cache_weights);
 }
 
 bool VulkanComputeBackend::matvec_f16(const uint32_t* packed_f16x2,
@@ -1536,19 +1631,27 @@ bool VulkanComputeBackend::matvec_q4_0_batch(const Q4_0BatchItem* items, uint32_
     BufferBinding wb[4]{}, sb[4]{};
     float* outs[4]{};
     uint32_t Ms[4]{};
+    bool all_wide = true;
     for (uint32_t b = 0; b < count; ++b) {
         if (!items[b].packed_q4 || !items[b].scales || !items[b].y || items[b].M == 0u) {
             set_error(err, "Invalid Q4_0BatchItem");
             return false;
         }
         Ms[b] = items[b].M;
+        if (Ms[b] < 1536u) {
+            all_wide = false;
+        }
         outs[b] = items[b].y;
         wb[b] = {items[b].packed_q4, nullptr,
                  static_cast<VkDeviceSize>(items[b].M) * (K / 8u) * sizeof(uint32_t), cache_weights};
         sb[b] = {items[b].scales, nullptr,
                  static_cast<VkDeviceSize>(items[b].M) * (K / 32u) * sizeof(float), cache_weights};
     }
-    return impl_->dispatch_matvec_batch(KernelId::MatVecQ4_0, wb, sb, outs, Ms, count, x, K, gpu_us, err);
+    const KernelId kernel =
+        (impl_->pipe_matvec_q4_0_tiled4 != nullptr && (K % 32u) == 0u && all_wide)
+            ? KernelId::MatVecQ4_0Tiled4
+            : KernelId::MatVecQ4_0;
+    return impl_->dispatch_matvec_batch(kernel, wb, sb, outs, Ms, count, x, K, gpu_us, err);
 }
 
 bool VulkanComputeBackend::matvec_q8_0_batch(const Q8_0BatchItem* items, uint32_t count,

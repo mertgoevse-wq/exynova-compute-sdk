@@ -1,13 +1,16 @@
 # ExyNova — Changelog
 
-## Unreleased / Phase 0 (`2026-12-01`)
+## Unreleased / Phasen 0–3 & Vulkan Wave64 (`2026-12-01`)
 
 ### Added
-- **Versionierte Plattformverträge (`contracts/v1/`):** 7 Draft-2020-12 JSON-Schemas (`message`, `tool_spec`, `agent_event`, `checkpoint`, `provider_profile`, `hardware_telemetry`, `task_item`) sowie `contract_validator.py` (Pfad-Traversal-/Symlink-Prüfung, Secret-Redacting, Tool-Call-Fingerprinting, `manual`/`hybrid`/`autonomous` Permission-Gates).
-- **Phase-0 Contract & Security Testsuite (`tests/test_phase0_contracts.py`):** 7 Unit-Tests (7/7 PASS).
-- **Hardware-Wahrheits-Audit (`tools/phase0_hardware_audit.py`):** Automatische Host + `SM-A566B` CPU-vs-GPU Cold/Warm-Ablation mit Seriennummer-Maskierung (`.exynova/benchmarks/phase0_hardware_audit.json`).
-- **SSOT-Projektdokumentation:** `PROJECT_STATE.md`, `ARCHITECTURE.md`, `ROADMAP.md`, `FEATURE_MATRIX.md`, `HARDWARE_CAPABILITIES.md`, `BENCHMARKS.md`, `PROVIDER_MATRIX.md`, `COMPATIBILITY_MATRIX.md`, `SECURITY_MODEL.md`, `USER_PREFERENCES.md`, `DECISIONS.md`, `OPEN_QUESTIONS.md` sowie `.exynova/tasks.json`, `.exynova/decisions/DEC-001..003.json`, `.exynova/handoff/phase0_handoff.json`.
+- **Rust Guard Binary (`harness/rust/`):** Globales Rust `1.100.1`-Setup über `rustup default stable`; stdlib-only Crate `exynova-guard` (`check-path`, `redact`, `fingerprint` SHA-256, `permission`, `search`), `8/8 cargo test PASS`, `0 clippy warnings`.
+- **ExyNova Core (`harness/`):** 16-Schritte `ExyNovaAgent`, `EventBus`, SQLite+FTS5 `SessionStore` + Checkpoints/Resume, 6-Schichten-`PolicyEngine`, `ContextCompactor`, kontrollierte Coding-Tools (`read_file`, `list_files`, `search_files`, `patch_file`, `write_file`, `run_tests`, `git_status`, `symbol_lookup` über `project_index.py`), `AdaptiveRouter`.
+- **16-Provider Engine & DPAPI Auth (`providers/`):** `omniroute`, `antigravity-cli` (`agy.exe`), `openrouter` (+ OAuth PKCE `S256`), `kilo`, `groq`, `nvidia-nim` (40-RPM-Pacer), `orcarouter`, `bazaarlink`, `llm7`, `bynara`, `bluesminds`, `agentrouter` (ohne Spoofing), `gemini-api`, `huggingface`, `custom-http`, `exynova-native`. Windows DPAPI `CredentialStore`.
+- **Node v24 MCP Bridge (`apps/node_bridge/exynova-mcp-server.mjs`):** Dependency-freier ESM stdio JSON-RPC MCP-Server (`exynova_list_providers`, `exynova_validate_path`, `exynova_hardware_summary`).
+- **Hardened API & CLI (`api/server.py`, `apps/cli/exynova_cli.py`, `scripts/exynova.cmd`):** Bearer-Auth, `Origin`-CSRF-Schutz (`403`), `2 MiB`-Limit, CSP-sandboxed Artifact Viewer, `doctor`, `providers`, `chat`, `code`, `resume`, `benchmark`, `serve`.
+- **Vulkan Wave64 Shader #13 (`backends/vulkan/shaders/matvec_q4_0_tiled4.comp`):** `subgroupAdd`-basiertes 4-Row-Tiling (`2.79×` bei `4096×1536` auf `SM-A566B`, `M >= 1536` Dispatch), synchronisiert in [`exynova-kernels`](../exynova-kernels).
+- **Tests:** `tests/test_phase0_contracts.py` (7/7), `tests/test_phase1_e2e_harness.py` (3/3), `tests/test_phase2_providers.py` (7/7), Test #16 in `tests/test_vulkan_compute.cpp`.
 
-### Changed
-- **`tools/exynova_cli.cpp`:** Rückwärtskompatible `--backend auto|cpu|gpu` und `--warmup` Flags sowie Messfelder (`operator_placement`, `load_ms`, `ttft_ms`, `prefill_tok_s`, `decode_tok_s`, `peak_rss_mb`) ohne Änderung der `LlmEngine`-ABI ergänzt.
-- **`AGENTS.md`, `CLAUDE.md`, `HANDOFF_CONTEXT.md`, `.gitignore`:** SSOT-Verweise und Laufzeit-Ausschlüsse (`.exynova/sessions/`, `.exynova/checkpoints/`, `.exynova/events.jsonl`) aktualisiert.
+### Fixed
+- **`tools/generate_benchmark_charts.py`:** Hartcodierte Fallback-Zahlen aus `build_llm_chart` entfernt.
+- **`tools/exynova_cli.cpp` & `contracts/v1/`:** Phase-0 Ablations-Telemetrie + JSON-Verträge.

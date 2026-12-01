@@ -1,15 +1,16 @@
 {
   "id": "DEC-001",
   "title": "Projektstruktur und Kernsprache für den neuen ExyNova-Agentenkern",
-  "status": "OPEN",
-  "phase": "Phase 0",
+  "status": "RESOLVED",
+  "phase": "Phase 0 -> Phase 1",
   "created_at": "2026-12-01T17:50:00+01:00",
-  "recommended": "A",
+  "resolved_at": "2026-12-01T18:05:00+01:00",
+  "chosen": "HYBRID (A+B+C)",
   "options": {
-    "A": "Modulares Monorepo direkt in ExyNova mit Python 3.14 für den neuen Agentenkern (Orchestrator, Provider, Tools, CLI, Server, Studio) + bestehendes C++17 Compute-SDK; exynova-kernels bleibt separat öffentlich.",
-    "B": "Modulares Monorepo in ExyNova mit TypeScript (Node 24) als Agentenkern + Python für Audio/Training + C++17 Compute-SDK.",
-    "C": "Neues drittes Repository für den Agentenkern (z. B. Rust + TypeScript + Python) mit Anbindung an ExyNova über C-ABI/CLI.",
+    "A": "Python 3.14 Core im ExyNova-Monorepo + C++17 Compute",
+    "B": "TypeScript/Node 24 + Python + C++17",
+    "C": "Rust + Python/TS",
     "D": "Eigene Idee oder Kombination"
   },
-  "resolution": null
+  "resolution": "Hybrid-Architektur im modularen Monorepo ExyNova: Python 3.14 für Agent-Loop, Provider, SQLite+FTS5 & CLI/API; Rust (global installiert via rustup) für native Guard/Search-Komponente harness/rust (exynova-guard); Node v24 für zero-bloat ESM/MCP-Bridge (apps/node_bridge); C++17/Vulkan/ENN Compute-SDK + separates öffentliches exynova-kernels erhalten und parallel mit verifizierten optimierten Kernels erweitern."
 }

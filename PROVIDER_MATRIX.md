@@ -1,21 +1,26 @@
 # ExyNova — Provider Matrix (SSOT)
 
-Verifiziert in Phase 0 durch offizielle API-Dokumentationen und lokale Interface-Prüfung (ohne Auslesen privater Schlüsseldateien).
+Aktualisiert am `2026-12-01` mit **realen Live-`/models`-Abfragen** (über `python apps/cli/exynova_cli.py providers fetch <id>` bzw. DPAPI `CredentialStore`). Kein Header-Spoofing, keine gefälschten Endpunkte.
 
-| Provider ID | Offizielle Basis-URL | Protokoll | Authentifizierung | Streaming & Tool Calling | Rate-Limits / Besonderheiten | Status |
-|---|---|---|---|---|---|---|
-| **`openrouter`** | `https://openrouter.ai/api/v1` (EU/US-Regionen verfügbar) | `openai_chat`, `openai_responses` | Bearer API Key oder **OAuth PKCE (`S256`)** über `openrouter.ai/auth` + `/api/v1/auth/keys` | SSE (`stream_options: {"include_usage": true}`), Achtung auf `finish_reason: "error"` im `200`-Stream; OpenAI-`tools` | `:free`: 20 RPM, 50 RPD (<\$10 Credits) bzw. 1.000 RPD (>=\$10); `GET /api/v1/key`, `X-RateLimit-*` auf `429` | `NOT_TESTED` (Spec verifiziert; Live-Test in Phase 2) |
-| **`nvidia-nim`** | `https://integrate.api.nvidia.com/v1` (bzw. `localhost:8000/v1`) | `openai_chat` | Bearer `$NVIDIA_API_KEY` (`build.nvidia.com`) | OpenAI-SSE (~60 s Idle-Timeout); OpenAI-`tools` (vLLM/SGLang) | Developer Free Tier: ca. **40 RPM** (`429 Request rate limit exceeded`); clientseitiges RPM-Pacing empfohlen | `NOT_TESTED` (Spec verifiziert; Live-Test in Phase 2) |
-| **`gemini-api`** | `https://generativelanguage.googleapis.com/v1beta` (sowie `/v1beta/openai/`) | `gemini_generate_content` (oder `openai_chat`) | `x-goog-api-key` Header, OAuth 2.0 oder Ephemeral Tokens | Native `?alt=sse` (`streamGenerateContent`); Native `functionDeclarations` + built-in Tools | RPM/TPM/RPD (Reset Mitternacht PT); `429 RESOURCE_EXHAUSTED` liefert `RetryInfo.retryDelay` | `NOT_TESTED` (Spec verifiziert; Live-Test in Phase 2) |
-| **`huggingface`** | `https://router.huggingface.co/v1` | `openai_chat`, `openai_responses` | Bearer `$HF_TOKEN` (Inference-Permission), opt. `X-HF-Bill-To` | OpenAI-SSE & Responses-Events; `tools` + `strict: true` (modellabhängig) | Header `RateLimit`, `RateLimit-Policy`, `X-RateLimit-*`, Token-Rest-Header; Provider-Suffixe (`:fastest`, `:groq`, `:together`) | `NOT_TESTED` (Spec verifiziert; Live-Test in Phase 2) |
-| **`bluesminds`** | `https://api.bluesminds.com/v1` | `openai_chat` | Bearer `sk-...` (manuelle Freischaltung/Waitlist) | OpenAI-kompatibles `/v1/chat/completions`-SSE; Tool-Calling `INFERRED` | `429` auf Limit/Credits; Hinweis: `doc.bluesminds.com/docs` im Web-Index nicht vollständig abrufbar | `NOT_TESTED` (Basis-URL verifiziert; Detail-Docs unvollständig) |
-| **`agentrouter`** | `https://co.agentrouter.org` / `https://agentrouter.org/v1` | `anthropic_messages` / `openai_chat` | Bearer / `ANTHROPIC_AUTH_TOKEN` | Blockiert fremde Clients auf Protokollebene | **HTTP `401 ("unauthorized client detected")`** für Nicht-Claude-Clients (`cc-commands/README.md` L42–43). **Kein Header-Spoofing in ExyNova!** | `BLOCKED` für direkte fremde HTTP-Adapter |
-| **`custom-http`** | Nutzerdefiniert (`localhost` / LAN / HTTPS-Endpoint) | `openai_chat`, `openai_responses`, `anthropic_messages`, `custom_http` | None / API Key / Bearer im OS Credential Store | Konfigurierbar mit Live-Verbindungstest (`max_tokens=1`) | Host-/URL-Validierung & TLS-Policy gegen SSRF erforderlich | `PARTIALLY_VERIFIED` (Legacy-Gateway in `exynova_desktop.py`) |
-| **`exynova-native`** | Lokal in-process (`LlmEngine v3` C++/JNI/CLI) | `exynova_native` | Keine (100 % offline) | CLI/JNI Token-Streaming; aktuell ohne natives Tool-Calling-Grammar | Läuft auf Host CPU & A56 Vulkan Hybrid (`Q4_0`/`Q8_0`/`FP16`/`F32`) | `VERIFIED` (Chat/Gen), Tool-Calling `NOT_TESTED` |
-| **`llamacpp-gguf`** | Lokal (`llama-server` / `llama-mtmd-cli` / C-API) | `llamacpp_server` | Keine / lokaler Token | OpenAI-kompatibel + GBNF Grammar-Constrained Decoding | Erforderlich ab Phase 4 für **Qwen3.5-4B** (Gated DeltaNet + Vision `mmproj`) | `planned` (Phase 4) |
+| Provider ID | Basis-URL / Transport | Protokoll | Authentifizierung | Live-Abruf (`2026-12-01`, Host) | Status |
+|---|---|---|---|---|---|
+| **`omniroute`** | `http://127.0.0.1:20128/v1` | `openai_chat` | Optional / Bearer (`OMNIROUTE_API_KEY`) | Port `20128` erreichbar (`HTTP 503 catalog_build_timeout` gemeldet) | `PARTIALLY_VERIFIED` |
+| **`antigravity-cli`** | Offizielles `agy.exe` (`1.5.12`) Subprocess | `antigravity_cli` (`agy models` / `--print`) | Google OAuth über offizielles `agy` CLI | **`ok=True` — `20` Live-Modelle** | `VERIFIED` (Katalog) / Chat `NOT_TESTED` |
+| **`openrouter`** | `https://openrouter.ai/api/v1` | `openai_chat` | Bearer (`OPENROUTER_API_KEY`) + **OAuth PKCE `S256`** | **`ok=True` — `469` Live-Modelle** | `VERIFIED` (Katalog) / Chat `NOT_TESTED` |
+| **`kilo`** | `https://ai-gateway.kilo.ai/api/v1` (`?isFree=true`) | `openai_chat` | Optional für Katalog / Bearer (`KILO_API_KEY`) | **`ok=True` — `461` Live-Modelle** (inkl. `kilo-auto/free`) | `VERIFIED` (Katalog) / Chat `NOT_TESTED` |
+| **`groq`** | `https://api.groq.com/openai/v1` | `openai_chat` | Bearer (`GROQ_API_KEY`) | Server erreichbar, erfordert Key (`HTTP 401 Invalid API Key`) | `PARTIALLY_VERIFIED` (Auth benötigt) |
+| **`nvidia-nim`** | `https://integrate.api.nvidia.com/v1` | `openai_chat` | Bearer (`NVIDIA_API_KEY`), `rpm_limit=40` | **`ok=True` — `30` Live-Modelle** | `VERIFIED` (Katalog) / Chat `NOT_TESTED` |
+| **`orcarouter`** | `https://api.orcarouter.ai/v1` | `openai_chat` | Bearer (`ORCAROUTER_API_KEY`) | **`ok=True` — `214` Live-Modelle** | `VERIFIED` (Katalog) / Chat `NOT_TESTED` |
+| **`bazaarlink`** | `https://bazaarlink.ai/api/v1` | `openai_chat` | Bearer (`BAZAARLINK_API_KEY`) | **`ok=True` — `139` Live-Modelle** | `VERIFIED` (Katalog) / Chat `NOT_TESTED` |
+| **`llm7`** | `https://api.llm7.io/v1` | `openai_chat` | Optional / Bearer (`LLM7_API_KEY`) | **`ok=True` — `87` Live-Modelle** | `VERIFIED` (Katalog) / Chat `NOT_TESTED` |
+| **`bynara`** | `https://router.bynara.id/v1` | `openai_chat` | Bearer (`BYNARA_API_KEY`) | **`ok=True` — `47` Live-Modelle** | `VERIFIED` (Katalog) / Chat `NOT_TESTED` |
+| **`bluesminds`** | `https://api.bluesminds.com/v1` | `openai_chat` | Bearer (`BLUESMINDS_API_KEY`) | Server erreichbar, erfordert Key (`HTTP 401 Invalid token`) | `PARTIALLY_VERIFIED` (Auth benötigt) |
+| **`agentrouter`** | `https://agentrouter.org/v1` | `openai_chat` | Bearer (`AGENTROUTER_API_KEY`), **kein Header-Spoofing** | Server blockiert Nicht-Claude-HTTP-Clients (`401` ehrlich klassifiziert) | `BLOCKED` (Policy-Restriktion) |
+| **`gemini-api`** | `https://generativelanguage.googleapis.com/v1beta` | `gemini_generate_content` | `x-goog-api-key` (`GEMINI_API_KEY`) | Adapter & `functionDeclarations` via Loopback-Suite geprüft (`NOT_TESTED` live ohne Key) | `PARTIALLY_VERIFIED` (Adapter bereit) |
+| **`huggingface`** | `https://router.huggingface.co/v1` | `openai_chat` | Bearer (`HF_TOKEN`) | **`ok=True` — `98` Live-Modelle** | `VERIFIED` (Katalog) / Chat `NOT_TESTED` |
+| **`custom-http`** | Nutzerdefinierter lokaler/HTTPS-Endpunkt | `openai_chat` | Optional / `CUSTOM_HTTP_API_KEY` | Loopback-SSE- & Tool-Calling-Suite `PASS` | `PARTIALLY_VERIFIED` (Loopback getestet) |
+| **`exynova-native`** | Lokal offline (`build-host/Release/exynova_cli.exe`) | `exynova_native` | Keine (`local_offline`) | **`ok=True` — `6` `.exyllm`-Modelle**, echter Live-Lauf `stories15m_q4_0` `PASS` | `VERIFIED` (Lokal Chat/Gen) |
 
-## Routing- & Sicherheitsregeln (Phase 2)
-
-1. **Keine stillen Identitätstäuschungen:** `agentrouter` bleibt ehrlich als `BLOCKED` für eigene direkte HTTP-Aufrufe markiert.
-2. **Transparenter Verbindungs- und Modellstatus:** Jeder konfigurierte Endpunkt durchläuft einen expliziten Konnektivitätstest (`✓ erreichbar`, `! Rate-Limit`, `✗ Fehler/nicht kompatibel`, `? Timeout`).
-3. **Datenschutz-Stufen (`privacy_tier`):** `local_offline` > `private_vpc_selfhosted` > `cloud_zero_retention` > `cloud_standard` steuern, ob sensible/lokale Dateien überhaupt an Cloud-APIs gesendet werden dürfen.
+## Schlüsselspeicherung & PKCE
+- Schlüssel werden unter Windows über **`CredentialStore`** (`providers/auth/credential_store.py`) mittels **`CryptProtectData` (Windows DPAPI)** in `.exynova/secrets.dpapi.json` verschlüsselt (git-ignoriert) oder über Umgebungsvariablen geladen.
+- OpenRouter OAuth **PKCE (`S256`)** wird direkt über `python apps/cli/exynova_cli.py providers openrouter-pkce` unterstützt.

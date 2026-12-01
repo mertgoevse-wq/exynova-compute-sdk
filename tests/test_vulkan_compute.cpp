@@ -561,6 +561,98 @@ int main() {
             ++failures;
     }
 
+    // 16. MatVec Q4_0 Tiled4 (Wave64/Subgroup) vs CPU Ref & Baseline Scalar Ref
+    {
+        printf("\nSubgroup arithmetic supported: %s\n",
+               backend.supports_subgroup_arithmetic() ? "true" : "false");
+        if (!backend.supports_subgroup_arithmetic()) {
+            printf("[SKIP] MatVec Q4_0 Tiled4 benchmark (subgroup arithmetic unsupported on device)\n");
+        } else {
+            struct Shape {
+                uint32_t M;
+                uint32_t K;
+            };
+            const Shape shapes[2] = {{256u, 512u}, {4096u, 1536u}};
+            for (uint32_t s = 0; s < 2u; ++s) {
+                const uint32_t M = shapes[s].M;
+                const uint32_t K = shapes[s].K;
+                auto w_f32 = make_det_data(static_cast<size_t>(M) * K, 2.0f, -1.0f, 50u + s * 2u);
+                auto x = make_det_data(K, 2.0f, -1.0f, 51u + s * 2u);
+                auto q4 = exynova::llm::quantize_q4_0(w_f32.data(), M, K);
+                auto w_deq = exynova::llm::dequantize_q4_0(q4);
+
+                std::vector<float> ref(M, 0.0f);
+                for (uint32_t m = 0; m < M; ++m) {
+                    double acc = 0.0;
+                    for (uint32_t k = 0; k < K; ++k) {
+                        acc += static_cast<double>(w_deq[static_cast<size_t>(m) * K + k]) *
+                               static_cast<double>(x[k]);
+                    }
+                    ref[m] = static_cast<float>(acc);
+                }
+
+                std::vector<float> y_scalar(M, 0.0f), y_tiled4(M, 0.0f);
+                double scalar_us = 0.0, tiled4_us = 0.0;
+                bool ok_scalar = backend.matvec_q4_0_scalar_ref(
+                    q4.packed_q4.data(), q4.scales.data(), x.data(), y_scalar.data(),
+                    M, K, &scalar_us, &err, false);
+                bool ok_tiled4 = backend.matvec_q4_0_tiled4(
+                    q4.packed_q4.data(), q4.scales.data(), x.data(), y_tiled4.data(),
+                    M, K, &tiled4_us, &err, false);
+
+                float err_vs_ref = max_abs_diff(y_tiled4, ref);
+                float err_vs_scalar = max_abs_diff(y_tiled4, y_scalar);
+                char label[64];
+                std::snprintf(label, sizeof(label), "MatVec Q4_0 Tiled4 (%ux%u)", M, K);
+                if (!report_check(label, ok_scalar && ok_tiled4 && err_vs_scalar <= 1e-3f,
+                                  err_vs_ref, 1e-3f, tiled4_us, err)) {
+                    ++failures;
+                }
+
+                // Warm-cache head-to-head timing (1 warmup + 5 timed iterations)
+                constexpr int kBenchIters = 5;
+                std::vector<double> lat_scalar, lat_tiled4;
+                lat_scalar.reserve(kBenchIters);
+                lat_tiled4.reserve(kBenchIters);
+                bool bench_ok = backend.matvec_q4_0_scalar_ref(
+                    q4.packed_q4.data(), q4.scales.data(), x.data(), y_scalar.data(),
+                    M, K, nullptr, &err, true);
+                bench_ok = bench_ok && backend.matvec_q4_0_tiled4(
+                    q4.packed_q4.data(), q4.scales.data(), x.data(), y_tiled4.data(),
+                    M, K, nullptr, &err, true);
+                for (int it = 0; bench_ok && it < kBenchIters; ++it) {
+                    double t_s = 0.0, t_t = 0.0;
+                    if (!backend.matvec_q4_0_scalar_ref(
+                            q4.packed_q4.data(), q4.scales.data(), x.data(), y_scalar.data(),
+                            M, K, &t_s, &err, true) ||
+                        !backend.matvec_q4_0_tiled4(
+                            q4.packed_q4.data(), q4.scales.data(), x.data(), y_tiled4.data(),
+                            M, K, &t_t, &err, true)) {
+                        bench_ok = false;
+                        break;
+                    }
+                    lat_scalar.push_back(t_s);
+                    lat_tiled4.push_back(t_t);
+                }
+                backend.clear_weight_cache();
+
+                if (bench_ok && lat_scalar.size() == kBenchIters) {
+                    std::sort(lat_scalar.begin(), lat_scalar.end());
+                    std::sort(lat_tiled4.begin(), lat_tiled4.end());
+                    const double s_p50 = lat_scalar[kBenchIters / 2];
+                    const double t_p50 = lat_tiled4[kBenchIters / 2];
+                    const double speedup = t_p50 > 0.0 ? (s_p50 / t_p50) : 0.0;
+                    printf("  Bench (%ux%u) cached P50: scalar=%.2f us  tiled4=%.2f us  "
+                           "speedup=%.2fx  err_vs_ref=%.3e  err_vs_scalar=%.3e\n",
+                           M, K, s_p50, t_p50, speedup, err_vs_ref, err_vs_scalar);
+                } else if (!bench_ok) {
+                    printf("[FAIL] %s bench error: %s\n", label, err.c_str());
+                    ++failures;
+                }
+            }
+        }
+    }
+
     backend.shutdown();
 
     printf("\nSummary: %d failure(s)\n", failures);

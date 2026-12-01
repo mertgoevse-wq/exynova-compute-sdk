@@ -1,29 +1,56 @@
 # HANDOFF_CONTEXT.md — ExyNova (Universal Agent Harness & Compute SDK)
 
-**Datum:** `2026-12-01T17:54+01:00`  
-**Phase:** `Phase 0 abgeschlossen / wartet auf Interviewrunde 1 (DEC-001..003)`  
+**Datum:** `2026-12-01T18:17+01:00`  
+**Status:** `Phase 0 done · Phase 1–3 Kernbasis implementiert & verifiziert · Wave64 Tiled4 Kernel auf Galaxy A56 & exynova-kernels verifiziert · Bereit für Phase 4 (lokale Inferenz / Qwen3.5-4B / llama.cpp)`  
 **Repos:**
-- Haupt-SDK & Harness: `c:\Users\Win11 Pro\Projects\ExyNova` (`main`, Basis `5a48836`)
-- Öffentliches Kernel-SDK: `C:\Users\Win11 Pro\Projects\exynova-kernels` (`main`, `ba8956d`)
-- Lokale Companion-Projekte (gelesen, unverändert): `Harmonora` (`HarmonoraAI`), `TradeOra` (`127.0.0.1:8765`, `PAPER_ONLY` + MCP), `cc-commands`
+- Hauptprojekt: `c:\Users\Win11 Pro\Projects\ExyNova` (`main`)
+- Öffentliches Kernel-SDK: `C:\Users\Win11 Pro\Projects\exynova-kernels` (`main`)
 
-## Phase-0-Ergebnis & Verifikation
+---
 
-1. **Host & Kernel Tests:**
-   - `ctest --test-dir build-host -C Release --output-on-failure`: **`6/6 PASS`** (`0.15 s`)
-   - `exynova-kernels` `ctest --test-dir build-host -C Release`: **`3/3 PASS`** (`0.25 s`)
-   - `python -m unittest discover -s tests -p "test_*.py" -v`: **`7/7 PASS`** (`contracts/v1/` Schemas, `tasks.json`, Path-Traversal, Secret-Redaction, Duplicate-Fingerprint, `manual`/`hybrid`/`autonomous` Permissions)
-2. **CLI Ablation Upgrade & Live Hardware-Audit (`SM-A566B`, `Android 17`, `SDK 37`):**
-   - `tools/exynova_cli.cpp` unterstützt `--backend auto|cpu|gpu`, `--warmup`, `load_ms`, `ttft_ms`, `prefill_tok_s`, `decode_tok_s`, `peak_rss_mb` und `operator_placement`.
-   - `test_vulkan_compute` auf `SM-A566B`: **`Summary: 0 failure(s)`** (`Q4_0 MatVec 256x512 = 26.68 µs`, `Batch 3x = 69.41 µs`).
-   - Identische CPU-vs-GPU-Ablation (`.exynova/benchmarks/phase0_hardware_audit.json`, ΔTemp `0.0 °C`):
-     - `SmolLM2-135M Q4_0`: CPU Warm `7.56 tok/s` vs GPU Hybrid Warm `7.21 tok/s` (`0.954×` — Sync-Submit-Overhead überwiegt bei kleinen Matrizen).
-     - `Qwen2.5-0.5B Q4_0`: CPU Warm `2.19 tok/s` (`TTFT 9159.6 ms`) vs GPU Hybrid Warm **`5.18 tok/s` (`TTFT 3706.0 ms`)** -> **`2.365×` Decode-Speedup**, bit-identische Greedy-Ausgabe.
-3. **SSOT-Dokumente & Architektur-Verträge (`contracts/v1/`):**
-   - 7 Draft-2020-12 JSON-Schemas + `contract_validator.py` erstellt.
-   - SSOT-Matrix vollständig erstellt: `PROJECT_STATE.md`, `ARCHITECTURE.md`, `ROADMAP.md`, `FEATURE_MATRIX.md`, `HARDWARE_CAPABILITIES.md`, `BENCHMARKS.md`, `PROVIDER_MATRIX.md`, `COMPATIBILITY_MATRIX.md`, `SECURITY_MODEL.md`, `USER_PREFERENCES.md`, `DECISIONS.md`, `OPEN_QUESTIONS.md`, `CHANGELOG.md`.
+## 1. Schnelle Weiterarbeit für Claude Code, Codex & Freebuff
 
-## Nächster Schritt (Phase 1 Start)
+Egal welcher Agent oder welches CLI übernimmt — starte immer mit diesen Fakten & Prüfbefehlen (PowerShell, **NIEMALS** MSVC und NDK parallel bauen!):
 
-Sobald `DEC-001`, `DEC-002` und `DEC-003` bestätigt sind, startet **`TASK-001` (Phase 1 — Funktionierender Minimal-Harness `ExyNova Core`)**: 16-Schritte-Agent-Loop, Streaming, kontrollierte Coding-Tools (`read_file`, `list_files`, `search`, `patch_file`, `run_tests`), Checkpoints und End-to-End-Verifikation anhand einer echten Coding-Aufgabe.
-Details zu offenen Entscheidungen: [`.exynova/decisions/`](.exynova/decisions/) und [`OPEN_QUESTIONS.md`](OPEN_QUESTIONS.md).
+1. **Pflichtlektüre im Repo:** [`AGENTS.md`](AGENTS.md) -> [`PROJECT_STATE.md`](PROJECT_STATE.md) -> [`DECISIONS.md`](DECISIONS.md) -> [`.exynova/tasks.json`](.exynova/tasks.json).
+2. **Schnell-Gesundheitscheck:**
+   ```powershell
+   python apps/cli/exynova_cli.py doctor
+   python -m unittest discover -s tests -p "test_*.py" -v
+   cargo test --manifest-path harness/rust/Cargo.toml
+   ctest --test-dir build-host -C Release --output-on-failure
+   ctest --test-dir "C:\Users\Win11 Pro\Projects\exynova-kernels\build-host" -C Release --output-on-failure
+   ```
+3. **Modell-Katalog & Provider sofort prüfen (alle 16 registriert):**
+   ```powershell
+   python apps/cli/exynova_cli.py providers list
+   python apps/cli/exynova_cli.py providers fetch openrouter
+   python apps/cli/exynova_cli.py providers set-key <provider_id>   # verschlüsselt via Windows DPAPI in .exynova/secrets.dpapi.json
+   ```
+4. **Sicherheits- & Lizenzregeln (strikt):**
+   - Niemals Keys aus `~/.cc-providers`, `~/.bluesminds`, `~/.tradeora` oder `.env` lesen/loggen/committen.
+   - Niemals Header/Client-IDs spoofen (AgentRouter `401` bleibt ehrlich `BLOCKED`).
+   - Niemals ADB-Seriennummern, `.apk`, `.exyllm`, `.nnc`, `.secrets*` oder `harness/rust/target/` committen.
+   - Strikte **No-GPL/AGPL**-Regel.
+
+---
+
+## 2. Was in dieser Session verifiziert wurde
+
+- **Rust global:** `rustc 1.100.1`, `cargo 1.100.1`, `clippy`, `rustfmt` eingerichtet; `harness/rust/target/release/exynova-guard.exe` (`8/8 cargo test`, SHA-256 Parität).
+- **Phase 1–3 Software-Stack (`17/17` Python Unit/E2E/Provider Tests PASS):**
+  - `harness/`: 16-Schritte `ExyNovaAgent`, SQLite+FTS5, `PolicyEngine`, `ContextCompactor`, `symbol_lookup`, `AdaptiveRouter`.
+  - `providers/`: 16 Provider, DPAPI `CredentialStore`, OpenRouter PKCE `S256`, Live-`/models`-Abruf getestet (`openrouter` 469, `kilo` 461, `orcarouter` 214, `bazaarlink` 139, `huggingface` 98, `llm7` 87, `bynara` 47, `nvidia-nim` 30, `antigravity-cli` 20, `exynova-native` 6).
+  - `apps/node_bridge/exynova-mcp-server.mjs`: Node v24 MCP stdio Server (`0` npm deps).
+  - `api/server.py` & `apps/cli/exynova_cli.py`: Gehärteter `127.0.0.1` Control-Server (`401`/`403`/`413`/CSP) + einheitliches CLI.
+- **Galaxy A56 (`SM-A566B`) Vulkan Wave64 Kernel #13 (`matvec_q4_0_tiled4`):**
+  - `test_vulkan_compute`: **`0 failure(s)`** (`4096×1536` FFN **`2.79×`** faster `306.64 µs` vs `856.91 µs`; `256×512` `1.35×`; Vocab `1552.19 µs`).
+  - Auto-Dispatch sauber auf `M >= 1536` begrenzt; `Qwen2.5-0.5B Q4_0` GPU Hybrid `4.54 tok/s` (`2.142×` vs CPU `2.12 tok/s`, `TTFT 3930 ms vs 9560 ms`, `exact_match=true`).
+  - Kernel + Chart-Fix (`tools/generate_benchmark_charts.py` ohne Fake-Fallbacks) sauber in `exynova-kernels` synchronisiert (`3/3 ctest PASS`).
+
+---
+
+## 3. Offener nächster Schritt (Phase 4 & 5)
+
+- **Phase 4 (`TASK-004`):** `llama.cpp` / GGUF-Adapter in `inference/gguf/` anbinden, **Qwen3.5-4B** (Gated DeltaNet + Partial M-RoPE + Vision `mmproj`) testen und Vulkan Batched Prefill evaluieren (wartet ggf. auf `DEC-004` bezüglich GGUF-Downloadgröße / UI-Standardmodus).
+- **Phase 5 (`TASK-005`):** Legacy-Desktop (`windows/exynova_desktop.py`) & Android-App (`MainActivity.java`) über gehärtete `api/server.py` / Unified Core verbinden und SHA-256-Download-Prüfung + `skills/builtin_skills.json`-Vereinheitlichung umsetzen.

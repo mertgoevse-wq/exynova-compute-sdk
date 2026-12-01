@@ -152,12 +152,24 @@ def build_flappy_chart(report: dict) -> str:
 
 
 def build_llm_chart(report: dict) -> str:
-    npu = report.get("npu_dynamic", {})
-    llms = report.get("multi_llm", [
-        {"name": "TinyStories-15M Q4_0", "tok_s": 28.43, "note": "44.2 MB · 6L · Batched Vulkan", "col": "#10B981"},
-        {"name": "Qwen2.5-0.5B Q8_0", "tok_s": 5.71, "note": "789.8 MB · 24L · 3.0x Speedup", "col": "#00E5FF"},
-        {"name": "Qwen2.5-1.5B Q4_0", "tok_s": 2.85, "note": "1.48 GB · 28L · NPU+GPU Hybrid", "col": "#A78BFA"},
-    ])
+    npu = report.get("npu_dynamic")
+    llms = report.get("multi_llm")
+    if not isinstance(llms, list) or not llms or not isinstance(npu, dict):
+        return ""
+
+    required_npu_keys = (
+        "out_fnv1a_a",
+        "out_fnv1a_b",
+        "exec_a_ms",
+        "exec_b_ms",
+        "mean_abs_diff",
+        "outputs_differ",
+    )
+    if any(k not in npu for k in required_npu_keys):
+        return ""
+    for item in llms[:3]:
+        if not isinstance(item, dict) or "name" not in item or "tok_s" not in item:
+            return ""
 
     w, h = 880, 340
     lines = [
@@ -170,20 +182,24 @@ def build_llm_chart(report: dict) -> str:
         '<text x="28" y="57" fill="#94A3B8" font-family="Segoe UI, Arial, sans-serif" font-size="12">Batched QKV/FFN Vulkan MatVec + 1408 MiB Cache on Xclipse 540 + ENN /dev/vertex10</text>',
     ]
 
+    palette = ["#10B981", "#00E5FF", "#A78BFA"]
     cw, ch = 264, 145
     for idx, item in enumerate(llms[:3]):
         x = 28 + idx * (cw + 16)
         y = 78
-        col = item.get("col", "#00E5FF")
+        col = item.get("col", palette[idx % len(palette)])
+        note = str(item.get("note", ""))
         lines.append(f'<rect x="{x}" y="{y}" width="{cw}" height="{ch}" rx="12" fill="#0F172A" stroke="{col}" stroke-width="1.5"/>')
         lines.append(f'<text x="{x + 14}" y="{y + 28}" fill="#CBD5E1" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="bold">{_escape(str(item["name"]))}</text>')
         lines.append(f'<text x="{x + 14}" y="{y + 78}" fill="{col}" font-family="Consolas, monospace" font-size="27" font-weight="bold">{float(item["tok_s"]):.2f} tok/s</text>')
-        lines.append(f'<text x="{x + 14}" y="{y + 118}" fill="#94A3B8" font-family="Consolas, monospace" font-size="10.8">{_escape(str(item["note"]))}</text>')
+        lines.append(f'<text x="{x + 14}" y="{y + 118}" fill="#94A3B8" font-family="Consolas, monospace" font-size="10.8">{_escape(note)}</text>')
 
-    ha = str(npu.get("out_fnv1a_a", "3f9058db92cf6a68"))
-    hb = str(npu.get("out_fnv1a_b", "b4b8477a5f793400"))
-    ea = float(npu.get("exec_a_ms", 7.14))
-    eb = float(npu.get("exec_b_ms", 8.52))
+    ha = str(npu["out_fnv1a_a"])
+    hb = str(npu["out_fnv1a_b"])
+    ea = float(npu["exec_a_ms"])
+    eb = float(npu["exec_b_ms"])
+    mad = float(npu["mean_abs_diff"])
+    differs = str(npu["outputs_differ"])
     lines.append('<rect x="28" y="242" width="824" height="58" rx="10" fill="#0F172A" stroke="#F59E0B" stroke-width="1.4"/>')
     lines.append(
         f'<text x="42" y="266" fill="#F59E0B" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="bold">'
@@ -191,7 +207,7 @@ def build_llm_chart(report: dict) -> str:
     )
     lines.append(
         f'<text x="42" y="286" fill="#CBD5E1" font-family="Consolas, monospace" font-size="11">'
-        f'mean_abs_diff={float(npu.get("mean_abs_diff", 0.002)):.4f} | outputs_differ={str(npu.get("outputs_differ", True))} | 5/5 Sister/Rose .nnc &amp; ENNC v211 ADD OK</text>'
+        f'mean_abs_diff={mad:.4f} | outputs_differ={differs} | 5/5 Sister/Rose .nnc &amp; ENNC v211 ADD OK</text>'
     )
     lines.append(
         f'<text x="28" y="{h - 14}" fill="#64748B" font-family="Segoe UI, Arial, sans-serif" font-size="11">'
