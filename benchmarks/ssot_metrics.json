@@ -28,7 +28,9 @@
       "output_size": "621.46 MiB",
       "parameters": 494032768,
       "content_sha256": null,
-      "file_sha256": null
+      "file_sha256": null,
+      "content_sha256_prefix": "1c0acb4…fe2a9",
+      "file_sha256_prefix": "94f4e5f4…66078"
     },
     {
       "model_key": "qwen2.5-1.5b",
@@ -37,7 +39,9 @@
       "output_size": "1.44 GiB",
       "parameters": 1543714304,
       "content_sha256": null,
-      "file_sha256": null
+      "file_sha256": null,
+      "content_sha256_prefix": "2ebbdbec…276de",
+      "file_sha256_prefix": "e5eece2e…3a054"
     },
     {
       "model_key": "qwen2.5-3b",
@@ -46,7 +50,9 @@
       "output_size": "2.52 GiB",
       "parameters": 3085938688,
       "content_sha256": null,
-      "file_sha256": null
+      "file_sha256": null,
+      "content_sha256_prefix": "d3ccd178…f0a05",
+      "file_sha256_prefix": "f7ebb9de…c7a4cba"
     },
     {
       "model_key": "qwen2.5-7b",
@@ -233,7 +239,8 @@
       "exit_code": null,
       "mmap": true,
       "note": "mmap RSS was ~1.38 GiB vs the 4.95 GiB heap peak, but on-demand paging made the run disk-bound and it produced no token in 42 minutes. Not a completed run.",
-      "evidence": "local_artifacts/evidence/qwen25_7b_a56_cpu_mmap_4tok.json"
+      "evidence": "local_artifacts/evidence/qwen25_7b_a56_cpu_mmap_4tok.json",
+      "telemetry": "local_artifacts/evidence/qwen25_7b_a56_cpu_mmap_4tok.telemetry.json"
     },
     {
       "id": "qwen2.5-7b-a56-gpu-4tok",
@@ -257,7 +264,7 @@
       "exit_code": 255,
       "note": "First attempt: no JSON output, empty stdout/stderr, exit 255. Second attempt (2026-12-02): 45 min with ~0.9 GiB RSS and repeated I/O blocks without any output. Not a GPU success.",
       "evidence": "local_artifacts/evidence/qwen7b_a56_gpu.json",
-      "retry_telemetry": "local_artifacts/evidence/qwen25_7b_a56_gpu_4tok.telemetry.json"
+      "telemetry": "local_artifacts/evidence/qwen25_7b_a56_gpu_4tok.telemetry.json"
     },
     {
       "id": "qwen2.5-0.5b-a56-gpu-4tok",
@@ -476,10 +483,30 @@
     "blocker": "BLK-05",
     "enn_version": "2.3.30",
     "sister_probe": [
-      {"model": "SRIB_HumanSegVideoLite_INT8_V101_ex8845_enn225k", "tag": "A55 sister - segmentation", "open_ms": 13.04, "exec_ms": 6.34},
-      {"model": "SRIB_SID_INT16_V018_ex8845_enn200b", "tag": "A55 sister - depth/saliency", "open_ms": 76.66, "exec_ms": 56.38},
-      {"model": "SRIBMidas_aiDEBLUR_V140_INT16_rose", "tag": "Rose - deblur", "open_ms": null, "exec_ms": 140.22},
-      {"model": "SRIBMidas_aiUPSCALER_2X_V210_FP16_rose", "tag": "Rose - super resolution", "open_ms": 53.9, "exec_ms": 182.96}
+      {
+        "model": "SRIB_HumanSegVideoLite_INT8_V101_ex8845_enn225k",
+        "tag": "A55 sister - segmentation",
+        "open_ms": 13.04,
+        "exec_ms": 6.34
+      },
+      {
+        "model": "SRIB_SID_INT16_V018_ex8845_enn200b",
+        "tag": "A55 sister - depth/saliency",
+        "open_ms": 76.66,
+        "exec_ms": 56.38
+      },
+      {
+        "model": "SRIBMidas_aiDEBLUR_V140_INT16_rose",
+        "tag": "Rose - deblur",
+        "open_ms": null,
+        "exec_ms": 140.22
+      },
+      {
+        "model": "SRIBMidas_aiUPSCALER_2X_V210_FP16_rose",
+        "tag": "Rose - super resolution",
+        "open_ms": 53.9,
+        "exec_ms": 182.96
+      }
     ],
     "dynamic_run": {
       "model": "/system/cameradata/portrait_data/SRIB_HumanSegVideoLite_INT8_V101_ex8845_enn225k.nnc",

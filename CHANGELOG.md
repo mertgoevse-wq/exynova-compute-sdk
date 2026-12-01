@@ -20,7 +20,7 @@
 - **Qwen2.5-0.5B A56:** neueste 32-Token-Läufe GPU **6,36 tok/s**, CPU **1,83 tok/s** → **3,5×**; 737 MiB RSS. Frühere Läufe: 4,65–5,10/2,12–2,14.
 - **Qwen2.5-1.5B A56:** neueste 32-Token-Läufe GPU **2,70 tok/s**, CPU **0,76 tok/s** → **3,6×**; 1,63 GiB RSS. Frühere Läufe: 3,25–3,49/0,70. Text kohärent.
 - **Qwen2.5-3B A56:** neueste 32-Token-Läufe GPU **1,67 tok/s**, CPU **0,35 tok/s** → **4,8×**; 2,72 GB RSS. Frühere GPU-Läufe: 0,84 kalt/1,65 warm.
-- **Tests:** Python **89/89** (29 Compiler inkl. K-Quants/Orientierung/Sharding, 8 Multi-Provider, 11 SSOT/Controller), CTest **7/7**, öffentliches NPU-Repo **5/5**, `sync_benchmark_docs.py --check` grün.
+- **Tests:** Python **91/91** (29 Compiler inkl. K-Quants/Orientierung/Sharding, 8 Multi-Provider, 11 SSOT/Controller), CTest **7/7**, öffentliches NPU-Repo **5/5**, `sync_benchmark_docs.py --check` grün.
 - **NPU:** Bildmodell im APK-Kontext real (`NPU 12,2 ms, 0,8× vs CPU` im älteren UI-Lauf; aktueller `live_report.json`: `6,46–7,44 ms` NPU vs. `6,48–7,60 ms` CPU); Shell bleibt SELinux-blockiert; LiteCore 1.2 unterstützt S5E8855 nicht. LLM-Lowering bleibt `blocked`, ohne Fake-Erfolg.
 
 ## Phase 3.5 — `exynova-compile` & Single-File `.exyllm v4` (`2026-12-01`)

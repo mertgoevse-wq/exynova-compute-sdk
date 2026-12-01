@@ -175,6 +175,8 @@ flowchart LR
 
 ---
 
+<a id="démarrage-rapide"></a>
+
 ## Démarrage rapide (Windows 11 + Galaxy A56)
 
 ```powershell

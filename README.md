@@ -101,7 +101,12 @@ under `local_artifacts/evidence/` are the truth. **7B** was merged from two GGUF
 shards and executed on the host (0.14 tok/s, 5.66 GB RSS) as well as on the A56 CPU
 (0.07 tok/s, 4.95 GB RSS). The A56 GPU load attempt ended with exit 255 and no
 output and is **not** counted as a GPU success; the cause is not isolated, and the
-A56 had only ~2.5 GB free RAM at an earlier attempt with a 5.4 GB model size.
+A56 had only ~2.5 GB free RAM at an earlier attempt with a 5.4 GB model size. A
+second GPU retry (45 min, `VmRSS ≈ 0.9 GiB`, repeatedly I/O-blocked, no output)
+and a mmap CPU run (42 min, `VmRSS ≈ 1.38 GiB` instead of the 4.95 GB heap peak,
+still no token) are documented as telemetry in
+`local_artifacts/evidence/*.telemetry.json`; both were terminated and are **not**
+counted as completed runs.
 
 The `SHA-256` values above are **content digests** over all bytes before the
 trailing 32-byte digest. The real file hash is printed by
@@ -167,6 +172,8 @@ flowchart LR
 | **Host test suite (`ctest`)** | `CMakeLists.txt` | `Host tested` | **7/7** test suites passed + desktop self-test (`PASS`, `63.98 tok/s` TinyStories-15M on host CPU) |
 
 ---
+
+<a id="quickstart"></a>
 
 ## Quickstart (Windows 11 + Galaxy A56)
 

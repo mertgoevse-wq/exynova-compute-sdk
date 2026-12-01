@@ -104,6 +104,57 @@ class SsotTest(unittest.TestCase):
         self.assertGreater(checked, 0)
         self.assertEqual(missing_evidence(self.ssot, ROOT), [])
 
+    def test_lost_failed_run_is_rejected(self) -> None:
+        """An empty evidence JSON alone must not prove a failed run."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "evidence").mkdir()
+            rel = Path("evidence/lost.json")
+            (root / rel).write_text("", encoding="utf-8")
+            entry = next(
+                e for e in self.ssot["runtime_measurements"] if e.get("status") == "failed"
+            )
+            doc = {
+                "runtime_measurements": [
+                    {
+                        **entry,
+                        "evidence": rel.as_posix(),
+                        "exit_code": None,
+                        "telemetry": "evidence/missing-telemetry.json",
+                    }
+                ]
+            }
+            problems, checked = verify_evidence(doc, root, evidence_dir=Path("evidence"))
+            self.assertEqual(checked, 1)
+            self.assertTrue(any("telemetry" in p for p in problems), msg=problems)
+
+    def test_tampered_telemetry_is_detected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "evidence").mkdir()
+            rel = Path("evidence/lost.json")
+            (root / rel).write_text("", encoding="utf-8")
+            telemetry = Path("evidence/lost.telemetry.json")
+            (root / telemetry).write_text(
+                json.dumps({"ok": True, "tokens_generated": 4}), encoding="utf-8"
+            )
+            entry = next(
+                e for e in self.ssot["runtime_measurements"] if e.get("status") == "failed"
+            )
+            doc = {
+                "runtime_measurements": [
+                    {
+                        **entry,
+                        "evidence": rel.as_posix(),
+                        "exit_code": None,
+                        "telemetry": telemetry.as_posix(),
+                    }
+                ]
+            }
+            problems, _ = verify_evidence(doc, root, evidence_dir=Path("evidence"))
+            self.assertTrue(any("ok=false" in p for p in problems), msg=problems)
+            self.assertTrue(any("token" in p for p in problems), msg=problems)
+
     def test_tampered_evidence_is_detected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

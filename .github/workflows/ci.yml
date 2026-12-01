@@ -43,6 +43,21 @@ jobs:
       - name: Run CTest
         run: ctest --test-dir build-host -C Release --output-on-failure
 
+  python-tests:
+    name: Python Tests & Benchmark SSOT (Ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: python -m pip install numpy
+      - name: Run Python test suite
+        run: python -m unittest discover -s tests -p "test_*.py"
+      - name: Check benchmark SSOT and docs
+        run: python tools/sync_benchmark_docs.py --check
+
   android-arm64-cross-build:
     name: Android ARM64 Cross-Build (NDK r27)
     runs-on: ubuntu-latest

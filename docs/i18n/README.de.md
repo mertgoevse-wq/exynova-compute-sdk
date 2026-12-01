@@ -171,6 +171,8 @@ flowchart LR
 
 ---
 
+<a id="schnellstart"></a>
+
 ## Schnellstart (Windows 11 + Galaxy A56)
 
 ```powershell

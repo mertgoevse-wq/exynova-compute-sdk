@@ -95,7 +95,6 @@ LOCALE = {
         "tokens": "Tok.",
         "not_verified": "nicht verifiziert (Exit 255)",
         "missing": "—",
-        "failed": "fehlgeschlagen",
     },
     "en": {
         "model": "Model",
@@ -107,7 +106,6 @@ LOCALE = {
         "tokens": "tokens",
         "not_verified": "not verified (exit 255)",
         "missing": "—",
-        "failed": "failed",
     },
 }
 
@@ -176,6 +174,8 @@ def validate_ssot(ssot: dict[str, Any]) -> list[str]:
             problems.append(f"{rid}: failed run must not claim decode_tok_s")
         if failed and not isinstance(entry.get("token_budget"), int):
             problems.append(f"{rid}: failed run needs the requested token_budget")
+        if failed and not entry.get("telemetry"):
+            problems.append(f"{rid}: failed run needs a telemetry file, not just an empty JSON")
         if not failed:
             for field in ("load_ms", "ttft_ms", "decode_tok_s", "peak_rss_mb"):
                 if not isinstance(entry.get(field), (int, float)):
@@ -366,7 +366,6 @@ def verify_evidence(
     """
     problems: list[str] = []
     checked = 0
-    base = root / evidence_dir
     for entry in ssot["runtime_measurements"]:
         rel = entry.get("evidence")
         if not rel:
@@ -376,15 +375,38 @@ def verify_evidence(
             continue
         checked += 1
         if entry.get("status") == "failed":
-            # A failed run has no JSON body; its exit code file is the evidence.
+            # A failed run has no JSON body. Its evidence is the exit-code file
+            # and/or the telemetry file; an empty JSON alone proves nothing.
             exit_path = path.with_suffix(".exit")
             code = entry.get("exit_code")
-            if exit_path.is_file():
-                recorded = exit_path.read_text(encoding="utf-8").strip()
-                if code is not None and recorded != str(code):
-                    problems.append(f"{rel}: exit {recorded!r} != SSOT {code!r}")
-            elif path.stat().st_size:
+            telemetry = entry.get("telemetry")
+            telemetry_path = root / telemetry if telemetry else None
+            has_exit = exit_path.is_file()
+            has_telemetry = bool(telemetry_path and telemetry_path.is_file())
+            if path.stat().st_size:
                 problems.append(f"{rel}: failed run unexpectedly has a JSON body")
+            if code is not None:
+                if not has_exit:
+                    problems.append(f"{rel}: exit code {code} is claimed but {exit_path.name} is missing")
+                else:
+                    recorded = exit_path.read_text(encoding="utf-8").strip()
+                    if recorded != str(code):
+                        problems.append(f"{rel}: exit {recorded!r} != SSOT {code!r}")
+            if not has_telemetry:
+                problems.append(
+                    f"{rel}: failed run has neither an exit-code nor a telemetry file; "
+                    "a lost run must not pass silently"
+                )
+            if has_telemetry and telemetry_path is not None:
+                try:
+                    record = json.loads(telemetry_path.read_text(encoding="utf-8"))
+                except json.JSONDecodeError as exc:
+                    problems.append(f"{telemetry}: invalid JSON ({exc})")
+                    continue
+                if record.get("ok") is not False:
+                    problems.append(f"{telemetry}: a failed run must record ok=false")
+                if record.get("tokens_generated") not in (None, 0):
+                    problems.append(f"{telemetry}: failed run must not claim generated tokens")
             continue
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
@@ -406,11 +428,12 @@ def verify_evidence(
 
 
 def missing_evidence(ssot: dict[str, Any], root: Path = ROOT) -> list[str]:
-    return [
-        entry["id"]
-        for entry in ssot["runtime_measurements"]
-        if entry.get("evidence") and not (root / entry["evidence"]).is_file()
-    ]
+    missing: list[str] = []
+    for entry in ssot["runtime_measurements"]:
+        paths = [p for p in (entry.get("evidence"), entry.get("telemetry")) if p]
+        if paths and not all((root / p).is_file() for p in paths):
+            missing.append(entry["id"])
+    return missing
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -441,15 +464,20 @@ def main(argv: list[str] | None = None) -> int:
             problems.extend(f"missing evidence file for {rid}" for rid in missing)
         elif missing:
             print(
-                f"note: {len(missing)} evidence file(s) not present locally; "
-                "docs were still checked against the SSOT",
+                f"note: {len(missing)} evidence/telemetry file(s) not present locally; "
+                "the SSOT and docs were still checked. Use --require-evidence to fail instead.",
+                file=sys.stderr,
+            )
+        elif checked == 0:
+            print(
+                "note: no local evidence directory; only the SSOT and docs were checked",
                 file=sys.stderr,
             )
         if problems:
             for problem in problems:
                 print(f"drift: {problem}", file=sys.stderr)
             return 1
-        print(f"ok: SSOT, docs and {checked} evidence file(s) agree")
+        print(f"ok: SSOT, docs and {checked} evidence/telemetry file(s) agree")
         return 0
     except SsotError as exc:
         print(f"error: {exc}", file=sys.stderr)

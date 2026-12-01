@@ -52,7 +52,7 @@
 
 ## 4. Test-Nachweise (alle nach dem letzten Edit ausgeführt)
 
-- `python -m unittest discover -s tests -p "test_*.py"`: **`89/89 PASS`** (inkl. 29 Compiler-Tests: HF, GGUF-F32/Q4_0/Q4_K/Q6_K/Q5_0, Sharding, Orientierung, Repack, CPU-/GPU-Plan, NPU; 6 Multi-Provider-Tests; 11 SSOT-/Controller-Tests)
+- `python -m unittest discover -s tests -p "test_*.py"`: **`91/91 PASS`** (inkl. 29 Compiler-Tests: HF, GGUF-F32/Q4_0/Q4_K/Q6_K/Q5_0, Sharding, Orientierung, Repack, CPU-/GPU-Plan, NPU; 6 Multi-Provider-Tests; 11 SSOT-/Controller-Tests)
 - `python tools/sync_benchmark_docs.py --check`: **grün** — SSOT, alle 7 Docs-Tabellen (README + 5 i18n + BENCHMARKS) und 15 Evidenzdateien stimmen überein
 - Standalone-NPU-Repo: **`5/5 PASS`** (`local_artifacts/exynova-npu-repo`, öffentlich)
 - `cargo test --manifest-path harness/rust/Cargo.toml`: **`8/8 PASS`**
@@ -63,7 +63,7 @@
 
 ## 5. Nächste Schritte
 
-1. **Skalierung:** Qwen2.5-7B ist kompiliert, auf Host und A56-CPU gelaufen; A56-GPU ist nicht verifiziert (Exit 255, kein Output); die Ursache ist nicht isoliert, Speicherdruck ist plausibel, aber nicht bewiesen. Als Nächstes: file-backed CORE-Emitter und GPU-Speicherpfad (mmap/Streaming) prüfen.
+1. **Skalierung:** Qwen2.5-7B ist kompiliert, auf Host und A56-CPU gelaufen (Heap); A56-GPU ist nicht verifiziert. Zwei Versuche vom 2026-12-02 belegen den Speicherblocker: GPU 45 min ohne Output (`VmRSS≈0,9 GiB`, I/O-blockiert), mmap-CPU 42 min ohne Token (`VmRSS≈1,38 GiB` vs. 4,95 GiB Heap). Als Nächstes: file-backed CORE-Emitter, damit die Gewichte pro Token nicht erneut durch den Page-Cache müssen; erst danach GPU/mmap erneut messen.
 2. **NPU-Track:** App-Kontext ist für Bildmodelle verifiziert; ein NCP-v26-Emitter bleibt ohne Vendor-Compiler blockiert. Nächster sinnvoller Schritt ist ein lizenzierter `nncontainer-gen`-Lauf, dessen Ausgabe der öffentliche Inspector prüft.
 3. **Phase 4:** Multi-Provider-Router an echte Cloud-/Lokal-Adapter anschließen; die Callable-Schicht und Fehlerisolierung stehen, Provider-Streaming/Retry ist noch nicht verdrahtet.
 4. **Phase 5:** Android/Windows-UI auf v4-Compiler, K-Quant-Downloads und Multi-Provider-Status umstellen.
