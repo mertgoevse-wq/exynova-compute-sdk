@@ -1,10 +1,11 @@
 """Execution planning: op -> backend/kernel placement and NPU segment packaging.
 
-The plan is compiled from the IR, not guessed: it records the backend and kernel
-for every node, groups contiguous nodes into segments, counts FLOPs, and records
-the exact NPU status with its evidence.  The runtime executes the same kernels
-the plan names (the plan is stored in the container and reported by
-``exynova_cli package``).
+The plan is compiled from the IR, not guessed: it records the backend and the
+runtime kernel entry point for every node, groups contiguous nodes into
+segments, counts weight-matvec FLOPs, and records the exact NPU status with its
+evidence.  Kernel names and thresholds mirror ``LlmEngine``/Vulkan dispatch
+(e.g. Q4_0 uses Wave64 tiling only for output width ``M >= 1536``); the plan is
+stored in the container and reported by ``exynova_cli package``.
 """
 
 from __future__ import annotations
@@ -16,6 +17,9 @@ from pathlib import Path
 
 from .ir import Graph, Op
 from .quant import QuantKind
+
+# Quantizations the Vulkan backend has a real matvec kernel for.
+GPU_QUANTS = frozenset({QuantKind.Q4_0, QuantKind.Q8_0, QuantKind.F16})
 
 BACKEND_ENUM = {
     "CPU_REFERENCE": 0,
@@ -184,15 +188,26 @@ def _node_quant(graph: Graph, node) -> QuantKind | None:
     return None
 
 
-def _kernel_for(node, quant: QuantKind | None) -> str:
-    if node.op in (Op.LINEAR, Op.EMBED, Op.LM_HEAD) or node.op is Op.SWIGLU:
-        if quant is QuantKind.Q4_0:
-            return "matvec_q4_0_tiled4"
-        if quant is QuantKind.Q8_0:
-            return "matvec_q8_0_2d"
-        if quant is QuantKind.F16:
-            return "matvec_f16"
-        return "matmul_f32"
+def _matvec_kernel(quant: QuantKind | None, rows: int, *, fused: bool = False) -> str:
+    """Name the kernel the runtime actually dispatches for this matvec."""
+    if quant is QuantKind.Q4_0:
+        if fused:
+            return "matvec_q4_0_batch"
+        return "matvec_q4_0_tiled4" if rows >= 1536 else "matvec_q4_0"
+    if quant is QuantKind.Q8_0:
+        return "matvec_q8_0_batch" if fused else "matvec_q8_0"
+    if quant is QuantKind.F16:
+        # The engine has a scalar F16 kernel only; gate/up are two launches.
+        return "matvec_f16"
+    return "matmul_f32_cpu"
+
+
+def _kernel_for(graph: Graph, node, quant: QuantKind | None) -> str:
+    if node.op is Op.EMBED:
+        return "embed_lookup_f16" if quant is QuantKind.F16 else "embed_lookup_f32"
+    if node.op in (Op.LINEAR, Op.LM_HEAD, Op.SWIGLU):
+        rows = graph.tensors[node.outputs[0]].shape[-1]
+        return _matvec_kernel(quant, rows, fused=node.op is Op.SWIGLU)
     return {
         Op.RMSNORM: "rmsnorm_cpu_f32",
         Op.ROPE: "rope_neox_cpu_f32",
@@ -247,15 +262,16 @@ def partition(
 
     backends: list[str] = []
     for node in graph.nodes:
+        quant = _node_quant(graph, node) or quant_body
         is_matvec = node.op in (Op.LINEAR, Op.SWIGLU, Op.LM_HEAD, Op.EMBED)
-        backend = "GPU_VULKAN" if (is_matvec and gpu_ok) else "CPU_NEON"
-        if node.op is Op.EMBED:
-            backend = "CPU_NEON"  # embedding lookup is a table read, not a matvec
-        if node.op is Op.LM_HEAD:
-            backend = "GPU_VULKAN" if gpu_ok else "CPU_NEON"
+        # F32 has no Vulkan matvec kernel in this runtime; never claim GPU for it.
+        gpu_capable = is_matvec and quant in GPU_QUANTS and node.op is not Op.EMBED
+        backend = "GPU_VULKAN" if (gpu_ok and gpu_capable) else "CPU_NEON"
         node.backend = backend
-        node.kernel = _kernel_for(node, _node_quant(graph, node) or quant_body)
+        node.kernel = _kernel_for(graph, node, quant)
         plan.kernels.append(node.kernel)
+        if node.op is Op.SWIGLU:
+            plan.kernels.append("silu_f32" if backend == "GPU_VULKAN" else "silu_mul_cpu_f32")
         backends.append(backend)
 
     start = 0
@@ -291,6 +307,8 @@ def load_npu_segments(directory: str | Path) -> list[NpuSegment]:
     entries = data.get("segments", [])
     if not isinstance(entries, list):
         raise ValueError("npu_segments.json: 'segments' must be a list")
+    if len(entries) > 10:
+        raise ValueError("at most 10 NPU segments can be packaged (sections NPU0..NPU9)")
     out: list[NpuSegment] = []
     for entry in entries:
         if not isinstance(entry, dict) or "file" not in entry:

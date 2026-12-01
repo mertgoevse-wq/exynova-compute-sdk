@@ -1,9 +1,9 @@
-"""Compiler tests: HF -> IR -> plan -> single-file v4, integrity, parity, NPU packaging.
+"""Compiler tests: HF/GGUF -> IR -> plan -> single-file v4, parity, NPU packaging.
 
-The parity test is deliberately cross-language: the container is produced by the
-Python compiler, executed by the C++ runtime, and compared against an independent
-numpy reference.  If the C++ binary is absent the test skips with a reason (it
-never silently passes).
+The parity tests are deliberately cross-language: the container is produced by
+the Python compiler, executed by the C++ runtime, and compared against an
+independent numpy reference.  If the C++ binary is absent the test skips with a
+reason (it never silently passes).
 """
 
 from __future__ import annotations
@@ -27,12 +27,24 @@ if str(ROOT) not in sys.path:
 from compiler.exynova_compile.container import read_container  # noqa: E402
 from compiler.exynova_compile.core_reader import read_core  # noqa: E402
 from compiler.exynova_compile.frontends.gguf import FrontendError, dequant_ggml  # noqa: E402
-from compiler.exynova_compile.pipeline import CompileError, compile_model  # noqa: E402
-from compiler.exynova_compile.quant import QuantKind, dequantize_q4_0, quantize_q4_0  # noqa: E402
+from compiler.exynova_compile.frontends.hf import load_hf  # noqa: E402
+from compiler.exynova_compile.pipeline import CompileError, compile_model, repack_v3  # noqa: E402
+from compiler.exynova_compile.quant import (  # noqa: E402
+    QuantKind,
+    QuantPolicy,
+    dequantize_q4_0,
+    quantize_q4_0,
+)
 from compiler.exynova_compile.reference import greedy_generate  # noqa: E402
+from compiler.exynova_compile.spec import build_core_stream  # noqa: E402
 from compiler.exynova_compile.tokenizer import from_hf_tokenizer_json  # noqa: E402
+from inference.gguf.gguf_parser import build_minimal_gguf_bytes  # noqa: E402
 
 VOCAB, DIM, HIDDEN, LAYERS, HEADS, KV_HEADS, SEQ = 128, 64, 128, 2, 4, 2, 64
+
+# 2 layers * (q/k/v/o 24576 + ffn 49152) + lm_head 16384 + attention 2*256
+EXPECTED_FLOPS = 164352
+EXPECTED_PARAMETERS = 90432
 
 
 def _write_safetensors(path: Path, tensors: dict[str, np.ndarray]) -> None:
@@ -57,14 +69,15 @@ def _write_safetensors(path: Path, tensors: dict[str, np.ndarray]) -> None:
             f.write(blob)
 
 
-def build_tiny_hf(directory: Path, seed: int = 1234) -> Path:
+def build_tiny_hf(directory: Path, seed: int = 1234, *, tie: bool = False, include_head: bool = True) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(seed)
     weights = {
         "model.embed_tokens.weight": rng.normal(0, 0.05, (VOCAB, DIM)),
         "model.norm.weight": np.ones(DIM, dtype=np.float32),
-        "lm_head.weight": rng.normal(0, 0.05, (VOCAB, DIM)),
     }
+    if include_head:
+        weights["lm_head.weight"] = rng.normal(0, 0.05, (VOCAB, DIM))
     kv_dim = KV_HEADS * (DIM // HEADS)
     for layer in range(LAYERS):
         p = f"model.layers.{layer}"
@@ -94,7 +107,7 @@ def build_tiny_hf(directory: Path, seed: int = 1234) -> Path:
                 "hidden_act": "silu",
                 "bos_token_id": 1,
                 "eos_token_id": 2,
-                "tie_word_embeddings": False,
+                "tie_word_embeddings": tie,
             }
         )
     )
@@ -106,6 +119,49 @@ def build_tiny_hf(directory: Path, seed: int = 1234) -> Path:
     return directory
 
 
+def build_tiny_gguf(path: Path, hf_dir: Path) -> Path:
+    """Encode the tiny HF weights as a GGUF v3 file (F32, tied output head)."""
+    model = load_hf(hf_dir)
+    tensors = []
+    for canonical in sorted(model.source.names()):
+        if canonical == "output.weight":
+            continue  # tied to the embedding
+        if canonical == "tok_embeddings.weight":
+            gguf_name = "token_embd.weight"
+        else:
+            gguf_name = canonical
+        arr = model.source.load(canonical)
+        dims = tuple(reversed(arr.shape))
+        flat = np.ascontiguousarray(arr.T if arr.ndim == 2 else arr, dtype="<f4")
+        tensors.append(
+            {
+                "name": gguf_name,
+                "dims": dims,
+                "ggml_type": 0,  # GGML_F32
+                "data": flat.tobytes(),
+            }
+        )
+    tokens = [f"<{i}>" for i in range(VOCAB)]
+    kv = {
+        "general.name": "tiny-gguf",
+        "llama.embedding_length": DIM,
+        "llama.block_count": LAYERS,
+        "llama.attention.head_count": HEADS,
+        "llama.attention.head_count_kv": KV_HEADS,
+        "llama.feed_forward_length": HIDDEN,
+        "llama.context_length": SEQ,
+        "llama.attention.layer_norm_rms_epsilon": 1e-5,
+        "llama.rope.freq_base": 10000.0,
+        "tokenizer.ggml.model": "gpt2",
+        "tokenizer.ggml.tokens": tokens,
+        "tokenizer.ggml.scores": [0.0] * VOCAB,
+        "tokenizer.ggml.bos_token_id": 0,
+        "tokenizer.ggml.eos_token_id": 2,
+    }
+    path.write_bytes(build_minimal_gguf_bytes("llama", kv, tensors=tensors))
+    return path
+
+
 def find_cli() -> Path | None:
     for candidate in (
         ROOT / "build-host" / "Release" / "exynova_cli.exe",
@@ -115,6 +171,21 @@ def find_cli() -> Path | None:
         if candidate.is_file():
             return candidate
     return None
+
+
+def cpp_token_ids(cli: Path, model: Path, ids: str, count: int) -> list[int]:
+    proc = subprocess.run(
+        [str(cli), "llm", str(model), "--token-ids", ids, str(count), "--backend", "cpu", "--json"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if proc.returncode != 0:
+        raise AssertionError(proc.stderr or proc.stdout)
+    payload = json.loads(proc.stdout.strip().splitlines()[-1])
+    if not payload.get("ok"):
+        raise AssertionError(payload)
+    return payload["token_ids"]
 
 
 class CompilerTest(unittest.TestCase):
@@ -137,8 +208,8 @@ class CompilerTest(unittest.TestCase):
         self.assertEqual(info.manifest["quant"]["embedding"], "f16")
         self.assertEqual(info.manifest["quant"]["lm_head"], "q8_0")
         self.assertEqual(info.manifest["model"]["layers"], LAYERS)
-        self.assertEqual(self.result.graph.nodes[0].op.value if self.result.graph.nodes else "", "embed")
-        self.assertGreater(len(self.result.graph.nodes), 0)
+        self.assertEqual(info.manifest["model"]["parameters"], EXPECTED_PARAMETERS)
+        self.assertEqual(self.result.graph.nodes[0].op.value, "embed")
         names = [s.name for s in info.sections]
         self.assertEqual(names[-1], "CORE")
         self.assertIn("TOK", names)
@@ -152,6 +223,19 @@ class CompilerTest(unittest.TestCase):
         self.assertEqual(core.config.vocab_size, VOCAB)
         self.assertEqual(core.config.n_layers, LAYERS)
         self.assertEqual(core.config.quant, QuantKind.Q4_0)
+
+    def test_plan_flops_and_kernels_are_truthful(self) -> None:
+        plan = self.result.manifest["plan"]
+        self.assertEqual(self.result.graph.summary()["per_token_flops"], EXPECTED_FLOPS)
+        self.assertEqual(plan["total_flops_per_token"], EXPECTED_FLOPS)
+        self.assertEqual(sum(seg["flops"] for seg in plan["segments"]), EXPECTED_FLOPS)
+        kernels = set(plan["kernels"])
+        # Tiny output widths (< 1536) must use the generic kernel, not Tiled4.
+        self.assertIn("matvec_q4_0", kernels)
+        self.assertNotIn("matvec_q4_0_tiled4", kernels)
+        self.assertIn("matvec_q4_0_batch", kernels)  # fused SwiGLU gate/up
+        self.assertIn("matvec_q8_0", kernels)  # output head
+        self.assertFalse({"matvec_q8_0_2d", "matmul_f32"} & kernels)
 
     def test_npu_status_is_explicit_not_faked(self) -> None:
         plan = self.result.manifest["plan"]
@@ -221,6 +305,20 @@ class CompilerTest(unittest.TestCase):
         with self.assertRaises(CompileError):
             compile_model(self.source, self.tmp / "no_npu.exyllm", quant="q4_0", npu="require")
 
+    def test_npu_off_does_not_embed_payloads(self) -> None:
+        npu_dir = self.tmp / "npu_off"
+        npu_dir.mkdir(exist_ok=True)
+        (npu_dir / "seg.nnc").write_bytes(b"\x00\x00\x00\x00ENNC" + b"\x00" * 32)
+        (npu_dir / "npu_segments.json").write_text(
+            json.dumps({"segments": [{"name": "seg", "file": "seg.nnc"}]})
+        )
+        out = self.tmp / "npu_off.exyllm"
+        result = compile_model(self.source, out, quant="q4_0", npu_dir=npu_dir, npu="off")
+        info = read_container(out)
+        self.assertIsNone(info.section("NPU0"))
+        self.assertEqual(result.manifest["plan"]["npu"]["status"], "none")
+        self.assertEqual(result.manifest["plan"]["npu"]["packaged_segments"], [])
+
     def test_tampering_is_detected(self) -> None:
         copy = self.tmp / "tampered.exyllm"
         shutil.copyfile(self.model, copy)
@@ -230,6 +328,69 @@ class CompilerTest(unittest.TestCase):
         info = read_container(copy, verify=True)
         self.assertFalse(info.verified)
         self.assertTrue(any("SHA-256" in p or "CRC32" in p for p in info.problems))
+
+    def test_tied_head_is_explicit_and_counted_once(self) -> None:
+        tied_dir = build_tiny_hf(self.tmp / "tied_hf", tie=True, include_head=False)
+        out = self.tmp / "tied.exyllm"
+        result = compile_model(tied_dir, out, quant="q4_0")
+        self.assertTrue(result.spec.tie_embeddings)
+        self.assertEqual(result.manifest["model"]["parameters"], EXPECTED_PARAMETERS - VOCAB * DIM)
+        self.assertIn("tied", " ".join(result.manifest["model"]["notes"]))
+
+    def test_untied_missing_head_is_rejected(self) -> None:
+        broken = build_tiny_hf(self.tmp / "broken_hf", tie=False, include_head=False)
+        with self.assertRaises(FrontendError):
+            load_hf(broken)
+
+    def test_repack_uses_actual_v3_quantization(self) -> None:
+        hf = load_hf(self.source)
+        v3_policy = QuantPolicy(
+            body=QuantKind.Q4_0,
+            embedding=QuantKind.F32,
+            lm_head=QuantKind.Q4_0,
+            norms=QuantKind.F32,
+        )
+        core, _stats = build_core_stream(hf.spec, hf.source, v3_policy)
+        v3_path = self.tmp / "tiny_v3.exyllm"
+        v3_path.write_bytes(core)
+        tok_path = Path(str(v3_path) + ".tok")
+        tok_path.write_bytes(hf.vocabulary.to_etok())
+
+        out = self.tmp / "tiny_repacked.exyllm"
+        result = repack_v3(v3_path, out, tokenizer_path=tok_path)
+        manifest = result.manifest
+        self.assertEqual(manifest["quant"]["body"], "q4_0")
+        self.assertEqual(manifest["quant"]["embedding"], "f32")
+        self.assertEqual(manifest["quant"]["lm_head"], "q4_0")
+        self.assertEqual(manifest["quant"]["actual_head_q8"], False)
+        self.assertIn("matvec_q4_0", set(manifest["plan"]["kernels"]))
+        self.assertNotIn("matvec_q8_0", set(manifest["plan"]["kernels"]))
+        self.assertEqual(manifest["integrity"]["core_sha256"], __import__("hashlib").sha256(core).hexdigest())
+
+        cli = find_cli()
+        if cli is None:
+            self.skipTest("exynova_cli host binary not built; run the CMake host build")
+        expected = greedy_generate(read_core(core), [1, 5, 9], 6)["token_ids"]
+        self.assertEqual(cpp_token_ids(cli, out, "1,5,9", 6), expected)
+
+    def test_gguf_end_to_end(self) -> None:
+        gguf = build_tiny_gguf(self.tmp / "tiny.gguf", self.source)
+        out = self.tmp / "tiny_gguf.exyllm"
+        result = compile_model(gguf, out, quant="q4_0")
+        manifest = result.manifest
+        self.assertEqual(manifest["source"]["kind"], "gguf")
+        self.assertEqual(manifest["tokenizer"]["style"], 2)
+        self.assertEqual(manifest["tokenizer"]["bos_id"], 0)  # id 0 must not become 1
+        self.assertEqual(manifest["tokenizer"]["eos_id"], 2)
+        self.assertTrue(result.spec.tie_embeddings)
+        info = read_container(out)
+        self.assertTrue(info.verified)
+
+        cli = find_cli()
+        if cli is None:
+            self.skipTest("exynova_cli host binary not built; run the CMake host build")
+        expected = greedy_generate(read_core(info.read_section("CORE")), [1, 5, 9], 6)["token_ids"]
+        self.assertEqual(cpp_token_ids(cli, out, "1,5,9", 6), expected)
 
 
 class QuantizationTest(unittest.TestCase):
@@ -279,6 +440,9 @@ class QuantizationTest(unittest.TestCase):
             self.assertEqual(vocab.pieces[4], b"<|im_end|>")
             etok = vocab.to_etok()
             self.assertEqual(etok[:4], b"ETOK")
+            (tmp / "unigram.json").write_text(json.dumps({"model": {"type": "Unigram", "vocab": []}}))
+            with self.assertRaises(ValueError):
+                from_hf_tokenizer_json(tmp / "unigram.json", 8, 0, 1)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

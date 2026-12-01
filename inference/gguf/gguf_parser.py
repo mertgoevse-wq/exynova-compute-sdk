@@ -330,8 +330,15 @@ def build_minimal_gguf_bytes(
     *,
     version: int = 3,
     alignment: int = DEFAULT_ALIGNMENT,
+    tensors: list[Mapping[str, Any]] | None = None,
 ) -> bytes:
-    """Build valid GGUF v2/v3 header + KV metadata bytes for deterministic unit tests."""
+    """Build valid GGUF v2/v3 bytes for deterministic unit tests.
+
+    ``tensors`` entries are ``{"name": str, "dims": tuple[int, ...],
+    "ggml_type": int, "data": bytes}`` in GGUF orientation (``dims[0]`` is the
+    innermost dimension).  Offsets and the data section are aligned exactly as
+    the parser expects, so the result can be fed to ``load_gguf`` end-to-end.
+    """
     if version not in SUPPORTED_GGUF_VERSIONS:
         raise ValueError(f"Unsupported GGUF version {version}; expected {SUPPORTED_GGUF_VERSIONS}")
 
@@ -349,9 +356,32 @@ def build_minimal_gguf_bytes(
         body.extend(_U32_STRUCT.pack(int(val_type)))
         body.extend(_encode_value(val_type, val))
 
-    header = _HEADER_STRUCT.pack(GGUF_MAGIC, version, 0, len(kv_pairs))
+    tensor_entries = list(tensors or [])
+    infos: list[tuple[str, tuple[int, ...], int, int, bytes]] = []
+    data_offset = 0
+    for entry in tensor_entries:
+        name = str(entry["name"])
+        dims = tuple(int(d) for d in entry["dims"])
+        ggml_type = int(entry["ggml_type"])
+        data = bytes(entry["data"])
+        data_offset = _align_up(data_offset, alignment)
+        infos.append((name, dims, ggml_type, data_offset, data))
+        data_offset += len(data)
+
+    header = _HEADER_STRUCT.pack(GGUF_MAGIC, version, len(infos), len(kv_pairs))
     raw = bytearray(header + body)
+    for name, dims, ggml_type, offset, _data in infos:
+        raw.extend(_encode_string(name))
+        raw.extend(_U32_STRUCT.pack(len(dims)))
+        for dim in dims:
+            raw.extend(_U64_STRUCT.pack(dim))
+        raw.extend(_U32_STRUCT.pack(ggml_type))
+        raw.extend(_U64_STRUCT.pack(offset))
     pad = _align_up(len(raw), alignment) - len(raw)
     if pad > 0:
         raw.extend(b"\x00" * pad)
+    data_start = len(raw)
+    for _name, _dims, _type, offset, data in infos:
+        raw.extend(b"\x00" * (data_start + offset - len(raw)))
+        raw.extend(data)
     return bytes(raw)

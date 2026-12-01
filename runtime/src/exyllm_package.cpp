@@ -28,16 +28,6 @@ inline void set_err(std::string* err, const std::string& msg) {
     }
 }
 
-const char* backend_name(uint32_t b) {
-    switch (b) {
-        case 0: return "CPU_REFERENCE";
-        case 1: return "CPU_NEON";
-        case 2: return "GPU_VULKAN";
-        case 5: return "NPU_ENN";
-        default: return "UNKNOWN";
-    }
-}
-
 }  // namespace
 
 uint32_t exyllm_crc32(const uint8_t* data, size_t size) {
@@ -148,7 +138,6 @@ bool ExecPlan::parse(const std::vector<uint8_t>& data, std::string* err) {
         }
         segments.push_back(seg);
     }
-    (void)backend_name;
     return true;
 }
 
@@ -311,11 +300,6 @@ bool ExyllmPackage::read_section(const std::string& path, const std::string& nam
         return false;
     }
     return true;
-}
-
-bool ExyllmPackage::open_core_stream(const std::string& path, std::vector<uint8_t>& out,
-                                     std::string* err) const {
-    return read_section(path, "CORE", out, err);
 }
 
 }  // namespace llm

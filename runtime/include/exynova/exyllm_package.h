@@ -71,10 +71,6 @@ struct ExyllmPackage {
 
     bool read_section(const std::string& path, const std::string& name,
                       std::vector<uint8_t>& out, std::string* err = nullptr) const;
-
-    /// Open a stream positioned at the CORE object stream.  The caller owns it.
-    bool open_core_stream(const std::string& path, std::vector<uint8_t>& out,
-                          std::string* err = nullptr) const;
 };
 
 uint32_t exyllm_crc32(const uint8_t* data, size_t size);

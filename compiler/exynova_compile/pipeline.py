@@ -22,7 +22,7 @@ from .frontends.gguf import load_gguf
 from .frontends.hf import HfModel, load_hf
 from .ir import Graph
 from .plan import ExecutionPlan, NpuSegment, TargetProfile, load_npu_segments, partition
-from .quant import QuantPolicy
+from .quant import QuantKind, QuantPolicy
 from .spec import ModelSpec, build_core_stream, build_graph
 
 COMPILER_NAME = "exynova-compile"
@@ -90,6 +90,7 @@ def detect_source(path: Path) -> str:
 
 
 def _model_parameters(spec: ModelSpec) -> int:
+    """Stored parameter count; a tied output head is not counted twice."""
     n = spec.vocab_size * spec.dim
     per_layer = (
         spec.dim
@@ -101,11 +102,85 @@ def _model_parameters(spec: ModelSpec) -> int:
     )
     if spec.has_qkv_bias:
         per_layer += spec.dim + 2 * spec.kv_dim
-    return n + spec.n_layers * per_layer + spec.dim + spec.vocab_size * spec.dim
+    head = 0 if spec.tie_embeddings else spec.vocab_size * spec.dim
+    return n + spec.n_layers * per_layer + spec.dim + head
 
 
-def _section_bytes(data: bytes) -> int:
-    return len(data)
+def _policy_from_v3(cfg) -> QuantPolicy:
+    """Derive the actual v3 quantization instead of assuming the default policy."""
+    body = cfg.quant
+    embedding = QuantKind.F16 if cfg.fp16_embedding else QuantKind.F32
+    if cfg.q8_head:
+        head = QuantKind.Q8_0
+    else:
+        head = body
+    return QuantPolicy(body=body, embedding=embedding, lm_head=head, norms=QuantKind.F32)
+
+
+def _build_manifest(
+    *,
+    source_kind: str,
+    source_path: Path,
+    source_sha: str,
+    source_bytes: int,
+    spec: ModelSpec,
+    notes: list[str],
+    policy: QuantPolicy,
+    core_bytes: bytes,
+    core_stats: dict,
+    tok_bytes: bytes,
+    tok_style: int,
+    tok_model: str,
+    tok_vocab: int,
+    graph: Graph,
+    plan: ExecutionPlan,
+    npu_segments: list[NpuSegment],
+) -> dict:
+    """One manifest builder for both fresh compiles and v3 repacks."""
+    quant: dict[str, object] = {
+        **policy.describe(),
+        "core_bytes": len(core_bytes),
+        "tensor_count": core_stats.get("tensor_count", 0),
+        "flags": core_stats.get("flags", 0),
+    }
+    for key in ("actual_body", "actual_head_q8", "actual_embedding_f16"):
+        if key in core_stats:
+            quant[key] = core_stats[key]
+    return {
+        "format": "exyllm-v4",
+        "created_utc": _utc_now(),
+        "compiler": {"name": COMPILER_NAME, "version": COMPILER_VERSION},
+        "source": {
+            "kind": source_kind,
+            # basename only: packages are shareable and must not leak local user paths
+            "path": source_path.name,
+            "sha256": source_sha,
+            "bytes": source_bytes,
+        },
+        "model": {
+            **spec.as_dict(),
+            "parameters": _model_parameters(spec),
+            "kv_cache_bytes_per_token": spec.n_layers * spec.kv_dim * 2 * 4,
+            "notes": notes,
+        },
+        "quant": quant,
+        "tokenizer": {
+            "embedded": True,
+            "style": tok_style,
+            "model": tok_model,
+            "vocab_size": tok_vocab,
+            "bos_id": spec.bos_id,
+            "eos_id": spec.eos_id,
+        },
+        "graph": graph.summary(),
+        "plan": plan.as_dict(),
+        "integrity": {
+            "core_sha256": hashlib.sha256(core_bytes).hexdigest(),
+            "tokenizer_sha256": hashlib.sha256(tok_bytes).hexdigest(),
+            "plan_sha256": hashlib.sha256(plan.to_binary()).hexdigest(),
+            "npu_sha256": [hashlib.sha256(s.blob).hexdigest() for s in npu_segments],
+        },
+    }
 
 
 def compile_model(
@@ -160,7 +235,7 @@ def compile_model(
     graph.validate()
 
     npu_segments: list[NpuSegment] = []
-    if npu_dir:
+    if npu_dir and npu != "off":
         npu_segments = load_npu_segments(npu_dir)
         log(f"packaging {len(npu_segments)} vendor NPU segment(s)")
 
@@ -177,8 +252,7 @@ def compile_model(
         npu_segments=npu_segments,
     )
     if npu == "off":
-        plan.npu_segments = npu_segments  # keep packaged payloads, but mark mode off
-        plan.npu_status = "none" if not npu_segments else "packaged"
+        plan.npu_status = "none"
         plan.npu_reason = "NPU disabled by --npu off"
 
     log("emitting object stream")
@@ -187,56 +261,28 @@ def compile_model(
     plan_bytes = plan.to_binary()
 
     source_sha, source_bytes = _fingerprint_path(src)
-    manifest = {
-        "format": "exyllm-v4",
-        "created_utc": _utc_now(),
-        "compiler": {"name": COMPILER_NAME, "version": COMPILER_VERSION},
-        "source": {
-            "kind": kind,
-            # basename only: packages are shareable and must not leak local user paths
-            "path": src.name,
-            "sha256": source_sha,
-            "bytes": source_bytes,
-        },
-        "model": {
-            **spec.as_dict(),
-            "parameters": _model_parameters(spec),
-            "kv_cache_bytes_per_token": spec.n_layers * spec.kv_dim * 2 * 4,
-            "notes": model.notes,
-        },
-        "quant": {
-            **policy.describe(),
-            "core_bytes": len(core_bytes),
-            "tensor_count": core_stats["tensor_count"],
-            "flags": core_stats["flags"],
-        },
-        "tokenizer": {
-            "embedded": True,
-            "style": model.vocabulary.style,
-            "model": model.vocabulary.model,
-            "vocab_size": len(model.vocabulary.pieces),
-            "bos_id": spec.bos_id,
-            "eos_id": spec.eos_id,
-        },
-        "graph": graph.summary(),
-        "plan": plan.as_dict(),
-        "integrity": {
-            "core_sha256": hashlib.sha256(core_bytes).hexdigest(),
-            "tokenizer_sha256": hashlib.sha256(tok_bytes).hexdigest(),
-            "plan_sha256": hashlib.sha256(plan_bytes).hexdigest(),
-            "npu_sha256": [hashlib.sha256(s.blob).hexdigest() for s in npu_segments],
-        },
-    }
+    manifest = _build_manifest(
+        source_kind=kind,
+        source_path=src,
+        source_sha=source_sha,
+        source_bytes=source_bytes,
+        spec=spec,
+        notes=model.notes,
+        policy=policy,
+        core_bytes=core_bytes,
+        core_stats=core_stats,
+        tok_bytes=tok_bytes,
+        tok_style=model.vocabulary.style,
+        tok_model=model.vocabulary.model,
+        tok_vocab=len(model.vocabulary.pieces),
+        graph=graph,
+        plan=plan,
+        npu_segments=npu_segments,
+    )
 
     # CORE is written last so the runtime can stream it to EOF-32 without a copy.
-    sections = [
-        Section("TOK", tok_bytes),
-        Section("PLAN", plan_bytes),
-    ]
-    for i, seg in enumerate(npu_segments):
-        if i >= 10:
-            raise CompileError("at most 10 NPU segments can be packaged")
-        sections.append(Section(f"NPU{i}", seg.blob))
+    sections = [Section("TOK", tok_bytes), Section("PLAN", plan_bytes)]
+    sections.extend(Section(f"NPU{i}", seg.blob) for i, seg in enumerate(npu_segments))
     sections.append(Section("CORE", core_bytes))
 
     out = Path(output_path)
@@ -346,62 +392,46 @@ def repack_v3(
         has_qkv_bias=cfg.has_qkv_bias,
         source_format="exyllm-v3",
     )
-    policy = QuantPolicy.parse(quant)
+    if quant not in ("mixed", "auto"):
+        raise CompileError(
+            "repack preserves the v3 object stream byte-for-byte and cannot requantize; "
+            "omit --quant or recompile from the original checkpoint"
+        )
+    policy = _policy_from_v3(cfg)
     graph = build_graph(spec, policy)
     graph.validate()
-    npu_segments = load_npu_segments(npu_dir) if npu_dir else []
+    npu_segments = load_npu_segments(npu_dir) if (npu_dir and npu != "off") else []
     profile = _target_profile(target, gpu)
     if npu == "require" and not npu_segments:
         raise CompileError(f"NPU compilation required, but no ENN segments were provided ({profile.npu_reason})")
     plan = partition(graph, profile, mode, quant_body=cfg.quant, npu_segments=npu_segments)
-    if npu == "off":
-        plan.npu_status = "none"
-
     plan_bytes = plan.to_binary()
-    manifest = {
-        "format": "exyllm-v4",
-        "created_utc": _utc_now(),
-        "compiler": {"name": COMPILER_NAME, "version": COMPILER_VERSION},
-        "source": {
-            "kind": "exyllm-v3",
-            "path": src.name,
-            "sha256": hashlib.sha256(data).hexdigest(),
-            "bytes": len(data),
-        },
-        "model": {
-            **spec.as_dict(),
-            "parameters": _model_parameters(spec),
-            "kv_cache_bytes_per_token": spec.n_layers * spec.kv_dim * 2 * 4,
-            "notes": ["repacked from v3 without requantization"],
-        },
-        "quant": {
-            **policy.describe(),
-            "core_bytes": len(data),
+    manifest = _build_manifest(
+        source_kind="exyllm-v3",
+        source_path=src,
+        source_sha=hashlib.sha256(data).hexdigest(),
+        source_bytes=len(data),
+        spec=spec,
+        notes=["repacked from v3 without requantization"],
+        policy=policy,
+        core_bytes=data,
+        core_stats={
             "tensor_count": 0,
             "flags": cfg.flags,
             "actual_body": cfg.quant.value,
             "actual_head_q8": cfg.q8_head,
             "actual_embedding_f16": cfg.fp16_embedding,
         },
-        "tokenizer": {
-            "embedded": True,
-            "style": int.from_bytes(tok_bytes[20:24], "little"),
-            "vocab_size": cfg.vocab_size,
-            "bos_id": cfg.bos_id,
-            "eos_id": cfg.eos_id,
-        },
-        "graph": graph.summary(),
-        "plan": plan.as_dict(),
-        "integrity": {
-            "core_sha256": hashlib.sha256(data).hexdigest(),
-            "tokenizer_sha256": hashlib.sha256(tok_bytes).hexdigest(),
-            "plan_sha256": hashlib.sha256(plan_bytes).hexdigest(),
-            "npu_sha256": [hashlib.sha256(s.blob).hexdigest() for s in npu_segments],
-        },
-    }
+        tok_bytes=tok_bytes,
+        tok_style=int.from_bytes(tok_bytes[20:24], "little"),
+        tok_model="embedded",
+        tok_vocab=cfg.vocab_size,
+        graph=graph,
+        plan=plan,
+        npu_segments=npu_segments,
+    )
     sections = [Section("TOK", tok_bytes), Section("PLAN", plan_bytes)]
-    for i, seg in enumerate(npu_segments[:10]):
-        sections.append(Section(f"NPU{i}", seg.blob))
+    sections.extend(Section(f"NPU{i}", seg.blob) for i, seg in enumerate(npu_segments))
     sections.append(Section("CORE", data))
     out = Path(output_path)
     write_info = write_container(out, manifest, sections)

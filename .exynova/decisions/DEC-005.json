@@ -1,0 +1,14 @@
+{
+  "id": "DEC-005",
+  "title": "Phase 3.5: Single-File-Modellcontainer und ehrliche NPU-Politik",
+  "status": "RESOLVED",
+  "phase": "Phase 3.5",
+  "created_at": "2026-12-01T19:05:00+01:00",
+  "resolved_at": "2026-12-01T19:45:00+01:00",
+  "chosen": "B",
+  "options": {
+    "A": "Getrennte Dateien: Gewichte (.exyllm v3), Tokenizer (.tok), Plan (.exep) und NPU-Segmente als Sidecars.",
+    "B": "Ein Container `.exyllm v4`: v3-CORE-Objektstream + eingebetteter ETOK-Tokenizer + binaerer EXEP-Plan + optionale NPU0..9-Payloads + JSON-Manifest + SHA-256/CRC32."
+  },
+  "resolution": "Der Compiler erzeugt genau eine Datei ohne Sidecars und behaelt den bewaehrten v3-CORE-Stream byte-identisch bei (Repack-Pfad). Der Plan nennt nur Kernel, die der Runtime-Dispatch tatsaechlich ausfuehrt, und FLOPs werden als 2*tokens*in*out berechnet. NPU-Segmente werden nur paketiert, wenn vom Vendor kompilierte .nnc-Dateien vorliegen; Transformer-Lowering bleibt ohne NCP-v26-Compiler als BLK-05 blockiert und wird nie als Erfolg gemeldet."
+}

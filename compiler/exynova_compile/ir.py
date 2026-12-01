@@ -20,6 +20,17 @@ from typing import Iterable
 from .quant import QuantKind, QuantPolicy
 
 
+def _token_count(act: Tensor) -> int:
+    n = 1
+    for dim in act.shape[:-1]:
+        n *= int(dim)
+    return n
+
+
+def _matvec_flops(act: Tensor, weight: Tensor) -> int:
+    return 2 * _token_count(act) * int(weight.shape[-1]) * int(weight.shape[-2])
+
+
 class Op(str, Enum):
     EMBED = "embed"
     RMSNORM = "rmsnorm"
@@ -293,19 +304,32 @@ class Graph:
                 t.quant = policy.lm_head
 
     def estimate_flops(self) -> int:
-        """Rough per-token FLOPs (linear layers dominate)."""
+        """Per-token FLOPs of the weight matvecs (attention scaling excluded).
+
+        A linear layer costs ``2 * tokens * in_features * out_features``.  The
+        graph is compiled for one token, so ``tokens`` is the product of all
+        activation dimensions except the feature axis.  Attention score/value
+        work grows with the KV-cache length and is therefore not modelled as a
+        fixed per-token number.
+        """
         total = 0
         for node in self.nodes:
             if node.op is Op.LINEAR:
                 act, w = self.tensors[node.inputs[0]], self.tensors[node.inputs[1]]
-                node.flops = 2 * act.shape[-1] * w.shape[-2] * w.shape[-1]
+                node.flops = _matvec_flops(act, w)
             elif node.op is Op.SWIGLU:
-                _act, gate_w, up_w, down_w = (self.tensors[n] for n in node.inputs[:4])
-                node.flops = 2 * gate_w.shape[-1] * gate_w.shape[-2] * 2 + 2 * down_w.shape[-1] * down_w.shape[-2]
+                act, gate_w, up_w, down_w = (self.tensors[n] for n in node.inputs[:4])
+                tokens = _token_count(act)
+                node.flops = tokens * (
+                    2 * gate_w.shape[-1] * gate_w.shape[-2]  # gate
+                    + 2 * up_w.shape[-1] * up_w.shape[-2]  # up
+                    + 2 * down_w.shape[-1] * down_w.shape[-2]  # down
+                )
             elif node.op is Op.LM_HEAD:
                 act, w = self.tensors[node.inputs[0]], self.tensors[node.inputs[1]]
-                node.flops = 2 * act.shape[-1] * w.shape[-2] * w.shape[-1]
+                node.flops = _matvec_flops(act, w)
             elif node.op is Op.ATTENTION:
+                # One query token against one key/value position (QK + AV).
                 heads = int(node.attrs["heads"])
                 head_dim = int(node.attrs["head_dim"])
                 node.flops = 4 * heads * head_dim

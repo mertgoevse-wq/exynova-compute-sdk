@@ -62,9 +62,13 @@ The planner assigns real placement, not decoration:
   has a Vulkan device, else `CPU_NEON`;
 * `RMSNORM`, `ROPE`, `ATTENTION`, `ADD`, `EMBED` → `CPU_NEON`
   (the engine's current hybrid placement);
-* kernels are named per quantization (`matvec_q4_0_tiled4`, `matvec_q8_0_2d`,
-  `matvec_f16`, `matmul_f32`, …), and the plan records contiguous segments with
-  their FLOPs.
+* kernel names mirror the runtime dispatch, not an idealised one: Q4_0 uses
+  `matvec_q4_0_tiled4` only when the output width is `M >= 1536`, otherwise
+  `matvec_q4_0`; fused gate/up use `matvec_q4_0_batch`; the Q8_0 head uses
+  `matvec_q8_0`; F32 has no Vulkan matvec and is placed on the CPU.
+* FLOPs are `2 · tokens · in_features · out_features`; attention score/value
+  work grows with the KV-cache and is not counted as a fixed per-token number.
+  SmolLM2-135M is **269.0 MFLOP/token**, not a tens-of-GFLOP figure.
 
 `exynova_cli package <model>` prints and verifies the plan on device.
 
@@ -73,22 +77,24 @@ The planner assigns real placement, not decoration:
 | Check | Result |
 |---|---|
 | Synthetic HF model → v4 → numpy reference vs C++ runtime | identical greedy token IDs `[96,123,126,17,101,100]` |
-| SmolLM2-135M-Instruct (BF16, 30 layers) compile | 10 s, 148.52 MiB single file (from 256.60 MiB), SHA-256 `39f600…b92e7a` |
+| SmolLM2-135M-Instruct (BF16, 30 layers) compile | 8 s, 148.52 MiB single file (from 256.60 MiB), 134,515,008 params, 363 plan nodes, 269.0 MFLOP/token |
 | Host CPU generation | 24 tokens, coherent text, 5.56 tok/s |
-| **Galaxy A56 GPU** | **7.11 tok/s**, TTFT 671 ms, load 1.36 s (incl. full SHA-256 verify), 280 MiB RSS |
-| Galaxy A56 CPU ablation | 7.52 tok/s → GPU/CPU **0.94×** (consistent with the documented SmolLM2 ablation) |
-| v3 baseline (same device, 64 tokens) | 6.67–7.26 tok/s → **v4 at parity** |
-| `repack` of the 197.4 MB v3 SmolLM2 model | CORE copied byte-for-byte; identical 8 token IDs and text; 189.02 MiB single file, `package` SHA-256 verified |
+| **Galaxy A56 GPU** | **6.0–7.1 tok/s** over repeated 64-token runs, TTFT 700–870 ms, load 1.27 s (incl. full SHA-256 verify), 274 MiB RSS |
+| Galaxy A56 CPU ablation | 7.52 tok/s → GPU/CPU **0.8–0.94×** (no GPU win at 135M) |
+| v3 baseline (same device, 64 tokens) | 6.3–9.1 tok/s under the same thermal variance; no v4-specific regression attributable |
+| `repack` of the 197.4 MB v3 SmolLM2 model | CORE copied byte-for-byte; identical token IDs/text; quantization metadata derived from the v3 flags (Q4 body, F32 embedding, Q4 head) |
 | Host/device determinism | 24 generated token IDs identical on Windows CPU and A56 GPU |
 | Tamper detection | flipped byte → SHA-256 rejected (C++ + Python tests) |
 | Reproducibility | `SOURCE_DATE_EPOCH` set → byte-identical packages |
-| Python compiler tests | 11/11 PASS (`tests/test_compiler_compile.py`) |
+| GGUF end-to-end | fixture GGUF v3 (F32 tensors, tied head, BOS id 0) → compile → C++ parity |
+| Plan truth | FLOPs and kernels asserted in tests; repack quant flags asserted |
+| Python compiler tests | 17/17 PASS (`tests/test_compiler_compile.py`) |
 | C++ v4 tests | 5/5 PASS (`tests/test_exyllm_v4.cpp`) |
 
-`GPU/CPU 0.94×` is reported honestly: for a 135M model with small matvecs the
-Vulkan submit overhead dominates. GPU helps larger FFN shapes (Qwen2.5-0.5B:
-2.14×, as documented in `PROJECT_STATE.md`); the compiler does not invent a
-speedup.
+`GPU/CPU 0.8–0.94×` is reported honestly: for a 135M model with small matvecs
+the Vulkan submit overhead dominates, and the A56's GPU clock varies under
+sustained load. GPU helps larger FFN shapes (Qwen2.5-0.5B: 2.14×, as documented
+in `PROJECT_STATE.md`); the compiler does not invent a speedup.
 
 ## 6. NPU: what is real, what is blocked
 

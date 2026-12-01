@@ -7,14 +7,20 @@
 - **`.exyllm v4` Runtime:** 40-Byte-Header, JSON-Manifest, Section-Tabelle, 4096-Alignment, SHA-256 über das Gesamtpaket, CRC32 je Sektion, Streaming-Load des `CORE`-Streams, eingebetteter `ETOK`-Tokenizer und binärer `EXEP`-Plan (`runtime/src/exyllm_package.cpp`, `sha256.cpp`).
 - **CLI:** `exynova_cli package <model>` (Plan + Integritätsprüfung), `llm --token-ids`, JSON-Felder `package_v4`, `plan`, `token_ids`, `npu_status`; `exynova compile` / `python tools/exynova_compile.py` (`compile|repack|inspect|verify`).
 - **NPU-Paketierung:** `--npu-segments DIR` mit `npu_segments.json`; ENNC/TFL3-Magic-Check, `NPU0…`-Sektionen, Plan-Status `packaged`, `--npu require` ohne Fake-Fallback.
-- **Tests:** `tests/test_compiler_compile.py` (11/11) inkl. Cross-Language-Parität, Tamper-Erkennung und reproduzierbaren Builds; `test_exyllm_v4` (5/5).
+- **Tests:** `tests/test_compiler_compile.py` (17/17) inkl. HF/GGUF-End-to-End, Repack, Cross-Language-Parität, Plan-/FLOP-Wahrheit, Tamper-Erkennung und reproduzierbaren Builds; `test_exyllm_v4` (5/5).
 - **Dokumentation:** [`docs/COMPILER.md`](docs/COMPILER.md), ROADMAP Phase 3.5 + NPU-Track, `DEC-005`, aktualisierte SSOT-Matrizen.
 
 ### Verified
-- **SmolLM2-135M-Instruct** → **148,52 MiB** eine `.exyllm v4` (Quelle 256,60 MiB) in 10 s; Host-CPU 5,56 tok/s; **A56 Vulkan 7,11 tok/s**, TTFT 671 ms, 280 MiB RSS; 24 Token-IDs identisch zum Host; v4 auf Parität zur v3-Baseline (6,67–7,26 tok/s).
+- **SmolLM2-135M-Instruct** → **148,52 MiB** eine `.exyllm v4` (Quelle 256,60 MiB) in 8 s, SHA-256 `95f4de…f8d46b`, 134.515.008 Parameter; Host-CPU 5,6 tok/s; **A56 Vulkan 6,0–7,1 tok/s** (TTFT 700–870 ms, 274 MiB RSS); 64 Token-IDs identisch zum Host. GPU/CPU 0,8–0,94× – ehrlich als kein GPU-Vorteil bei 135M ausgewiesen.
 - **NPU bleibt ehrlich blockiert:** Shell-`EnnInitialize` → `ENN_RET_FAILED (1)`, `/dev/vertex10 rw=NO`, NNAPI `0` Acceleratoren, kein NCP-v26-Compiler.
 
 ### Fixed
+- **FLOPs:** Linear/Head nutzten die Input-Breite als Token-Zahl (`dim`-facher Overcount); jetzt `2·tokens·in·out` (SmolLM2 269,0 statt 63,3 GFLOP/token).
+- **Plan-Treue:** `matvec_q8_0_2d` (existiert nicht) → `matvec_q8_0`; Tiled4 nur bei `M>=1536`; Fused-SwiGLU als `matvec_q4_0_batch`; F32 wird nie als GPU beansprucht.
+- **Repack:** Quant-Policy aus den echten v3-Flags (Body/Embedding/Head) statt Default-Policy; `--quant` wird bei Repack explizit abgelehnt.
+- **Tied Head:** fehlender `lm_head` wird nur bei `tie_word_embeddings=true` aliast (vorher stillschweigend immer), Parameter zählen den Head nicht doppelt.
+- **NPU:** `--npu off` bettet keine Payloads ein und meldet `status=none`; >10 Segmente werden abgelehnt statt still abgeschnitten.
+- **GGUF:** End-to-End-Fixture mit Tensoren, Token-IDs 0 bleiben erhalten (kein `or 1/2`), Unigram/WordPiece-Tokenizer werden klar abgelehnt.
 - `from_hf_tokenizer_json` akzeptiert kleine Vokabulare (Fixture-Tests) statt sie fälschlich abzulehnen.
 - v4-Header von 36 auf 40 Byte korrigiert (`<4sIIIIQIII`), Section-Bounds-Fehler behoben.
 

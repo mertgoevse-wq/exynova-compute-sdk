@@ -237,8 +237,11 @@ def load_gguf(path: str | Path, *, max_seq_len: int | None = None, name: str | N
         aliases[OUTPUT] = EMBED
     has_qkv_bias = layer_names(0)["bq"] in remap
 
-    bos = int(kv.get("tokenizer.ggml.bos_token_id", 1) or 1)
-    eos = int(kv.get("tokenizer.ggml.eos_token_id", 2) or 2)
+    bos_raw = kv.get("tokenizer.ggml.bos_token_id")
+    eos_raw = kv.get("tokenizer.ggml.eos_token_id")
+    # Token id 0 is valid; only a missing key falls back to the defaults.
+    bos = int(bos_raw) if bos_raw is not None else 1
+    eos = int(eos_raw) if eos_raw is not None else 2
     vocab = from_gguf_metadata(kv, vocab_size, bos, eos)
 
     notes = [f"GGUF {meta.version}, {meta.tensor_count} tensors, arch {arch}"]

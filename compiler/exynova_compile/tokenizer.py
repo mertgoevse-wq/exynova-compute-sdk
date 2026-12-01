@@ -70,6 +70,12 @@ def _decode_gpt2_piece(s: str, u2b: dict[str, bytes], is_added: bool) -> bytes:
 def from_hf_tokenizer_json(path: str | Path, vocab_size: int, bos_id: int, eos_id: int) -> Vocabulary:
     obj = json.loads(Path(path).read_text(encoding="utf-8"))
     model = obj.get("model", {})
+    model_type = str(model.get("type", "")).lower()
+    if model_type and model_type != "bpe":
+        raise ValueError(
+            f"tokenizer model {model_type!r} is not supported yet; the compiler embeds "
+            "byte-level BPE vocabularies only (SentencePiece/Unigram/WordPiece pending)"
+        )
     vocab_map: dict[str, int] = dict(model.get("vocab", {}))
     added_set: set[str] = set()
     for added in obj.get("added_tokens", []):

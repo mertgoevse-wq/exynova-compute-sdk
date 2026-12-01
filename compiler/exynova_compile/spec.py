@@ -229,7 +229,7 @@ def build_graph(spec: ModelSpec, policy: QuantPolicy) -> Graph:
         act(f"{p}.up", (1, spec.hidden_dim))
         act(f"{p}.gu", (1, spec.hidden_dim))
         act(f"{p}.down", (1, spec.dim))
-        act(f"{p}.x2", (1, spec.dim))
+        act(f"{p}.x_out", (1, spec.dim))
 
         g.add_node(Op.RMSNORM, f"{p}.attn_norm", ("x", n["attn_norm"]), (f"{p}.xa",), layer=i)
         q_inputs = [f"{p}.xa", n["wq"]]
@@ -283,13 +283,8 @@ def build_graph(spec: ModelSpec, policy: QuantPolicy) -> Graph:
             layer=i,
             attrs={"activation": "silu_mul"},
         )
-        g.add_node(Op.ADD, f"{p}.residual_ffn", (f"{p}.x1", f"{p}.down"), (f"{p}.x2",), layer=i)
-        g.add_node(Op.ADD, f"{p}.carry", (f"{p}.x2",), ("x",), layer=i, attrs={"rename": "x"})
-        # The carry node re-produces "x"; rename it so each value is produced once.
-        carry = g.nodes[-1]
-        carry.outputs = (f"{p}.x_out",)
-        act(f"{p}.x_out", (1, spec.dim))
-        g.tensors[f"{p}.x_out"].role = "activation"
+        # The residual output itself is the layer output; no synthetic carry node.
+        g.add_node(Op.ADD, f"{p}.residual_ffn", (f"{p}.x1", f"{p}.down"), (f"{p}.x_out",), layer=i)
 
     # Link layers: rebind inputs sequentially, then final norm + head.
     for i in range(spec.n_layers):

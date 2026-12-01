@@ -1,6 +1,6 @@
 # ExyNova Compute SDK
 
-**Universal Model Compiler (`exynova-compile`: HF/GGUF → eine `.exyllm v4`-Datei), Multi-Quant-LLM-Engine (`Q4_0`/`Q8_0`/`FP16` inkl. `Qwen2.5-1.5B`), Samsung ENN NPU Bild-Studio & Sister-`.nnc`-Zoo (`5/5` live), NPU+GPU Hybrid-Chat, Flappy Bird 4-Modi AI & Android Lab v3 für Samsung Exynos 1580 (`S5E8855` / Galaxy A56 5G)**
+**Model Compiler (`exynova-compile`: HF/GGUF → eine `.exyllm v4`-Datei), Multi-Quant-LLM-Engine (`Q4_0`/`Q8_0`/`FP16` inkl. `Qwen2.5-1.5B`), Samsung ENN NPU Bild-Studio & Sister-`.nnc`-Zoo (`5/5` live), NPU+GPU Hybrid-Chat, Flappy Bird 4-Modi AI & Android Lab v3 für Samsung Exynos 1580 (`S5E8855` / Galaxy A56 5G)**
 
 > *Unlock the compute potential through engineering, not assumptions.*
 

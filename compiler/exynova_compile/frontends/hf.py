@@ -92,7 +92,6 @@ class SafetensorsSource(TensorSource):
         with loc.path.open("rb") as f:
             f.seek(loc.data_base + loc.start)
             raw = f.read(loc.end - loc.start)
-        expected = int(np.prod(loc.shape)) if loc.shape else 0
         if loc.dtype == "F32":
             return np.frombuffer(raw, dtype="<f4").reshape(loc.shape).astype(np.float32)
         if loc.dtype == "F16":
@@ -270,11 +269,14 @@ def load_hf(
             remap[canonical] = src_name
     aliases: dict[str, str] = {}
     if OUTPUT not in remap:
-        if tie or EMBED in remap:
+        if tie:
             aliases[OUTPUT] = EMBED
-            notes.append("lm_head.weight absent: tied to token embeddings")
+            notes.append("lm_head.weight absent: tied to token embeddings (config says tied)")
         else:
-            raise FrontendError("lm_head.weight missing and tie_word_embeddings is false")
+            raise FrontendError(
+                "lm_head.weight missing but tie_word_embeddings is false; refusing to "
+                "silently alias the output head to the token embeddings"
+            )
     if EMBED not in remap:
         raise FrontendError("model.embed_tokens.weight missing")
     has_qkv_bias = layer_names(0)["bq"] in remap

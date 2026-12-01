@@ -16,12 +16,12 @@
 | Prüfung | Ergebnis |
 |---|---|
 | Synthetisches HF-Modell → v4 → numpy-Referenz vs. C++-Runtime | identische Greedy-Token `[96,123,126,17,101,100]` |
-| SmolLM2-135M-Instruct (BF16) → `q4_0` mixed | **10 s**, **148,52 MiB** eine Datei (Quelle 256,60 MiB), SHA-256 `39f600…b92e7a` |
+| SmolLM2-135M-Instruct (BF16) → `q4_0` mixed | **8 s**, **148,52 MiB** eine Datei (Quelle 256,60 MiB), 134.515.008 Parameter (tied head einmal gezählt), SHA-256 `95f4de…f8d46b` |
 | Host-CPU-Lauf | 24 Tokens kohärent, **5,56 tok/s** |
-| **Galaxy A56 GPU** (`smollm2_v4.exyllm`) | **7,11 tok/s**, TTFT 671 ms, Load 1,36 s (inkl. SHA-256-Prüfung), 280 MiB RSS |
-| A56 CPU-Ablation | 7,52 tok/s → GPU/CPU **0,94×** (ehrlich; deckt sich mit der dokumentierten SmolLM2-Messung) |
-| v3-Baseline gleiches Gerät | 6,67–7,26 tok/s bei 64 Tokens → **v4 auf Parität** |
-| `repack` des 197,4-MB-v3-Modells | CORE byte-identisch kopiert, identische 8 Token-IDs/Text, 189,02 MiB eine Datei, SHA-256 im `package` verifiziert |
+| **Galaxy A56 GPU** (`smollm2_v4.exyllm`) | **6,0–7,1 tok/s** über wiederholte 64-Token-Läufe, TTFT 700–870 ms, 274 MiB RSS, Load 1,27 s inkl. SHA-256; die A56 taktet unter Last sichtbar herunter |
+| A56 CPU-Ablation | 7,52 tok/s → GPU/CPU **0,8–0,94×** (ehrlich: kein GPU-Vorteil bei 135M) |
+| v3-Baseline gleiches Gerät | 6,3–9,1 tok/s unter derselben thermischen Varianz; kein v4-spezifischer Rückschritt nachweisbar |
+| `repack` des 197,4-MB-v3-Modells | CORE byte-identisch, identische 8 Token-IDs/Text, 189,02 MiB eine Datei; Quant-Metadaten (Q4-Body, F32-Embedding, Q4-Head) jetzt aus den v3-Flags abgeleitet |
 | Host/Device-Determinismus | 24 generierte Token-IDs auf Windows-CPU und A56-GPU identisch |
 | Integrität | manipuliertes Byte → SHA-256-Ablehnung (C++ + Python) |
 | Reproduzierbarkeit | `SOURCE_DATE_EPOCH` → byte-identische Pakete |
@@ -35,12 +35,12 @@
 
 ## 4. Test-Nachweise (alle nach dem letzten Edit ausgeführt)
 
-- `python -m unittest discover -s tests -p "test_*.py"`: **`28/28 PASS`** (inkl. 11 neue Compiler-Tests)
+- `python -m unittest discover -s tests -p "test_*.py"`: **`34/34 PASS`** (inkl. 17 Compiler-Tests: HF, GGUF, Repack, Plan/FLOPs, NPU)
 - `cargo test --manifest-path harness/rust/Cargo.toml`: **`8/8 PASS`**
 - `ctest --test-dir build-host -C Release --output-on-failure`: **`7/7 PASS`** (inkl. `test_exyllm_v4`)
 - `exynova-kernels` `ctest --test-dir build-host -C Release`: **`3/3 PASS`**
 - `SM-A566B` `test_vulkan_compute`: **`0 failure(s)`** (`MatVec Q4_0 Tiled4 4096×1536` `306.64 µs`, `2.79×`)
-- A56 `exynova_cli package smollm2_v4.exyllm`: **SHA-256 auf dem Gerät verifiziert**, Plan `nodes=393 segments=182 npu=blocked`
+- A56 `exynova_cli package smollm2_v4.exyllm`: **SHA-256 auf dem Gerät verifiziert**, Plan `nodes=363 segments=182 npu=blocked`, FLOPs 269,0 M/token
 
 ## 5. Nächste Schritte
 

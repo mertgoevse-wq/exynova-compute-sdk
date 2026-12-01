@@ -1,6 +1,6 @@
 {
   "project": "ExyNova Universal Adaptive Agent Harness & Compute SDK",
-  "updated_at": "2026-12-01T19:05:00+01:00",
+  "updated_at": "2026-12-01T19:45:00+01:00",
   "branch": "main",
   "current_phase": "Phasen 0-3 abgeschlossen; Phase 3.5 exynova-compile auf Host + A56-GPU hardware-verifiziert; Phase 4 GGUF/llama.cpp-Bruecke implementiert; NPU-Inferenz BLOCKED (BLK-05)",
   "target_device": {
@@ -28,17 +28,23 @@
     "compiler_v4": "PASS (HF/GGUF -> eine .exyllm v4, repack v3, SHA-256/CRC32)"
   },
   "test_status": {
-    "python_unittest_all": "PASS (28/28, inkl. 11 Compiler-Tests)",
+    "python_unittest_all": "PASS (34/34, inkl. 17 Compiler-Tests inkl. GGUF-E2E/Repack)",
     "rust_cargo_test": "PASS (8/8)",
     "host_ctest": "PASS (7/7)",
     "exynova_kernels_ctest": "PASS (3/3)",
     "device_vulkan_compute": "PASS (0 failure(s); Tiled4 4096x1536 306.64us = 2.79x)",
     "device_ablation_qwen25_05b_q4_0": "PASS (CPU 2.12 vs GPU Hybrid 4.54 tok/s = 2.142x, exact_match=true)",
     "device_ablation_smollm2_135m_q4_0": "PASS (CPU 7.25 vs GPU Hybrid 6.84 tok/s = 0.943x, exact_match=true)",
-    "device_exyllm_v4_smollm2_135m": "PASS (GPU 7.11 tok/s, TTFT 671ms, CPU 7.52 tok/s = 0.94x, 24 Token-IDs identisch zum Host)",
+    "device_exyllm_v4_smollm2_135m": "PASS (GPU 6.0-7.1 tok/s ueber 64-Token-Laeufe, TTFT 700-870ms, 274 MiB RSS; CPU 7.52 tok/s = 0.8-0.94x; 64 Token-IDs identisch zum Host; v3 6.3-9.1 unter thermischer Varianz)",
     "device_battery_temp_delta_c": 0.2
   },
-  "resolved_decisions": ["DEC-001", "DEC-002", "DEC-003", "DEC-004", "DEC-005"],
+  "resolved_decisions": [
+    "DEC-001",
+    "DEC-002",
+    "DEC-003",
+    "DEC-004",
+    "DEC-005"
+  ],
   "next_decisions": [],
   "public_kernel_repo": "https://github.com/mertgoevse-wq/exynova-kernels"
 }
