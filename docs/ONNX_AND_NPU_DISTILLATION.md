@@ -42,10 +42,11 @@ abgelehnt, statt falsch geparst zu werden.
 
 **Ziel-PU vs. Runtime:** `target_pu="NPU"` heißt „strukturell im ENN-HW1-Opset,
 mit festem Raster und statischer Shape“. `runtime_backend` ist der Kernel, der den
-Knoten heute ausführen *könnte* (`GPU_VULKAN` oder `CPU_NEON`). Es gibt in diesem
-Build aber **keinen ONNX-Graph-Executor** in `runtime/`, `sdk/` oder `android/`;
-deshalb setzt jeder Plan `runnable_today=false`, `gpu_executable=false`,
-`cpu_executable=false` und `executor="none"`. Die numerische Prüfung läuft
+Knoten heute ausführen *könnte* (`GPU_VULKAN` oder `CPU_NEON`). Der Graph-Executor liegt seit dem
+Geräte-Slice in `runtime/src/onnx_runtime.cpp`; `.exyndev`-Pläne laufen auf dem
+A56 über CPU, Vulkan-GPU und den Batch-Split. `gpu_executable`,
+`cpu_executable` und `device_executable` beschreiben diesen Pfad.
+`npu_executable=false` bleibt, weil kein NCP-v26-Compiler existiert (BLK-05). Die numerische Prüfung läuft
 hostseitig über `python tools/exynova_onnx.py exec model.onnx --zeros`, einen
 numpy-Referenz-Executor für die unterstützte Op-Teilmenge. Ein
 `runtime_backend="NPU_ENN"` gibt es für LLM/Vision-Graphen nicht, solange BLK-05

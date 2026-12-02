@@ -1403,7 +1403,6 @@ def build_plan(model: OnnxModel) -> dict[str, Any]:
                 # A kernel exists for this op, but no ONNX graph executor is wired
                 # into the runtime yet. Do not claim it runs.
                 "kernel_available": node.op_type in NPU_OPS or node.op_type in GPU_OPS,
-                "runnable_today": False,
                 "reason_execution": "structural plan only: no ONNX graph executor is wired into the runtime in this build",
                 "flops": flops,
                 "output_shapes": [s for s in shapes],
@@ -1426,7 +1425,6 @@ def build_plan(model: OnnxModel) -> dict[str, Any]:
         else "graph cannot be lowered to the .exyndev executor"
     )
     for entry in nodes:
-        entry["runnable_today"] = device_runnable
         entry["reason_execution"] = executor_reason
 
     activation_bytes = 0

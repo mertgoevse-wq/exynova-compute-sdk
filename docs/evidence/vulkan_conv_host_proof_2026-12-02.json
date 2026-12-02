@@ -1,0 +1,42 @@
+{
+  "schema": "exynova.vulkan_conv_proof.v1",
+  "captured_at": "2026-12-02T21:49:09+00:00",
+  "device": null,
+  "device_note": "Galaxy A56 not attached during this run (adb devices empty); no device numbers claimed",
+  "shaders": {
+    "conv2d_f32_tiled.comp": "cb04c31290453ece0abb931b365aab5d5dee81ef909497a2abed66e8f78c536c",
+    "conv2d_depthwise_f32.comp": "c85028077595072ad71d727246bb12ea70658a72ff642cc2ce5c42edbcf03861"
+  },
+  "generated_header_sha256": "2c732ff449ac3d645fd2d9bef5978bbbb430b19ed17e4f0d0a56255c6df2ed42",
+  "shader_compile_check": {
+    "exit_code": 0,
+    "summary": "ok: 17 shaders compile, validate and match the header"
+  },
+  "host_kernel_test": {
+    "binary": "build-host/Release/test_conv_kernels.exe",
+    "exit_code": 0,
+    "checks": [
+      "PASS depthwise 3x3 s1 p1 bit-identical",
+      "PASS depthwise 3x3 s2 p1 bit-identical",
+      "PASS general 3x3 s2 p1 (W_out=5) bit-identical",
+      "PASS general 3x3 s2 p1 workgroups cover every invocation",
+      "PASS general 3x3 s2 p1 every output pixel owned by exactly one tile",
+      "PASS general 1x1 bit-identical",
+      "PASS general 1x1 workgroups cover every invocation",
+      "PASS general 1x1 every output pixel owned by exactly one tile",
+      "PASS depthwise 112x112 workgroups cover every invocation",
+      "PASS depthwise 112x112 every output pixel owned by exactly one tile",
+      "PASS depthwise 112x112 invocation count"
+    ],
+    "summary": "ALL PASS (0 failures)"
+  },
+  "what_is_proven": [
+    "both shaders compile and pass spirv-val, and the generated header matches the sources",
+    "the tiled and depthwise index math reproduces the scalar convolution bit-exactly on host",
+    "every output pixel is owned by exactly one tile and the workgroup count covers all invocations"
+  ],
+  "what_is_not_proven": [
+    "no GPU execution happened in this run: the A56 was not attached",
+    "MobileNetV2 GPU hash/argmax parity and b1/b8 timings are still to be measured on the device"
+  ]
+}

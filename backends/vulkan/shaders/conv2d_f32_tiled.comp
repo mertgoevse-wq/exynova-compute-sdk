@@ -1,0 +1,98 @@
+#version 450
+// Tiled general convolution in NCHW.
+//
+// The old kernel launched one invocation per output element with a 256-wide
+// workgroup, so every weight load fed exactly one FMA. This path tiles the
+// output width: one invocation owns four consecutive pixels in one output row,
+// which lets each weight load feed four pixels and lets the four accumulators
+// live in registers. Dispatch count is N * C_out * H_out * ceil(W_out / 4),
+// i.e. workgroup 256 covers 1024 output pixels.
+//
+// Arithmetic order per output element is identical to the scalar reference:
+// bias, then ic, kh, kw. The four lanes differ only in which ow they own.
+layout(local_size_x = 256) in;
+
+layout(push_constant) uniform PushConstants {
+    uint N;
+    uint C_in;
+    uint H_in;
+    uint W_in;
+    uint C_out;
+    uint H_out;
+    uint W_out;
+    uint KH;
+    uint KW;
+    uint stride_h;
+    uint stride_w;
+    uint pad_h;
+    uint pad_w;
+} pc;
+
+layout(set = 0, binding = 0) readonly buffer BufIn { float in_data[]; };
+layout(set = 0, binding = 1) readonly buffer BufWeight { float w_data[]; };
+layout(set = 0, binding = 2) readonly buffer BufBias { float bias_data[]; };
+layout(set = 0, binding = 3) writeonly buffer BufOut { float out_data[]; };
+
+void main() {
+    uint tiles_w = (pc.W_out + 3u) / 4u;
+    uint tasks = pc.N * pc.C_out * pc.H_out * tiles_w;
+
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= tasks) {
+        return;
+    }
+
+    uint tile = idx % tiles_w;
+    uint rest = idx / tiles_w;
+    uint oh = rest % pc.H_out;
+    uint rest2 = rest / pc.H_out;
+    uint oc = rest2 % pc.C_out;
+    uint n = rest2 / pc.C_out;
+
+    uint ow0 = tile * 4u;
+    float b = bias_data[oc];
+    float acc0 = b;
+    float acc1 = b;
+    float acc2 = b;
+    float acc3 = b;
+
+    uint hw_in = pc.H_in * pc.W_in;
+    uint in_n = n * pc.C_in * hw_in;
+    uint w_oc = oc * pc.C_in * pc.KH * pc.KW;
+
+    for (uint ic = 0u; ic < pc.C_in; ++ic) {
+        uint in_c = in_n + ic * hw_in;
+        uint w_c = w_oc + ic * pc.KH * pc.KW;
+        for (uint kh = 0u; kh < pc.KH; ++kh) {
+            int ih = int(oh * pc.stride_h + kh) - int(pc.pad_h);
+            if (ih < 0 || ih >= int(pc.H_in)) {
+                continue;
+            }
+            uint in_row = in_c + uint(ih) * pc.W_in;
+            uint w_row = w_c + kh * pc.KW;
+            for (uint kw = 0u; kw < pc.KW; ++kw) {
+                float wv = w_data[w_row + kw];
+                for (uint lane = 0u; lane < 4u; ++lane) {
+                    uint ow = ow0 + lane;
+                    if (ow >= pc.W_out) {
+                        continue;
+                    }
+                    int iw = int(ow * pc.stride_w + kw) - int(pc.pad_w);
+                    if (iw >= 0 && iw < int(pc.W_in)) {
+                        float xv = in_data[in_row + uint(iw)];
+                        if (lane == 0u) acc0 += xv * wv;
+                        else if (lane == 1u) acc1 += xv * wv;
+                        else if (lane == 2u) acc2 += xv * wv;
+                        else acc3 += xv * wv;
+                    }
+                }
+            }
+        }
+    }
+
+    uint out_base = (n * pc.C_out + oc) * pc.H_out * pc.W_out + oh * pc.W_out + ow0;
+    out_data[out_base] = acc0;
+    if (ow0 + 1u < pc.W_out) out_data[out_base + 1u] = acc1;
+    if (ow0 + 2u < pc.W_out) out_data[out_base + 2u] = acc2;
+    if (ow0 + 3u < pc.W_out) out_data[out_base + 3u] = acc3;
+}

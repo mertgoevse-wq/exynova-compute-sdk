@@ -106,7 +106,17 @@ def main() -> int:
         "",
     ])
 
-    out_header.write_text("\n".join(sections), encoding="utf-8")
+    content = "\n".join(sections)
+    check = "--check" in sys.argv[1:]
+    if check:
+        current = out_header.read_text(encoding="utf-8") if out_header.is_file() else ""
+        if current != content:
+            print("ERROR: shaders_spv.h is stale; run python tools/compile_shaders.py",
+                  file=sys.stderr)
+            return 1
+        print(f"ok: {len(comp_files)} shaders compile, validate and match the header")
+        return 0
+    out_header.write_text(content, encoding="utf-8")
     print(f"Generated: {out_header}")
     return 0
 

@@ -102,6 +102,12 @@ if(EXYNOVA_BUILD_HOST_TOOLS)
     add_test(NAME test_onnx_runtime COMMAND test_onnx_runtime
              WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
+    add_executable(test_conv_kernels
+        tests/test_conv_kernels.cpp
+    )
+    target_link_libraries(test_conv_kernels PRIVATE exynova_host_runtime)
+    add_test(NAME test_conv_kernels COMMAND test_conv_kernels)
+
     add_executable(test_llm_engine
         tests/test_llm_engine.cpp
     )

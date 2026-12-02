@@ -216,6 +216,13 @@ bool VulkanComputeBackend::graph_conv(const float*, const float*, const float*, 
     set_error(err, "VulkanComputeBackend is only supported on Android");
     return false;
 }
+bool VulkanComputeBackend::graph_conv_depthwise(const float*, const float*, const float*, float*,
+                                                uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
+                                                uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
+                                                std::string* err) {
+    set_error(err, "VulkanComputeBackend is only supported on Android");
+    return false;
+}
 bool VulkanComputeBackend::graph_relu(const float*, float*, size_t, std::string*) { return false; }
 bool VulkanComputeBackend::graph_add(const float*, const float*, float*, size_t, std::string*) {
     return false;
@@ -249,6 +256,8 @@ enum class KernelId : uint32_t {
     MatMulQ4_0Batched,
     MatVecF16,
     Conv2D,
+    Conv2DTiled,
+    Conv2DDepthwise,
 };
 
 inline bool is_tiled4_kernel(KernelId id) {
@@ -294,6 +303,12 @@ KernelSpec get_kernel_spec(KernelId id) {
             return {spv::kShader_matvec_f16, sizeof(spv::kShader_matvec_f16), 3, 2 * sizeof(uint32_t)};
         case KernelId::Conv2D:
             return {spv::kShader_conv2d_f32, sizeof(spv::kShader_conv2d_f32), 4, 13 * sizeof(uint32_t)};
+        case KernelId::Conv2DTiled:
+            return {spv::kShader_conv2d_f32_tiled, sizeof(spv::kShader_conv2d_f32_tiled), 4,
+                    13 * sizeof(uint32_t)};
+        case KernelId::Conv2DDepthwise:
+            return {spv::kShader_conv2d_depthwise_f32, sizeof(spv::kShader_conv2d_depthwise_f32), 4,
+                    13 * sizeof(uint32_t)};
     }
     return {nullptr, 0, 0, 0};
 }
@@ -2270,10 +2285,59 @@ bool VulkanComputeBackend::graph_conv(const float* input, const float* weight, c
     const void* hosts[4] = {input, weight, bias_ptr, out};
     const VkDeviceSize sizes[4] = {bytes_in, bytes_w, bytes_b, bytes_out};
     const bool constants[4] = {false, true, true, false};
-    const uint32_t total_out = N * C_out * H_out * W_out;
-    const uint32_t gx = (total_out + 255u) / 256u;
-    if (!impl_->graph_record(KernelId::Conv2D, hosts, sizes, constants, 4, &pc, sizeof(pc), gx,
+    // Four output pixels per invocation, one output row per tile, so the
+    // dispatch count is N * C_out * H_out * ceil(W_out / 4).
+    const uint32_t tasks = conv_dispatch::tiled_invocations(N, C_out, H_out, W_out);
+    const uint32_t gx = conv_dispatch::workgroups(tasks);
+    if (!impl_->graph_record(KernelId::Conv2DTiled, hosts, sizes, constants, 4, &pc, sizeof(pc), gx,
                              err)) {
+        return false;
+    }
+    impl_->graph_buffers[out].written = true;
+    return true;
+}
+
+bool VulkanComputeBackend::graph_conv_depthwise(const float* input, const float* weight,
+                                                const float* bias, float* out, uint32_t N,
+                                                uint32_t C, uint32_t H_in, uint32_t W_in,
+                                                uint32_t KH, uint32_t KW, uint32_t stride_h,
+                                                uint32_t stride_w, uint32_t pad_h, uint32_t pad_w,
+                                                std::string* err) {
+    if (!impl_ || !impl_->graph_active) {
+        set_error(err, "graph_conv_depthwise without graph_begin");
+        return false;
+    }
+    if (!input || !weight || !out || C == 0u || KH == 0u || KW == 0u || stride_h == 0u ||
+        stride_w == 0u) {
+        set_error(err, "Invalid arguments in graph_conv_depthwise");
+        return false;
+    }
+    if (H_in + 2u * pad_h < KH || W_in + 2u * pad_w < KW) {
+        set_error(err, "Kernel exceeds padded input in graph_conv_depthwise");
+        return false;
+    }
+    const uint32_t H_out = (H_in + 2u * pad_h - KH) / stride_h + 1u;
+    const uint32_t W_out = (W_in + 2u * pad_w - KW) / stride_w + 1u;
+    std::vector<float> zero_bias;
+    const float* bias_ptr = bias;
+    if (!bias_ptr) {
+        zero_bias.assign(C, 0.0f);
+        bias_ptr = zero_bias.data();
+    }
+    const VkDeviceSize bytes_in = static_cast<VkDeviceSize>(N) * C * H_in * W_in * sizeof(float);
+    const VkDeviceSize bytes_w = static_cast<VkDeviceSize>(C) * KH * KW * sizeof(float);
+    const VkDeviceSize bytes_b = static_cast<VkDeviceSize>(C) * sizeof(float);
+    const VkDeviceSize bytes_out = static_cast<VkDeviceSize>(N) * C * H_out * W_out * sizeof(float);
+    struct PushConst {
+        uint32_t N, C_in, H_in, W_in, C_out, H_out, W_out, KH, KW, stride_h, stride_w, pad_h, pad_w;
+    } pc{N, C, H_in, W_in, C, H_out, W_out, KH, KW, stride_h, stride_w, pad_h, pad_w};
+    const void* hosts[4] = {input, weight, bias_ptr, out};
+    const VkDeviceSize sizes[4] = {bytes_in, bytes_w, bytes_b, bytes_out};
+    const bool constants[4] = {false, true, true, false};
+    const uint32_t tasks = conv_dispatch::depthwise_invocations(N, C, H_out, W_out);
+    const uint32_t gx = conv_dispatch::workgroups(tasks);
+    if (!impl_->graph_record(KernelId::Conv2DDepthwise, hosts, sizes, constants, 4, &pc, sizeof(pc),
+                             gx, err)) {
         return false;
     }
     impl_->graph_buffers[out].written = true;

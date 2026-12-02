@@ -98,6 +98,44 @@ Batch 8 amortisiert die Dispatch-Kosten nicht: die GPU bleibt per-Dispatch und
 durch den naiven Conv-Shader langsamer, und die CPU ist bereits
 bandbreitengebunden, sodass zusätzliche Threads nichts bringen.
 
+### 3.2 Vulkan-Kernel: Depthwise und Tiling
+
+**Status: Code und Host-Beweis fertig — Messung ausstehend, Gerät nicht verbunden.**
+
+MobileNetV2 hat 19 Depthwise-Convs (`group == C_in == C_out`). Der allgemeine
+Conv-Kernel indiziert Gewichte als `[C_out][C_in][KH][KW]`; ein Depthwise-Layer
+speichert aber einen Filter pro Kanal (`[C][1][KH][KW]`). Deshalb fielen diese 19
+Knoten bisher aus dem GPU-Graph und liefen auf der CPU.
+
+- `backends/vulkan/shaders/conv2d_depthwise_f32.comp` ist ein eigener Kernel für
+  genau diese Form (ein Invocation pro Ausgabeelement, Gewichtsstride `KH*KW`).
+- `backends/vulkan/shaders/conv2d_f32_tiled.comp` ersetzt den bisherigen
+  Eins-Pixel-pro-Invocation-Kernel: ein Invocation besitzt vier aufeinander
+  folgende Pixel einer Ausgabezeile, Dispatch ist
+  `N * C_out * H_out * ceil(W_out / 4)` (eine 256er-Workgroup deckt 1024 Pixel).
+- `runtime/src/onnx_runtime.cpp` entscheidet Depthwise **vor** dem
+  `group == 1`-Zweig und ruft `graph_conv_depthwise`; der allgemeine Zweig nutzt
+  den getileten Kernel.
+- Die Dispatch-Geometrie liegt als `conv_dispatch` im öffentlichen Header, damit
+  Backend und Test dieselbe Rechnung benutzen.
+
+Host-Beweis (dieser Lauf, Rohdaten in
+[`docs/evidence/vulkan_conv_host_proof_2026-12-02.json`](evidence/vulkan_conv_host_proof_2026-12-02.json)):
+
+- beide Shader kompilieren mit `glslc` und bestehen `spirv-val`; der generierte
+  Header stimmt byte-genau mit den Quellen überein (`compile_shaders.py --check`),
+- `tests/test_conv_kernels.cpp` rechnet die Index- und Akkumulationsreihenfolge
+  beider Shader nach und vergleicht sie **bit-identisch** (memcmp) mit der
+  skalaren Referenz: Depthwise 3×3 s1/s2, allgemein 3×3 s2 (W_out = 5, also
+  nicht durch 4 teilbar) und 1×1,
+- jede Ausgabepixel-Position gehört genau einem Tile, und die Workgroup-Zahl
+  deckt alle Invocations ab (inklusive 112×112-Depthwise).
+
+Noch offen: ein Lauf auf dem A56, der belegt, dass eine GPU-Anfrage für
+MobileNetV2 **keinen** Depthwise-Conv mehr im `fallbacks`-Array meldet und dass
+Hash und argmax identisch zum Skalar-Pfad sind. Die GPU-Zahlen in §3 stammen
+vom alten Kernel und sind für den neuen Pfad nicht aussagekräftig.
+
 ## 4. Warum die GPU (noch) nicht gewinnt — und was dagegen gebaut wurde
 
 Die erste GPU-Version submitete **einen Compute-Dispatch pro ONNX-Knoten** und las

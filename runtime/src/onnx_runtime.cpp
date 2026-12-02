@@ -1145,7 +1145,24 @@ bool run_slice(const Plan& plan, const float* input, uint32_t slice, Mode mode,
                 const int64_t group = static_cast<int64_t>(node.attr_or(kAttrGroup, 0, 1));
                 const int64_t dh = static_cast<int64_t>(node.attr_or(kAttrDilations, 0, 1));
                 const int64_t dw = static_cast<int64_t>(node.attr_or(kAttrDilations, 1, 1));
-                if (group == 1 && dh == 1 && dw == 1 && graph_open_ok()) {
+                const uint32_t c_in = ins[0]->dims[1];
+                const uint32_t c_out = ins[1]->dims[0];
+                // group == C_in == C_out is a depthwise layer: one filter per
+                // channel, weights [C][1][KH][KW]. The general kernel's weight
+                // stride cannot express it, so it gets its own shader.
+                const bool depthwise = group > 1 && static_cast<uint32_t>(group) == c_in &&
+                                       c_out == c_in;
+                if (depthwise && dh == 1 && dw == 1 && graph_open_ok()) {
+                    recorded = gpu().backend.graph_conv_depthwise(
+                        ins[0]->data, ins[1]->data, ins.size() > 2 ? ins[2]->data : nullptr,
+                        out->out, ins[0]->dims[0], c_in, ins[0]->dims[2], ins[0]->dims[3],
+                        ins[1]->dims[2], ins[1]->dims[3],
+                        static_cast<uint32_t>(node.attr_or(kAttrStrides, 0, 1)),
+                        static_cast<uint32_t>(node.attr_or(kAttrStrides, 1, 1)),
+                        static_cast<uint32_t>(node.attr_or(kAttrPads, 0, 0)),
+                        static_cast<uint32_t>(node.attr_or(kAttrPads, 1, 0)), nullptr);
+                    attempted = true;
+                } else if (group == 1 && dh == 1 && dw == 1 && graph_open_ok()) {
                     recorded = gpu().backend.graph_conv(
                         ins[0]->data, ins[1]->data, ins.size() > 2 ? ins[2]->data : nullptr,
                         out->out, ins[0]->dims[0], ins[0]->dims[1], ins[0]->dims[2],

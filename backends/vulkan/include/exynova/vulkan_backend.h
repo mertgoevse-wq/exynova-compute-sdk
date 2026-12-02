@@ -10,6 +10,27 @@
 namespace exynova {
 namespace gpu {
 
+// Dispatch geometry for the conv shaders, shared by the backend and the tests so
+// a shader edit cannot silently leave part of the output grid unlaunched.
+namespace conv_dispatch {
+inline constexpr uint32_t kPixelsPerTile = 4u;
+inline constexpr uint32_t kWorkgroup = 256u;
+
+inline uint32_t tiles_w(uint32_t w_out) { return (w_out + 3u) / 4u; }
+
+inline uint32_t tiled_invocations(uint32_t n, uint32_t c_out, uint32_t h_out, uint32_t w_out) {
+    return n * c_out * h_out * tiles_w(w_out);
+}
+
+inline uint32_t depthwise_invocations(uint32_t n, uint32_t c, uint32_t h_out, uint32_t w_out) {
+    return n * c * h_out * w_out;
+}
+
+inline uint32_t workgroups(uint32_t invocations) {
+    return (invocations + kWorkgroup - 1u) / kWorkgroup;
+}
+}  // namespace conv_dispatch
+
 class VulkanComputeBackend {
 public:
     VulkanComputeBackend();
@@ -130,11 +151,20 @@ public:
     // CPU on a phone, so this is the path that actually uses the GPU.
     bool graph_supported();
     bool graph_begin(std::string* err = nullptr);
+    // Tiled general conv: one invocation owns four consecutive pixels of one
+    // output row, so each weight load feeds four accumulators.
     bool graph_conv(const float* input, const float* weight, const float* bias, float* out,
                     uint32_t N, uint32_t C_in, uint32_t H_in, uint32_t W_in,
                     uint32_t C_out, uint32_t KH, uint32_t KW,
                     uint32_t stride_h, uint32_t stride_w,
                     uint32_t pad_h, uint32_t pad_w, std::string* err = nullptr);
+    // Depthwise conv (group == C_in == C_out). Weights are [C][1][KH][KW]; the
+    // channel is both the input and the output channel, so the general kernel's
+    // [C_out][C_in] weight stride cannot express it.
+    bool graph_conv_depthwise(const float* input, const float* weight, const float* bias, float* out,
+                              uint32_t N, uint32_t C, uint32_t H_in, uint32_t W_in,
+                              uint32_t KH, uint32_t KW, uint32_t stride_h, uint32_t stride_w,
+                              uint32_t pad_h, uint32_t pad_w, std::string* err = nullptr);
     bool graph_relu(const float* in, float* out, size_t count, std::string* err = nullptr);
     bool graph_add(const float* a, const float* b, float* out, size_t count,
                    std::string* err = nullptr);
