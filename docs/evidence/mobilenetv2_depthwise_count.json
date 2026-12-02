@@ -1,0 +1,15 @@
+{
+  "model": "mobilenetv2-7.onnx",
+  "conv_nodes": 54,
+  "depthwise_conv_nodes": 17,
+  "groups": [
+    1,
+    32,
+    96,
+    144,
+    192,
+    384,
+    576,
+    960
+  ]
+}

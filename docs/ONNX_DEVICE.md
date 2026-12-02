@@ -102,10 +102,15 @@ bandbreitengebunden, sodass zusätzliche Threads nichts bringen.
 
 **Status: Code und Host-Beweis fertig — Messung ausstehend, Gerät nicht verbunden.**
 
-MobileNetV2 hat 19 Depthwise-Convs (`group == C_in == C_out`). Der allgemeine
-Conv-Kernel indiziert Gewichte als `[C_out][C_in][KH][KW]`; ein Depthwise-Layer
-speichert aber einen Filter pro Kanal (`[C][1][KH][KW]`). Deshalb fielen diese 19
-Knoten bisher aus dem GPU-Graph und liefen auf der CPU.
+MobileNetV2 (`mobilenetv2-7.onnx`) hat 54 Conv-Knoten, davon **17** mit
+`group > 1` und `group == C_in == C_out` (Depthwise). Nachgezählt mit dem
+Repo-Parser, Rohdaten in
+[`docs/evidence/mobilenetv2_depthwise_count.json`](evidence/mobilenetv2_depthwise_count.json) —
+die früher genannte Zahl 19 war die Zahl der CPU-Conv-Knoten eines Laufs, nicht
+die Depthwise-Zahl des Modells. Der allgemeine Conv-Kernel indiziert Gewichte als
+`[C_out][C_in][KH][KW]`; ein Depthwise-Layer speichert aber einen Filter pro
+Kanal (`[C][1][KH][KW]`). Deshalb fielen diese 17 Knoten bisher aus dem
+GPU-Graph und liefen auf der CPU.
 
 - `backends/vulkan/shaders/conv2d_depthwise_f32.comp` ist ein eigener Kernel für
   genau diese Form (ein Invocation pro Ausgabeelement, Gewichtsstride `KH*KW`).
@@ -130,6 +135,13 @@ Host-Beweis (dieser Lauf, Rohdaten in
   nicht durch 4 teilbar) und 1×1,
 - jede Ausgabepixel-Position gehört genau einem Tile, und die Workgroup-Zahl
   deckt alle Invocations ab (inklusive 112×112-Depthwise).
+
+Fallback-Einträge nennen die Conv-Art jetzt beim Namen (`Conv(depthwise)`,
+`Conv(group=N)`, sonst nur `Conv`), damit die Zielvorgabe „kein Depthwise-Conv im
+`fallbacks`-Array" überhaupt prüfbar ist. Asymmetrische Pads (`pads=[t,l,b,r]` mit
+`t != b` oder `l != r`) bleiben bewusst auf der CPU: beide Shader nehmen einen
+Pad-Wert pro Achse, ein anderer Output-Rahmen würde sonst über den Puffer
+schreiben.
 
 Noch offen: ein Lauf auf dem A56, der belegt, dass eine GPU-Anfrage für
 MobileNetV2 **keinen** Depthwise-Conv mehr im `fallbacks`-Array meldet und dass

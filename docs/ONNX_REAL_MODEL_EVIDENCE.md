@@ -49,10 +49,11 @@ Ausführung** einmal real durchlaufen, ohne `onnx`/`onnxruntime`.
   Graphen daher **nicht** aus und täuscht keine Zahlen vor. Selbst mit
   BatchNorm-Unterstützung wäre die reine Python-Conv-Referenz für 224×224 zu
   langsam für einen sinnvollen Lauf; das ist ein bekannter, offener Punkt.
-- Es gibt weiterhin **keinen ONNX-Graph-Executor** in `runtime/`, `sdk/` oder
-  `android/`; `runnable_today=false` gilt für jedes Modell. Die Ausführung auf
-  der NPU bleibt durch `BLK-05` blockiert (kein lizenzierter
-  S5E8855-NCP-v26-Compiler).
+- Der ONNX-Graph-Executor liegt seit dem Geräte-Slice in
+  `runtime/src/onnx_runtime.cpp` (`.exyndev`, CPU und Vulkan). Ob ein Modell
+  lauffähig ist, sagt `device_unsupported_ops` im Plan — nicht mehr ein
+  statisches Feld. Die Ausführung auf der NPU bleibt durch `BLK-05` blockiert
+  (kein lizenzierter S5E8855-NCP-v26-Compiler).
 
 ## Reproduzierbarkeit
 

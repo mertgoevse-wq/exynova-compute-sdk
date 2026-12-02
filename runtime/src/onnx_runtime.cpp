@@ -1147,12 +1147,19 @@ bool run_slice(const Plan& plan, const float* input, uint32_t slice, Mode mode,
                 const int64_t dw = static_cast<int64_t>(node.attr_or(kAttrDilations, 1, 1));
                 const uint32_t c_in = ins[0]->dims[1];
                 const uint32_t c_out = ins[1]->dims[0];
+                // Both conv shaders take a single pad value per axis. A model
+                // with asymmetric pads would need a different output size, so
+                // it stays on the CPU reference instead of writing past the
+                // buffer.
+                const bool graph_pads_ok =
+                    node.attr_or(kAttrPads, 0, 0) == node.attr_or(kAttrPads, 2, 0) &&
+                    node.attr_or(kAttrPads, 1, 0) == node.attr_or(kAttrPads, 3, 0);
                 // group == C_in == C_out is a depthwise layer: one filter per
                 // channel, weights [C][1][KH][KW]. The general kernel's weight
                 // stride cannot express it, so it gets its own shader.
                 const bool depthwise = group > 1 && static_cast<uint32_t>(group) == c_in &&
                                        c_out == c_in;
-                if (depthwise && dh == 1 && dw == 1 && graph_open_ok()) {
+                if (depthwise && dh == 1 && dw == 1 && graph_pads_ok && graph_open_ok()) {
                     recorded = gpu().backend.graph_conv_depthwise(
                         ins[0]->data, ins[1]->data, ins.size() > 2 ? ins[2]->data : nullptr,
                         out->out, ins[0]->dims[0], c_in, ins[0]->dims[2], ins[0]->dims[3],
@@ -1162,7 +1169,7 @@ bool run_slice(const Plan& plan, const float* input, uint32_t slice, Mode mode,
                         static_cast<uint32_t>(node.attr_or(kAttrPads, 0, 0)),
                         static_cast<uint32_t>(node.attr_or(kAttrPads, 1, 0)), nullptr);
                     attempted = true;
-                } else if (group == 1 && dh == 1 && dw == 1 && graph_open_ok()) {
+                } else if (group == 1 && dh == 1 && dw == 1 && graph_pads_ok && graph_open_ok()) {
                     recorded = gpu().backend.graph_conv(
                         ins[0]->data, ins[1]->data, ins.size() > 2 ? ins[2]->data : nullptr,
                         out->out, ins[0]->dims[0], ins[0]->dims[1], ins[0]->dims[2],
@@ -1366,9 +1373,20 @@ bool run_slice(const Plan& plan, const float* input, uint32_t slice, Mode mode,
         if (!used_gpu && (mode == Mode::Gpu || mode == Mode::Hybrid)) {
             // A GPU request must say which nodes ran on the CPU; the CLI and the
             // app print this list instead of implying the whole graph was on GPU.
-            stats->fallbacks.push_back("node " + std::to_string(ni) + " " +
-                                       op_code_name(node.op) + " ran on CPU (" +
-                                       node.outputs[0] + ")");
+            std::string label = op_code_name(node.op);
+            if (node.op == kOpConv && ins.size() >= 2 && ins[0]->dims.size() == 4 &&
+                ins[1]->dims.size() == 4) {
+                const int64_t fallback_group = static_cast<int64_t>(node.attr_or(kAttrGroup, 0, 1));
+                const uint32_t fallback_c_in = ins[0]->dims[1];
+                if (fallback_group > 1) {
+                    label += static_cast<uint32_t>(fallback_group) == fallback_c_in &&
+                                     ins[1]->dims[0] == fallback_c_in
+                                 ? "(depthwise)"
+                                 : "(group=" + std::to_string(fallback_group) + ")";
+                }
+            }
+            stats->fallbacks.push_back("node " + std::to_string(ni) + " " + label +
+                                       " ran on CPU (" + node.outputs[0] + ")");
         }
         stats->kernel_ms += elapsed;
         if (used_gpu) {

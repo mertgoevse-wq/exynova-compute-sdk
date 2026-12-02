@@ -1,5 +1,13 @@
 # ExyNova — Changelog
 
+## Vulkan-Conv-Kernel für MobileNetV2 (`2026-12-02`)
+
+### Added & Verified
+- **Depthwise- und Tiling-Kernel:** `conv2d_depthwise_f32.comp` führt die 17 Depthwise-Convs von `mobilenetv2-7.onnx` (54 Conv-Knoten, mit dem Repo-Parser gezählt: `docs/evidence/mobilenetv2_depthwise_count.json`) als eigenen Vulkan-Kernel aus; `conv2d_f32_tiled.comp` erledigt vier Pixel pro Invocation. Die Dispatch-Geometrie liegt als `conv_dispatch` im öffentlichen Header.
+- **Host-Beweis statt Behauptung:** `tests/test_conv_kernels.cpp` (ctest) rechnet beide Shader-Indexpfade nach und vergleicht **bit-identisch** mit der skalaren Referenz; `tests/test_vulkan_kernels.py` erzwingt `compile_shaders.py --check` (17 Shader, `glslc` + `spirv-val`) und die Backend-/Runtime-Verdrahtung. Rohdaten: `docs/evidence/vulkan_conv_host_proof_2026-12-02.json`.
+- **Ehrlicher Status:** Das A56 war bei diesem Lauf nicht verbunden; `docs/ONNX_DEVICE.md` §3.2 sagt „Messung ausstehend, Gerät nicht verbunden" und behauptet keine GPU-Zahlen. Fallback-Einträge nennen jetzt `Conv(depthwise)` / `Conv(group=N)`, asymmetrische Pads bleiben auf der CPU.
+- **Aufräumen:** inertes `runnable_today` gelöscht; `onnx_exec` bezieht die Op-Menge aus `onnx_ops.NUMPY_EXECUTOR_OPS` und bricht bei Abweichung beim Import ab.
+
 ## ONNX-Reuse, Multimodal-Mesh & verifizierte Geräteantworten (`2026-12-02`)
 
 ### Added & Verified

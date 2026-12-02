@@ -22,6 +22,7 @@ from typing import Any, Iterable, Sequence
 import numpy as np
 
 from compiler.exynova_compile.onnx_bridge import Initializer, OnnxModel, OnnxNode
+from compiler.exynova_compile.onnx_ops import NUMPY_EXECUTOR_OPS
 
 
 class OnnxExecError(RuntimeError):
@@ -302,7 +303,7 @@ def _batchnorm(node: OnnxNode, inputs: Sequence[Any]) -> np.ndarray:
     return out.astype(x.dtype, copy=False)
 
 
-_OPS = {
+_HANDLERS = {
     "BatchNormalization": lambda n, i, e: _batchnorm(n, i),
     "MatMul": lambda n, i, e: np.matmul(_as_array(i[0], "MatMul A"), _as_array(i[1], "MatMul B")),
     "Gemm": lambda n, i, e: _gemm(n, i),
@@ -348,6 +349,15 @@ _OPS = {
     "Constant": lambda n, i, e: _constant(n, i),
 }
 
+# The executable op set lives in onnx_ops; this table may not drift from it.
+_missing_handlers = NUMPY_EXECUTOR_OPS - set(_HANDLERS)
+_extra_handlers = set(_HANDLERS) - NUMPY_EXECUTOR_OPS
+if _missing_handlers or _extra_handlers:
+    raise RuntimeError(
+        "onnx_exec handlers disagree with onnx_ops.NUMPY_EXECUTOR_OPS: "
+        f"missing={sorted(_missing_handlers)} extra={sorted(_extra_handlers)}"
+    )
+_OPS = {name: _HANDLERS[name] for name in sorted(NUMPY_EXECUTOR_OPS)}
 SUPPORTED_OPS = frozenset(_OPS)
 
 
