@@ -77,6 +77,27 @@ Turbo-Split mit **1,44×** (Median, 1,42–1,53×), und der ist durch die
 ENN-Laufzeit gedeckelt: bei 31 ms ONNX und 66 ms ENN liegt die Decke bei
 1 + 31/66 = 1,47×, mehr geht nur mit gleich langen Beinen.
 
+### 3.1 Batch 8 auf dem Gerät
+
+`--batch 8` schlug lange mit `shape-only op element count mismatch at node 101`
+fehl: MobileNetV2 endet auf `Reshape` mit Ziel `[0, -1]`, und die Shape-Inferenz
+löste `-1` gegen das ganze Tensor-Volumen statt gegen die bereits aufgelösten
+Dimensionen auf ([8, 8000] statt [8, 1000]). Der Fehler ist behoben und durch
+`tests/test_onnx_exec.py::DevicePlanBatchTest` abgedeckt.
+
+Gemessen (A56, gekühlt, 5 Iterationen, identischer Hash `086db718c181f5d7`,
+argmax 7881 in allen Modi):
+
+| Modus | best ms | mean ms | Speedup vs. scalar |
+|---|---:|---:|---:|
+| scalar | 560,7 | 622,9 | 1,00× |
+| CPU (Threads) | 558,2 | 598,9 | 1,00× |
+| GPU (Vulkan) | 1315,5 | 1377,2 | 0,43× |
+
+Batch 8 amortisiert die Dispatch-Kosten nicht: die GPU bleibt per-Dispatch und
+durch den naiven Conv-Shader langsamer, und die CPU ist bereits
+bandbreitengebunden, sodass zusätzliche Threads nichts bringen.
+
 ## 4. Warum die GPU (noch) nicht gewinnt — und was dagegen gebaut wurde
 
 Die erste GPU-Version submitete **einen Compute-Dispatch pro ONNX-Knoten** und las

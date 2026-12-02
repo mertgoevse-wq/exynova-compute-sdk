@@ -980,7 +980,11 @@ def _infer_node(node: OnnxNode, env: _Inference) -> tuple[list[Shape | None], in
                 if dim == 0 and i < len(x):
                     resolved.append(x[i])
                 elif dim == -1:
-                    known = _prod([d for d in target if d > 0])
+                    # 0 means "copy from the input", so it contributes to the
+                    # known product too. Ignoring it made [0, -1] resolve -1
+                    # against the whole tensor, e.g. [8, 8000] for a batched
+                    # [8, 1000, 1, 1] flatten.
+                    known = _prod([d for d in resolved if d])
                     total = _prod(x)
                     resolved.append(int(total // known) if total is not None and known else None)
                 else:

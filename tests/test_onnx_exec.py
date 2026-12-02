@@ -18,6 +18,7 @@ from compiler.exynova_compile.onnx_exec import (
     execute_onnx,
     unsupported_nodes,
 )
+from compiler.exynova_compile.device_plan import build_device_plan
 
 
 class OnnxExecTest(unittest.TestCase):
@@ -199,6 +200,24 @@ class OnnxExecTest(unittest.TestCase):
         )
         with self.assertRaises(OnnxExecError):
             execute_onnx(read_onnx(raw), {"x": np.zeros((3, 2), dtype=np.float32)})
+
+
+class DevicePlanBatchTest(unittest.TestCase):
+    def test_reshape_zero_minus_one_survives_a_batch_override(self) -> None:
+        # [0, -1] means "keep dim0, infer the rest". Resolving -1 against the
+        # whole tensor instead of the already-resolved dims produced [8, 8000]
+        # for a batched [8, 1000, 1, 1] flatten, and the device executor
+        # rejected the plan. MobileNetV2's final Reshape is exactly this shape.
+        raw = encode_model(
+            "flat",
+            [encode_node("Reshape", ["x", "shape"], ["y"])],
+            [encode_tensor("shape", np.asarray([0, -1], dtype=np.int64))],
+            [encode_value_info("x", [1, 2, 1, 1])],
+            [encode_value_info("y", [1, 2])],
+        )
+        plan = build_device_plan(read_onnx(raw), batch=8)
+        out = plan.tensors["y"]
+        self.assertEqual(list(out.dims), [8, 2])
 
 
 if __name__ == "__main__":

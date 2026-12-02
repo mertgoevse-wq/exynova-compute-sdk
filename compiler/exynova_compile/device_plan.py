@@ -426,9 +426,20 @@ def build_device_plan(model: OnnxModel, *, batch: int | None = None) -> DevicePl
             raise DevicePlanError("graph input has no static shape")
         work.inputs = [replace(work.inputs[0], shape=[int(batch)] + [int(v) for v in shape[1:]])] + list(work.inputs[1:])
 
+    opset = work.opset_version
+    shapes, _, _ = infer_shapes(work)
+
+    # Map input tensor shapes onto the (possibly batch-overridden) graph inputs.
+    for info in work.inputs:
+        if info.shape is not None:
+            shapes[info.name] = [int(v) for v in info.shape]
+
     if batch is not None and batch > 1:
-        # Static Reshape targets carry the source batch (usually 1). Without
-        # rewriting them the shape pass would infer [1, ...] for a batched plan.
+        # Static Reshape targets carry the source batch (usually 1) and are often
+        # [1, -1] or [1, N]. Copying only the leading digit leaves a -1 the
+        # emitter resolves against the unbatched element count, which produced
+        # [8, 8000] for MobileNet's final flatten and failed the shape check.
+        # Recompute the whole target from the real batched input count instead.
         for node in work.nodes:
             if node.op_type != "Reshape" or len(node.inputs) < 2:
                 continue
@@ -439,22 +450,21 @@ def build_device_plan(model: OnnxModel, *, batch: int | None = None) -> DevicePl
             if values is None:
                 continue
             target = [int(v) for v in np.asarray(values).reshape(-1)]
-            if target and target[0] == 1:
-                target[0] = int(batch)
-                work.initializers[node.inputs[1]] = Initializer(
-                    name=init.name,
-                    dims=[len(target)],
-                    data_type=init.data_type,
-                    _values=np.asarray(target, dtype=np.int64),
-                )
-
-    opset = work.opset_version
-    shapes, _, _ = infer_shapes(work)
-
-    # Map input tensor shapes onto the (possibly batch-overridden) graph inputs.
-    for info in work.inputs:
-        if info.shape is not None:
-            shapes[info.name] = [int(v) for v in info.shape]
+            src_shape = shapes.get(node.inputs[0])
+            if not target or not src_shape:
+                continue
+            count = 1
+            for v in src_shape:
+                count *= int(v)
+            if target[0] not in (1, -1, int(batch)) or count % int(batch) != 0:
+                continue
+            flat = [int(batch), count // int(batch)]
+            work.initializers[node.inputs[1]] = Initializer(
+                name=init.name,
+                dims=[len(flat)],
+                data_type=init.data_type,
+                _values=np.asarray(flat, dtype=np.int64),
+            )
 
     unsupported = sorted({n.op_type for n in work.nodes if n.op_type not in DEVICE_OPS})
     if unsupported:

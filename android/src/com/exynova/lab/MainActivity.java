@@ -180,7 +180,6 @@ public class MainActivity extends Activity {
     private LinearLayout mainColumn, headerLayout, bottomNavBar, drawerPanel, drawerNavList, drawerHistoryList;
     private FrameLayout tabHost;
     private View drawerScrim, headerDivider, instrumentDivider, bottomNavDivider;
-    private HardwareInstrumentBar hardwareInstrumentBar;
     private TextView topModelTitle, topNewChatBtn, topMenuBtn, drawerThemeChip, drawerHwStatus;
     private final TextView[] drawerNavBtns = new TextView[4];
     private final TextView[] bottomNavBtns = new TextView[4];
@@ -1912,10 +1911,6 @@ public class MainActivity extends Activity {
         av.metaLine.setTypeface(Typeface.MONOSPACE);
         renderAssistantText(av, "▌");
         updateGeneratingUi(true);
-        if (hardwareInstrumentBar != null) {
-            hardwareInstrumentBar.setLiveActivity(false, true, false,
-                    temperature <= 0.05f ? "GPU GREEDY" : "GPU Q4_0", C_GPU);
-        }
 
         final String modelCopy = selectedModelPath;
         final String modelName = modelCopy.isEmpty() ? "" : new File(modelCopy).getName();
@@ -1966,9 +1961,6 @@ public class MainActivity extends Activity {
                         av.orbitalLoader.setActive(false);
                         av.orbitalLoader.setVisibility(View.GONE);
                     }
-                    if (hardwareInstrumentBar != null) {
-                        hardwareInstrumentBar.updateTelemetry(cpuAssistMs, gpuStepMs, 0.0, "GPU " + qName, C_GPU);
-                    }
                     renderAssistantText(av, finalMsg);
                     av.metaLine.setText(meta);
                     chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
@@ -2005,9 +1997,6 @@ public class MainActivity extends Activity {
         av.metaLine.setTypeface(Typeface.MONOSPACE);
         renderAssistantText(av, "▌");
         updateGeneratingUi(true);
-        if (hardwareInstrumentBar != null) {
-            hardwareInstrumentBar.setLiveActivity(false, true, true, "GPU+NPU", C_NPU);
-        }
 
         final String modelCopy = selectedModelPath;
         final String nncCopy = selectedNncPath;
@@ -2053,9 +2042,6 @@ public class MainActivity extends Activity {
                     if (av.orbitalLoader != null) {
                         av.orbitalLoader.setActive(false);
                         av.orbitalLoader.setVisibility(View.GONE);
-                    }
-                    if (hardwareInstrumentBar != null) {
-                        hardwareInstrumentBar.updateTelemetry(0.0, gpuMs, npuMs, "GPU+NPU", C_NPU);
                     }
                     renderAssistantText(av, finalMsg);
                     av.metaLine.setText(meta);
@@ -2656,9 +2642,6 @@ public class MainActivity extends Activity {
             final int[] cols = new int[]{C_CPU, C_GPU, C_NPU, Color.parseColor("#FB923C"), Color.parseColor("#2DD4BF"), C_TURBO};
             int mIdx = Math.max(0, Math.min(5, mode));
             runOnUiThread(() -> {
-                if (hardwareInstrumentBar != null && !isGenerating.get()) {
-                    hardwareInstrumentBar.updateTelemetry(cpuMs, gpuMs, npuMs, names[mIdx], cols[mIdx]);
-                }
             });
         });
 
@@ -2668,10 +2651,6 @@ public class MainActivity extends Activity {
             if (now - lastBarTelemetryMs < 180L || currentTab != 2 || activeGameIdx != 1) return;
             lastBarTelemetryMs = now;
             runOnUiThread(() -> {
-                if (hardwareInstrumentBar != null && !isGenerating.get()) {
-                    hardwareInstrumentBar.updateTelemetry(0.0, gpuMs, npuMs,
-                            npuActive ? "GPU+NPU" : "GPU SWARM", npuActive ? C_NPU : C_GPU);
-                }
             });
         });
 
@@ -3441,9 +3420,6 @@ public class MainActivity extends Activity {
             studioLoader.setVisibility(View.VISIBLE);
             studioLoader.setActive(true);
         }
-        if (hardwareInstrumentBar != null) {
-            hardwareInstrumentBar.setLiveActivity(false, false, true, "NPU ENN", C_NPU);
-        }
         final String nncCopy = selectedNncPath;
         final int scCopy = studioSceneId;
         final int[] customCopy = customStudioPixels;
@@ -3468,9 +3444,6 @@ public class MainActivity extends Activity {
                         if (studioLoader != null) {
                             studioLoader.setActive(false);
                             studioLoader.setVisibility(View.GONE);
-                        }
-                        if (hardwareInstrumentBar != null) {
-                            hardwareInstrumentBar.updateTelemetry(cpuMs, 0.0, npuMs, "NPU ENN", C_NPU);
                         }
                         studioBeforeView.setImageBitmap(bBefore);
                         studioAfterView.setImageBitmap(bAfter);
@@ -3522,9 +3495,6 @@ public class MainActivity extends Activity {
             sysHybridBenchBtn.setEnabled(false);
         }
         setSysLoaderActive(true);
-        if (hardwareInstrumentBar != null) {
-            hardwareInstrumentBar.setLiveActivity(false, true, true, "HYBRID V4", C_NPU);
-        }
         String modelCandidate = selectedModelPath;
         if (modelCandidate == null || modelCandidate.isEmpty()) {
             List<File> localModels = listLocalExyllmFiles();
@@ -3558,9 +3528,6 @@ public class MainActivity extends Activity {
                     setSysLoaderActive(false);
                     if (sysHybridBenchBtn != null) sysHybridBenchBtn.setEnabled(true);
                     if (sysOutBox != null) sysOutBox.setText(pretty);
-                    if (hardwareInstrumentBar != null) {
-                        hardwareInstrumentBar.updateTelemetry(0.0, gpuMs, npuMs, "HYBRID V4", C_NPU);
-                    }
                     Log.i(TAG, "HYBRID_BENCH_DONE -> " + outFile.getAbsolutePath());
                 });
             } catch (Throwable t) {
@@ -3659,9 +3626,6 @@ public class MainActivity extends Activity {
 
     private void runSixModeMatrixBench(String reqModel, String reqNnc, int flappyFrames) {
         setSixModeCardsBusy(true, "Läuft: Messe 6 Hardware-Modi (CPU/GPU/NPU/Coop/Turbo 3-PU)…");
-        if (hardwareInstrumentBar != null) {
-            hardwareInstrumentBar.setLiveActivity(true, true, true, "TURBO", C_TURBO);
-        }
         final String modelFinal = resolveSafeModelForIntent(reqModel);
         String nncCandidate = (selectedNncPath == null || selectedNncPath.isEmpty()) ? NNC_HUMANSEG : selectedNncPath;
         if (reqNnc != null && !reqNnc.trim().isEmpty()) {
@@ -3718,7 +3682,6 @@ public class MainActivity extends Activity {
     }
 
     private void updateInstrumentBarFromSixMode(JSONObject json) {
-        if (hardwareInstrumentBar == null || json == null) return;
         JSONArray ai = json.optJSONArray("ai_modes");
         JSONObject turbo = null;
         if (ai != null && ai.length() > 0) {
@@ -3732,7 +3695,6 @@ public class MainActivity extends Activity {
             double cpuMs = turbo.optDouble("cpu_ms", turbo.optDouble("mean_cpu_ms", 0.0));
             double gpuMs = turbo.optDouble("gpu_ms", turbo.optDouble("mean_gpu_ms", 0.0));
             double npuMs = turbo.optDouble("npu_ms", turbo.optDouble("mean_npu_ms", 0.0));
-            hardwareInstrumentBar.updateTelemetry(cpuMs, gpuMs, npuMs, "TURBO", C_TURBO);
         }
     }
 
@@ -3902,9 +3864,6 @@ public class MainActivity extends Activity {
         sysOutBox.setText("Benchmark läuft auf Xclipse 540...");
         quantBarsLayout.removeAllViews();
         setSysLoaderActive(true);
-        if (hardwareInstrumentBar != null) {
-            hardwareInstrumentBar.setLiveActivity(false, true, false, "GPU BENCH", C_GPU);
-        }
         worker.execute(() -> {
             try {
                 String raw = ExyNovaNative.nativeRunQuantBenchJson(512, 512, 15);
@@ -3930,9 +3889,6 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     setSysLoaderActive(false);
                     sysOutBox.setText(sb.toString().trim());
-                    if (hardwareInstrumentBar != null && finalQ4Ms > 0.0) {
-                        hardwareInstrumentBar.updateTelemetry(0.0, finalQ4Ms, 0.0, "GPU Q4_0", C_GPU);
-                    }
                     if (arr != null) {
                         for (int i = 0; i < arr.length(); i++) {
                             JSONObject r = arr.optJSONObject(i);
