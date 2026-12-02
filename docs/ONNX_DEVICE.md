@@ -52,6 +52,10 @@ Befehl: `exynova_onnx_bench <plan> --iters N --json`, identisch in der App über
 | MobileNetV2 b1 | CPU | 166,63 | 157,0–177,0 | 0,75× |
 | MobileNetV2 b1 | GPU | 344,09 | 322,4–350,8 | 0,37× |
 
+Eine spätere Nachmessung (Audit 2) lag 5–12 % höher — MNIST hybrid 9,41 ms,
+MobileNet GPU 325 ms — also Thermal-/Scheduler-Drift bei gleichem Codepfad, keine
+andere Messmethode. Die Streuung ist Teil des Ergebnisses, nicht ein Ausreißer.
+
 Turbo (ONNX-Plan und Samsung-ENN parallel), 10 Iterationen, 3 Läufe:
 
 | Größe | Median |
@@ -85,11 +89,12 @@ Gegenmaßnahmen im Code:
 1. **Device-resident Graph** (`VulkanComputeBackend::graph_begin/graph_conv/.../graph_end`):
    viele Kernel werden in *einen* Command Buffer geschrieben, einmal submitted und
    erst am Kettenende zurückgelesen. Zwischen den Dispatches liegt eine
-   Compute→Compute-Barriere. MobileNet GPU: 335 → 220 ms (−34 %).
-2. **Nur notwendige Readbacks**: `graph_mark_output` kopiert nur Tensoren, die der
-   nächste CPU-Knoten liest. (Der erste Versuch kopierte zu wenig und lieferte ein
-   falsches Ergebnis; deshalb wird derzeit jeder geschriebene Tensor kopiert —
-   Korrektheit vor Tempo, siehe §7.)
+   Compute→Compute-Barriere. MobileNet GPU: 335 → 220 ms in der Bestmarke (−34 %);
+   im Median bleiben 344 ms.
+2. **Readback**: `graph_end` kopiert **jeden** geschriebenen Tensor zurück. Ein
+   partieller Readback (nur die Eingaben des nächsten CPU-Knotens) lieferte bei
+   aliasten Views ein falsches MobileNet-Ergebnis und ist deshalb bewusst nicht
+   aktiv; Korrektheit vor Tempo (§7).
 3. **Hybrid = echter Batch-Split**: GPU und CPU rechnen je eine Hälfte des Batches
    parallel, kein stiller Fallback. Für Batch 1 wird Hybrid ehrlich abgelehnt.
 

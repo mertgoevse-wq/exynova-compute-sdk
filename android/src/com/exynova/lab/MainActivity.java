@@ -1018,8 +1018,8 @@ public class MainActivity extends Activity {
         // The oscilloscope strip used to sit above every screen. It duplicated
         // the Lab page and consumed ~70dp on a phone, so it is kept constructed
         // (other code updates it) but no longer occupies the layout.
-        hardwareInstrumentBar = new HardwareInstrumentBar(this);
-        hardwareInstrumentBar.setOnModePillClickListener(v -> selectTab(3));
+        // The instrument bar is intentionally not constructed: it used to run
+        // per-frame telemetry for a view that is no longer in the layout.
 
         tabHost = new FrameLayout(this);
         mainColumn.addView(tabHost, new LinearLayout.LayoutParams(
@@ -2587,7 +2587,7 @@ public class MainActivity extends Activity {
         flappyControlsRow.setOrientation(LinearLayout.VERTICAL);
         flappyControlsRow.setPadding(0, dp(8), 0, dp(6));
 
-        String[] modes = new String[]{"CPU", "GPU", "NPU", "CPU+GPU", "GPU+NPU", "TURBO 3-PU"};
+        String[] modes = new String[]{"CPU", "GPU", "NPU", "CPU+GPU", "GPU+NPU", "TURBO"};
         for (int r = 0; r < 2; r++) {
             LinearLayout mRow = new LinearLayout(this);
             mRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -2652,7 +2652,7 @@ public class MainActivity extends Activity {
             long now = System.currentTimeMillis();
             if (now - lastBarTelemetryMs < 180L || currentTab != 2 || activeGameIdx != 0) return;
             lastBarTelemetryMs = now;
-            final String[] names = new String[]{"CPU", "GPU", "NPU", "CPU+GPU", "GPU+NPU", "TURBO 3-PU"};
+            final String[] names = new String[]{"CPU", "GPU", "NPU", "CPU+GPU", "GPU+NPU", "TURBO"};
             final int[] cols = new int[]{C_CPU, C_GPU, C_NPU, Color.parseColor("#FB923C"), Color.parseColor("#2DD4BF"), C_TURBO};
             int mIdx = Math.max(0, Math.min(5, mode));
             runOnUiThread(() -> {
@@ -3599,14 +3599,14 @@ public class MainActivity extends Activity {
         LinearLayout tCol = new LinearLayout(this);
         tCol.setOrientation(LinearLayout.VERTICAL);
         TextView title = new TextView(this);
-        title.setText("6-MODUS TURBO MATRIX");
+        title.setText("PROZESSOR-MATRIX");
         title.setTextColor(C_TEXT_MAIN);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         title.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         tCol.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("CPU · GPU · NPU · CPU+GPU · GPU+NPU · TURBO 3-PU");
+        sub.setText("CPU · GPU · NPU · CPU+GPU · GPU+NPU · TURBO");
         sub.setTextColor(C_TEXT_MUTED);
         sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
         sub.setTypeface(Typeface.MONOSPACE);
@@ -3619,7 +3619,7 @@ public class MainActivity extends Activity {
         hdr.addView(card.loader, new LinearLayout.LayoutParams(dp(26), dp(26)));
         card.root.addView(hdr);
 
-        card.runBtn = makePrimaryBtn("⚡ 6-Modus Turbo Matrix starten", C_TURBO);
+        card.runBtn = makePrimaryBtn("⚡ Matrix starten", C_TURBO);
         card.runBtn.setTextColor(Color.WHITE);
         LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -3660,7 +3660,7 @@ public class MainActivity extends Activity {
     private void runSixModeMatrixBench(String reqModel, String reqNnc, int flappyFrames) {
         setSixModeCardsBusy(true, "Läuft: Messe 6 Hardware-Modi (CPU/GPU/NPU/Coop/Turbo 3-PU)…");
         if (hardwareInstrumentBar != null) {
-            hardwareInstrumentBar.setLiveActivity(true, true, true, "TURBO 3-PU", C_TURBO);
+            hardwareInstrumentBar.setLiveActivity(true, true, true, "TURBO", C_TURBO);
         }
         final String modelFinal = resolveSafeModelForIntent(reqModel);
         String nncCandidate = (selectedNncPath == null || selectedNncPath.isEmpty()) ? NNC_HUMANSEG : selectedNncPath;
@@ -3732,7 +3732,7 @@ public class MainActivity extends Activity {
             double cpuMs = turbo.optDouble("cpu_ms", turbo.optDouble("mean_cpu_ms", 0.0));
             double gpuMs = turbo.optDouble("gpu_ms", turbo.optDouble("mean_gpu_ms", 0.0));
             double npuMs = turbo.optDouble("npu_ms", turbo.optDouble("mean_npu_ms", 0.0));
-            hardwareInstrumentBar.updateTelemetry(cpuMs, gpuMs, npuMs, "TURBO 3-PU", C_TURBO);
+            hardwareInstrumentBar.updateTelemetry(cpuMs, gpuMs, npuMs, "TURBO", C_TURBO);
         }
     }
 

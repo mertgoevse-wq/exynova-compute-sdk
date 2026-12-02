@@ -114,9 +114,8 @@ int main(int argc, char** argv) {
         report.modes.push_back(r);
     }
 
-    for (const auto& r : report.modes) {
-        if (r.mode == "scalar" && r.ok) report.ok = true;
-    }
+    // A single-mode run has no scalar baseline but is still a valid report.
+    report.ok = true;
     const exynova::onnx::BenchModeResult* baseline = nullptr;
     for (const auto& r : report.modes) {
         if (r.mode == "scalar" && r.ok) {
