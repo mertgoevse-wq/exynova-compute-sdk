@@ -5,7 +5,6 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
-import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.view.MotionEvent;
@@ -89,8 +88,12 @@ public class NeonSwarmView extends View {
         trailPaint.setStyle(Paint.Style.STROKE);
         trailPaint.setStrokeWidth(2.4f);
 
-        hudBgPaint.setColor(Color.argb(180, 9, 13, 24));
-        hudTextPaint.setTypeface(Typeface.MONOSPACE);
+        hudBgPaint.setColor(0xCC0E1116);
+        hudTextPaint.setTypeface(Typeface.SANS_SERIF);
+    }
+
+    private float dp(float v) {
+        return v * getResources().getDisplayMetrics().density;
     }
 
     public void setTelemetryListener(TelemetryListener l) {
@@ -273,23 +276,41 @@ public class NeonSwarmView extends View {
             canvas.drawCircle(ax, ay, 5.5f, agentPaint);
         }
 
-        // Top compact HUD
-        float pad = Math.max(14f, w * 0.025f);
-        RectF hud = new RectF(pad, pad, w - pad, pad + Math.max(72f, h * 0.13f));
-        canvas.drawRoundRect(hud, 16f, 16f, hudBgPaint);
+        // Top HUD bar (semi-transparent dark OLED bar, right-aligned FPS never clips)
+        float hudH = Math.max(dp(48f), h * 0.11f);
+        float marginX = dp(14f);
+        hudBgPaint.setColor(0xCC0E1116);
+        canvas.drawRect(0f, 0f, w, hudH, hudBgPaint);
+        gridPaint.setColor(0xFF262D3A);
+        canvas.drawLine(0f, hudH, w, hudH, gridPaint);
+        gridPaint.setColor(Color.argb(30, 56, 189, 248));
 
-        hudTextPaint.setColor(lastNpuActive ? Color.parseColor("#10B981") : Color.parseColor("#38BDF8"));
-        hudTextPaint.setTextSize(Math.max(20f, h * 0.032f));
-        canvas.drawText(String.format(Locale.US,
-                "128x NEON SWARM · %s",
-                lastNpuActive ? "VULKAN GPU + ENN NPU" : "VULKAN GPU"),
-                hud.left + 18f, hud.top + hudTextPaint.getTextSize() + 10f, hudTextPaint);
+        float row1Y = hudH * 0.44f;
+        float row2Y = hudH * 0.80f;
 
-        hudTextPaint.setColor(Color.WHITE);
-        hudTextPaint.setTextSize(Math.max(19f, h * 0.030f));
-        canvas.drawText(String.format(Locale.US,
-                "Ziele: %d   FPS: %.0f   GPU: %.2f ms   NPU: %.2f ms",
-                collected, liveFps, lastGpuMs, lastNpuMs),
-                hud.left + 18f, hud.bottom - 14f, hudTextPaint);
+        hudTextPaint.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        hudTextPaint.setTextSize(dp(12.5f));
+        hudTextPaint.setTextAlign(Paint.Align.LEFT);
+        hudTextPaint.setColor(Color.parseColor("#F1F5F9"));
+        canvas.drawText("Score: " + collected, marginX, row1Y, hudTextPaint);
+
+        hudTextPaint.setTextAlign(Paint.Align.CENTER);
+        hudTextPaint.setColor(lastNpuActive ? Color.parseColor("#22C55E") : Color.parseColor("#38BDF8"));
+        canvas.drawText(lastNpuActive ? "Hybrid (GPU+NPU)" : "Vulkan GPU", w * 0.5f, row1Y, hudTextPaint);
+
+        hudTextPaint.setTextAlign(Paint.Align.RIGHT);
+        hudTextPaint.setColor(Color.parseColor("#22C55E"));
+        canvas.drawText(String.format(Locale.US, "FPS: %.0f", liveFps), w - marginX, row1Y, hudTextPaint);
+
+        hudTextPaint.setTypeface(Typeface.MONOSPACE);
+        hudTextPaint.setTextSize(dp(10.5f));
+        hudTextPaint.setTextAlign(Paint.Align.LEFT);
+        hudTextPaint.setColor(Color.parseColor("#94A3B8"));
+        canvas.drawText("128x Swarm Agents", marginX, row2Y, hudTextPaint);
+
+        hudTextPaint.setTextAlign(Paint.Align.RIGHT);
+        hudTextPaint.setColor(Color.parseColor("#38BDF8"));
+        canvas.drawText(String.format(Locale.US, "GPU %.2fms · NPU %.2fms", lastGpuMs, lastNpuMs), w - marginX, row2Y, hudTextPaint);
+        hudTextPaint.setTextAlign(Paint.Align.LEFT);
     }
 }

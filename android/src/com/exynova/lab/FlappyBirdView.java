@@ -109,10 +109,10 @@ public class FlappyBirdView extends View {
         wingPaint.setStyle(Paint.Style.FILL);
         ghostPaint.setStyle(Paint.Style.FILL);
 
-        hudBgPaint.setColor(Color.argb(175, 10, 15, 28));
+        hudBgPaint.setColor(0xCC0E1116);
         hudTextPaint.setColor(Color.WHITE);
-        hudTextPaint.setTypeface(Typeface.MONOSPACE);
-        hudTextPaint.setTextSize(28f);
+        hudTextPaint.setTypeface(Typeface.SANS_SERIF);
+        hudTextPaint.setTextSize(dp(12.5f));
 
         gridPaint.setColor(Color.argb(36, 0, 229, 255));
         gridPaint.setStrokeWidth(1.5f);
@@ -296,8 +296,8 @@ public class FlappyBirdView extends View {
         // Physics update
         birdVel = Math.min(0.028f, birdVel + 0.0014f);
         birdY += birdVel;
-        if (birdY < 0.06f) {
-            birdY = 0.06f;
+        if (birdY < 0.14f) {
+            birdY = 0.14f;
             birdVel = 0f;
         }
         if (birdY > 0.90f) {
@@ -355,21 +355,25 @@ public class FlappyBirdView extends View {
         }
     }
 
+    private float dp(float v) {
+        return v * getResources().getDisplayMetrics().density;
+    }
+
     private int modeAccentColor() {
         switch (hwMode) {
-            case 0: return Color.parseColor("#F59E0B"); // NPU Amber
-            case 1: return Color.parseColor("#10B981"); // NPU+GPU Emerald
-            case 2: return Color.parseColor("#00E5FF"); // GPU Cyan
+            case 0: return Color.parseColor("#E07A5F"); // NPU Sensor Coral
+            case 1: return Color.parseColor("#22C55E"); // Hybrid Emerald
+            case 2: return Color.parseColor("#38BDF8"); // GPU Policy Cyan
             default: return Color.parseColor("#A78BFA"); // GPU+NPU Violet
         }
     }
 
     private String modeShortLabel() {
         switch (hwMode) {
-            case 0: return "NPU (ENN .nnc)";
-            case 1: return "NPU + GPU";
-            case 2: return "GPU (Xclipse 540)";
-            default: return "GPU + NPU";
+            case 0: return "NPU Sensor";
+            case 1: return "Hybrid";
+            case 2: return "GPU Policy";
+            default: return "GPU+NPU";
         }
     }
 
@@ -489,22 +493,41 @@ public class FlappyBirdView extends View {
         canvas.drawRect(0f, h * 0.92f, w, h, groundPaint);
         canvas.drawLine(0f, h * 0.92f, w, h * 0.92f, pipeEdgePaint);
 
-        // 8. Top HUD overlay
-        float pad = Math.max(16f, w * 0.025f);
-        RectF hudRect = new RectF(pad, pad, w - pad, pad + Math.max(76f, h * 0.14f));
-        canvas.drawRoundRect(hudRect, 16f, 16f, hudBgPaint);
+        // 8. Top HUD bar (semi-transparent dark OLED bar so pipes & edges never clip/overlap text)
+        float hudH = Math.max(dp(48f), h * 0.11f);
+        float marginX = dp(14f);
+        hudBgPaint.setColor(0xCC0E1116);
+        canvas.drawRect(0f, 0f, w, hudH, hudBgPaint);
+        gridPaint.setColor(0xFF262D3A);
+        canvas.drawLine(0f, hudH, w, hudH, gridPaint);
+        gridPaint.setColor(Color.argb(36, 56, 189, 248));
 
+        float row1Y = hudH * 0.44f;
+        float row2Y = hudH * 0.80f;
+
+        hudTextPaint.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        hudTextPaint.setTextSize(dp(12.5f));
+        hudTextPaint.setTextAlign(Paint.Align.LEFT);
+        hudTextPaint.setColor(Color.parseColor("#F1F5F9"));
+        canvas.drawText("Score: " + score, marginX, row1Y, hudTextPaint);
+
+        hudTextPaint.setTextAlign(Paint.Align.CENTER);
         hudTextPaint.setColor(accent);
-        hudTextPaint.setTextSize(Math.max(22f, h * 0.036f));
-        canvas.drawText(String.format(Locale.US, "%s  ·  %s",
-                modeShortLabel(), autopilot ? "KI-AUTOPILOT" : "MANUELL (TIPPEN)"),
-                hudRect.left + 20f, hudRect.top + hudTextPaint.getTextSize() + 10f, hudTextPaint);
+        canvas.drawText(modeShortLabel() + (autopilot ? " · KI" : " · Manuell"), w * 0.5f, row1Y, hudTextPaint);
 
-        hudTextPaint.setColor(Color.WHITE);
-        hudTextPaint.setTextSize(Math.max(19f, h * 0.030f));
-        canvas.drawText(String.format(Locale.US,
-                "Score: %d (Best %d, Crash %d)   FPS: %.0f   NPU: %.2f ms  GPU: %.2f ms",
-                score, bestScore, totalCrashes, liveFps, lastNpuMs, lastGpuMs),
-                hudRect.left + 20f, hudRect.bottom - 16f, hudTextPaint);
+        hudTextPaint.setTextAlign(Paint.Align.RIGHT);
+        hudTextPaint.setColor(Color.parseColor("#22C55E"));
+        canvas.drawText(String.format(Locale.US, "FPS: %.0f", liveFps), w - marginX, row1Y, hudTextPaint);
+
+        hudTextPaint.setTypeface(Typeface.MONOSPACE);
+        hudTextPaint.setTextSize(dp(10.5f));
+        hudTextPaint.setTextAlign(Paint.Align.LEFT);
+        hudTextPaint.setColor(Color.parseColor("#94A3B8"));
+        canvas.drawText(String.format(Locale.US, "Best %d · Crash %d", bestScore, totalCrashes), marginX, row2Y, hudTextPaint);
+
+        hudTextPaint.setTextAlign(Paint.Align.RIGHT);
+        hudTextPaint.setColor(Color.parseColor("#38BDF8"));
+        canvas.drawText(String.format(Locale.US, "NPU %.2fms · GPU %.2fms", lastNpuMs, lastGpuMs), w - marginX, row2Y, hudTextPaint);
+        hudTextPaint.setTextAlign(Paint.Align.LEFT);
     }
 }
