@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -1158,6 +1159,248 @@ void test_prefill_tokens_batched_parity() {
           "Host Vulkan matmul_q4_0_batched fails honestly", vk_err);
 }
 
+void test_cpu_gpu_coop_row_split_parity() {
+    exynova::llm::LlmEngine eng;
+    check(!eng.cpu_gpu_coop(), "LlmEngine cpu_gpu_coop defaults to false");
+    eng.set_cpu_gpu_coop(true);
+    check(eng.cpu_gpu_coop(), "LlmEngine set_cpu_gpu_coop(true) persists");
+
+    // Without Vulkan backend or override, cpu_gpu_coop_matvec_split fails honestly
+    {
+        auto src = make_det_weights(256u * 64u, 0.5f, 11u);
+        exynova::llm::WeightMatrix wm;
+        wm.quant = exynova::llm::QuantType::Q4_0;
+        wm.rows = 256u;
+        wm.cols = 64u;
+        wm.q4 = exynova::llm::quantize_q4_0(src.data(), wm.rows, wm.cols);
+        std::vector<float> x(wm.cols, 0.25f), y(wm.rows, 0.0f);
+        std::string err;
+        const bool ok = eng.cpu_gpu_coop_matvec_split(wm, x.data(), y.data(), &err);
+        check(!ok && !err.empty(),
+              "cpu_gpu_coop_matvec_split fails honestly when Vulkan unavailable", err);
+    }
+
+    // Verify exact 20%/80% row-split parity across padded and unpadded Q4_0 matrices
+    for (auto dims : {std::pair<uint32_t, uint32_t>{256u, 128u},
+                      std::pair<uint32_t, uint32_t>{300u, 45u}}) {
+        const uint32_t rows = dims.first;
+        const uint32_t cols = dims.second;
+        auto src = make_det_weights(static_cast<size_t>(rows) * cols, 0.8f, rows + cols);
+        exynova::llm::WeightMatrix wm;
+        wm.quant = exynova::llm::QuantType::Q4_0;
+        wm.rows = rows;
+        wm.cols = cols;
+        wm.q4 = exynova::llm::quantize_q4_0(src.data(), rows, cols);
+
+        auto x = make_det_weights(cols, 1.0f, 77u);
+        std::vector<float> y_ref(rows, 0.0f);
+        exynova::llm::LlmEngine::matvec_q4_0_cpu_range(wm.q4, cols, x.data(), y_ref.data(), 0u, rows);
+
+        uint32_t seen_gpu_start = 0u;
+        uint32_t seen_gpu_count = 0u;
+        std::vector<float> y_coop(rows, -999.0f);
+        eng.reset_coop_stats();
+        std::string err;
+        const bool ok = eng.cpu_gpu_coop_matvec_split(
+            wm, x.data(), y_coop.data(), &err,
+            [&](uint32_t row_start, uint32_t row_count, const float* x_padded,
+                float* y_out, std::string* /*e*/) -> bool {
+                seen_gpu_start = row_start;
+                seen_gpu_count = row_count;
+                exynova::llm::LlmEngine::matvec_q4_0_cpu_range(
+                    wm.q4, cols, x_padded, y_out - row_start, row_start, row_start + row_count);
+                return true;
+            });
+
+        float max_diff = 0.0f;
+        for (uint32_t r = 0; r < rows; ++r) {
+            max_diff = std::max(max_diff, std::fabs(y_ref[r] - y_coop[r]));
+        }
+        const uint32_t expected_cpu_rows = rows / 5u;
+        check(ok &&
+                  seen_gpu_start == expected_cpu_rows &&
+                  seen_gpu_count == (rows - expected_cpu_rows) &&
+                  eng.last_coop_split_count() == 1u &&
+                  max_diff == 0.0f,
+              ("cpu_gpu_coop_matvec_split 20/80 parity (" + std::to_string(rows) + "x" +
+               std::to_string(cols) + ")")
+                  .c_str(),
+              "max_diff=" + std::to_string(max_diff) +
+                  " gpu_start=" + std::to_string(seen_gpu_start));
+    }
+
+    // Verify LlmEngine generate parity with set_cpu_gpu_coop(true/false) on rows>=256
+    {
+        exynova::llm::LlmConfig cfg;
+        cfg.vocab_size = 256;
+        cfg.dim = 256;
+        cfg.hidden_dim = 512;
+        cfg.n_layers = 1;
+        cfg.n_heads = 4;
+        cfg.n_kv_heads = 4;
+        cfg.max_seq_len = 32;
+
+        exynova::llm::LlmEngine e0, e1;
+        std::string err;
+        e1.set_cpu_gpu_coop(true);
+        const bool ok = e0.init_demo_tiny_lm(cfg, nullptr, &err, exynova::llm::QuantType::Q4_0) &&
+                        e1.init_demo_tiny_lm(cfg, nullptr, &err, exynova::llm::QuantType::Q4_0);
+        auto r0 = ok ? e0.generate("Coop", 4u, 0.0f) : exynova::llm::GenerationResult{};
+        auto r1 = ok ? e1.generate("Coop", 4u, 0.0f) : exynova::llm::GenerationResult{};
+        check(ok && r0.token_ids == r1.token_ids && r0.text == r1.text,
+              "LlmEngine cpu_gpu_coop generate parity", err);
+    }
+}
+
+void test_qa_precision_temp_and_stop_tag_streaming() {
+    // Build deterministic 1-layer ELLM v3 model where residual stream directly selects next token
+    exynova::llm::LlmConfig cfg;
+    cfg.vocab_size = 32;
+    cfg.dim = 16;
+    cfg.hidden_dim = 32;
+    cfg.n_layers = 1;
+    cfg.n_heads = 2;
+    cfg.n_kv_heads = 2;
+    cfg.max_seq_len = 32;
+    cfg.bos_token_id = 1;
+    cfg.eos_token_id = 2;
+    cfg.alt_eos_token_id = 3;
+
+    const auto tmp_dir = std::filesystem::temp_directory_path();
+    const auto mdl_path = tmp_dir / "exynova_test_qa_stop.exyllm";
+    const auto tok_path = tmp_dir / "exynova_test_qa_stop.exyllm.tok";
+    {
+        std::ofstream ofs(mdl_path, std::ios::binary);
+        ofs.write("ELLM", 4);
+        const uint32_t version = 3, quant = 0, rope_mode = 0, flags = 0;
+        write_pod(ofs, version);
+        write_pod(ofs, cfg.vocab_size);
+        write_pod(ofs, cfg.dim);
+        write_pod(ofs, cfg.hidden_dim);
+        write_pod(ofs, cfg.n_layers);
+        write_pod(ofs, cfg.n_heads);
+        write_pod(ofs, cfg.n_kv_heads);
+        write_pod(ofs, cfg.max_seq_len);
+        write_pod(ofs, cfg.rms_eps);
+        write_pod(ofs, cfg.rope_theta);
+        write_pod(ofs, quant);
+        write_pod(ofs, rope_mode);
+        write_pod(ofs, cfg.bos_token_id);
+        write_pod(ofs, cfg.eos_token_id);
+        write_pod(ofs, flags);
+        write_pod(ofs, cfg.alt_eos_token_id);
+
+        std::vector<float> emb(cfg.vocab_size * cfg.dim, 0.0f);
+        auto set_emb = [&](uint32_t tok, uint32_t col) {
+            emb[tok * cfg.dim + col] = 10.0f;
+        };
+        set_emb(5, 5);   // "Par"
+        set_emb(6, 6);   // "is"
+        set_emb(7, 7);   // "<|"
+        set_emb(8, 8);   // "im_end"
+        set_emb(9, 9);   // "|>"
+        set_emb(10, 10); // "<"
+        set_emb(11, 11); // "3"
+        write_f32_vec(ofs, emb);
+
+        // Zero attn_norm & ffn_norm so residual stream preserves embedding exactly
+        write_f32_vec(ofs, std::vector<float>(cfg.dim, 0.0f));
+        write_f32_vec(ofs, std::vector<float>(cfg.dim * cfg.dim, 0.0f));
+        write_f32_vec(ofs, std::vector<float>(cfg.dim * cfg.dim, 0.0f));
+        write_f32_vec(ofs, std::vector<float>(cfg.dim * cfg.dim, 0.0f));
+        write_f32_vec(ofs, std::vector<float>(cfg.dim * cfg.dim, 0.0f));
+        write_f32_vec(ofs, std::vector<float>(cfg.dim, 0.0f));
+        write_f32_vec(ofs, std::vector<float>(cfg.hidden_dim * cfg.dim, 0.0f));
+        write_f32_vec(ofs, std::vector<float>(cfg.dim * cfg.hidden_dim, 0.0f));
+        write_f32_vec(ofs, std::vector<float>(cfg.hidden_dim * cfg.dim, 0.0f));
+
+        write_f32_vec(ofs, std::vector<float>(cfg.dim, 1.0f));  // final_norm
+        std::vector<float> lm_head(cfg.vocab_size * cfg.dim, 0.0f);
+        auto add_edge = [&](uint32_t from_col, uint32_t to_tok) {
+            lm_head[to_tok * cfg.dim + from_col] = 10.0f;
+        };
+        // 5("Par") -> 6("is") -> 7("<|") -> 8("im_end") -> 9("|>")
+        add_edge(5, 6);
+        add_edge(6, 7);
+        add_edge(7, 8);
+        add_edge(8, 9);
+        // 10("<") -> 11("3") -> 3(alt_eos)
+        add_edge(10, 11);
+        add_edge(11, 3);
+        write_f32_vec(ofs, lm_head);
+
+        std::ofstream tofs(tok_path, std::ios::binary);
+        tofs.write("ETOK", 4);
+        const uint32_t tver = 1, style = 0;
+        write_pod(tofs, tver);
+        write_pod(tofs, cfg.vocab_size);
+        write_pod(tofs, cfg.bos_token_id);
+        write_pod(tofs, cfg.eos_token_id);
+        write_pod(tofs, style);
+        for (uint32_t i = 0; i < cfg.vocab_size; ++i) {
+            std::string p = "<t" + std::to_string(i) + ">";
+            if (i == 0) p = "<unk>";
+            else if (i == 1) p = "<s>";
+            else if (i == 2) p = "</s>";
+            else if (i == 3) p = "<|im_end|>";
+            else if (i == 4) p = "<|endoftext|>";
+            else if (i == 5) p = "Par";
+            else if (i == 6) p = "is";
+            else if (i == 7) p = "<|";
+            else if (i == 8) p = "im_end";
+            else if (i == 9) p = "|>";
+            else if (i == 10) p = "<";
+            else if (i == 11) p = "3";
+            const float sc = 0.0f;
+            const uint32_t len = static_cast<uint32_t>(p.size());
+            write_pod(tofs, sc);
+            write_pod(tofs, len);
+            tofs.write(p.data(), len);
+        }
+    }
+
+    exynova::llm::LlmEngine eng;
+    std::string err;
+    const bool loaded = eng.load_exyllm_file(mdl_path.string(), nullptr, &err);
+
+    // 1. Split stop tag (<| + im_end + |>) must never leak into streamed pieces or final text
+    std::string streamed_split;
+    const auto r_split = loaded
+        ? eng.generate_tokens({5u}, 8u, 0.05f,
+                              [&](const std::string& piece, uint32_t) {
+                                  streamed_split += piece;
+                                  return true;
+                              })
+        : exynova::llm::GenerationResult{};
+    check(loaded && r_split.text == "is" && streamed_split == "is",
+          "Split <|im_end|> stop tag suppressed cleanly without leakage",
+          "text='" + r_split.text + "' streamed='" + streamed_split + "'");
+
+    // 2. temperature <= 0.05f forces deterministic greedy argmax identical to 0.0f
+    eng.reset_kv_cache();
+    const auto r_zero = loaded ? eng.generate_tokens({5u}, 8u, 0.0f) : exynova::llm::GenerationResult{};
+    check(loaded && r_zero.text == r_split.text && r_zero.token_ids == r_split.token_ids,
+          "temperature <= 0.05f forces greedy argmax");
+
+    // 3. Non-stop '<' followed by '3' flushes cleanly before alt_eos_token_id terminates
+    eng.reset_kv_cache();
+    std::string streamed_lt3;
+    const auto r_lt3 = loaded
+        ? eng.generate_tokens({10u}, 8u, 0.0f,
+                              [&](const std::string& piece, uint32_t) {
+                                  streamed_lt3 += piece;
+                                  return true;
+                              })
+        : exynova::llm::GenerationResult{};
+    check(loaded && r_lt3.text == "3" && streamed_lt3 == "3",
+          "alt_eos_token_id terminates cleanly without leaking tag",
+          "text='" + r_lt3.text + "' streamed='" + streamed_lt3 + "'");
+
+    std::error_code ec;
+    std::filesystem::remove(mdl_path, ec);
+    std::filesystem::remove(tok_path, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -1176,6 +1419,8 @@ int main() {
     test_per_matrix_quant_v4();
     test_strict_plan_enforcement();
     test_prefill_tokens_batched_parity();
+    test_cpu_gpu_coop_row_split_parity();
+    test_qa_precision_temp_and_stop_tag_streaming();
     printf("\nSummary: %d failure(s)\n", g_failures);
     return g_failures == 0 ? 0 : 1;
 }

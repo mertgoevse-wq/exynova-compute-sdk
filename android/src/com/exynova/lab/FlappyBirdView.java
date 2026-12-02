@@ -23,7 +23,7 @@ import java.util.concurrent.Executors;
 
 public class FlappyBirdView extends View {
     public interface TelemetryListener {
-        void onTelemetry(int mode, int score, int bestScore, double npuMs, double gpuMs,
+        void onTelemetry(int mode, int score, int bestScore, double cpuMs, double gpuMs, double npuMs,
                          double totalMs, int swarmAgree, boolean autopilot);
     }
 
@@ -58,7 +58,7 @@ public class FlappyBirdView extends View {
     private final Random rng = new Random(42L);
     private final ExecutorService aiExec = Executors.newSingleThreadExecutor();
 
-    private int hwMode = 1; // 0=NPU, 1=NPU+GPU, 2=GPU, 3=GPU+NPU
+    private int hwMode = 5; // 0=CPU, 1=GPU, 2=NPU, 3=CPU+GPU, 4=GPU+NPU, 5=TURBO (CPU+GPU+NPU)
     private boolean autopilot = true;
     private boolean running = false;
     private volatile boolean aiBusy = false;
@@ -73,12 +73,15 @@ public class FlappyBirdView extends View {
     private int frameCount = 0;
 
     // Live telemetry from ExyNovaNative
+    private volatile double lastCpuMs = 0.0;
     private volatile double lastNpuMs = 0.0;
     private volatile double lastGpuMs = 0.0;
     private volatile double lastTotalMs = 0.0;
+    private volatile double lastReactionMs = 0.0;
     private volatile int lastSwarm = 64;
     private volatile boolean lastFlap = false;
     private volatile boolean lastHwOk = false;
+    private volatile boolean lastCpuActive = false;
     private volatile boolean lastNpuActive = false;
     private volatile boolean lastGpuActive = false;
     private int totalCrashes = 0;
@@ -126,7 +129,7 @@ public class FlappyBirdView extends View {
     }
 
     public void setHardwareMode(int mode) {
-        this.hwMode = Math.max(0, Math.min(3, mode));
+        this.hwMode = Math.max(0, Math.min(5, mode));
         invalidate();
     }
 
@@ -185,7 +188,7 @@ public class FlappyBirdView extends View {
         super.onSizeChanged(w, h, oldw, oldh);
         skyPaint.setShader(new LinearGradient(
                 0f, 0f, 0f, h,
-                new int[]{Color.parseColor("#070B19"), Color.parseColor("#0F1A36"), Color.parseColor("#132A4A")},
+                new int[]{Color.parseColor("#07090D"), Color.parseColor("#0C1320"), Color.parseColor("#111D30")},
                 new float[]{0f, 0.6f, 1f},
                 Shader.TileMode.CLAMP));
     }
@@ -267,12 +270,14 @@ public class FlappyBirdView extends View {
                         String raw = ExyNovaNative.nativeStepFlappyAiJson(
                                 mSnap, by, bv, pipeDx, gapY, gapHalf);
                         JSONObject j = new JSONObject(raw);
-                        boolean flap = j.optBoolean("flap", false);
+                        lastCpuMs = j.optDouble("cpu_ms", 0.0);
                         lastNpuMs = j.optDouble("npu_ms", 0.0);
                         lastGpuMs = j.optDouble("gpu_ms", 0.0);
                         lastTotalMs = j.optDouble("total_ms", 0.0);
+                        lastReactionMs = j.optDouble("reaction_ms", lastTotalMs);
                         lastSwarm = j.optInt("swarm_alive", 64);
                         lastHwOk = j.optBoolean("ok", false);
+                        lastCpuActive = j.optBoolean("cpu_active", mSnap == 0 || mSnap == 3 || mSnap == 5);
                         lastNpuActive = j.optBoolean("npu_active", false);
                         lastGpuActive = j.optBoolean("gpu_active", false);
                         if (lastHwOk && j.optBoolean("flap", false)) {
@@ -350,8 +355,9 @@ public class FlappyBirdView extends View {
         }
 
         hudCounter++;
-        if (listener != null && (hudCounter % 12 == 0)) {
-            listener.onTelemetry(hwMode, score, bestScore, lastNpuMs, lastGpuMs, lastTotalMs, lastSwarm, autopilot);
+        if (listener != null && (hudCounter % 10 == 0)) {
+            listener.onTelemetry(hwMode, score, bestScore, lastCpuMs, lastGpuMs, lastNpuMs,
+                    lastTotalMs, lastSwarm, autopilot);
         }
     }
 
@@ -361,19 +367,23 @@ public class FlappyBirdView extends View {
 
     private int modeAccentColor() {
         switch (hwMode) {
-            case 0: return Color.parseColor("#E07A5F"); // NPU Sensor Coral
-            case 1: return Color.parseColor("#22C55E"); // Hybrid Emerald
-            case 2: return Color.parseColor("#38BDF8"); // GPU Policy Cyan
-            default: return Color.parseColor("#A78BFA"); // GPU+NPU Violet
+            case 0: return Color.parseColor("#F59E0B"); // CPU Amber
+            case 1: return Color.parseColor("#06B6D4"); // GPU Cyan
+            case 2: return Color.parseColor("#10B981"); // NPU Emerald
+            case 3: return Color.parseColor("#FB923C"); // CPU+GPU Orange
+            case 4: return Color.parseColor("#2DD4BF"); // GPU+NPU Teal
+            default: return Color.parseColor("#A855F7"); // TURBO 3-PU Violet
         }
     }
 
     private String modeShortLabel() {
         switch (hwMode) {
-            case 0: return "NPU Sensor";
-            case 1: return "Hybrid";
-            case 2: return "GPU Policy";
-            default: return "GPU+NPU";
+            case 0: return "CPU";
+            case 1: return "GPU";
+            case 2: return "NPU";
+            case 3: return "CPU+GPU";
+            case 4: return "GPU+NPU";
+            default: return "TURBO 3-PU";
         }
     }
 
@@ -446,7 +456,7 @@ public class FlappyBirdView extends View {
         float by = birdY * h;
         float radius = Math.min(w, h) * 0.036f;
 
-        if (hwMode != 0 && autopilot) {
+        if (hwMode != 0 && hwMode != 2 && autopilot) {
             ghostPaint.setColor(accent);
             ghostPaint.setAlpha(45);
             for (int g = 0; g < 4; g++) {
@@ -493,41 +503,80 @@ public class FlappyBirdView extends View {
         canvas.drawRect(0f, h * 0.92f, w, h, groundPaint);
         canvas.drawLine(0f, h * 0.92f, w, h * 0.92f, pipeEdgePaint);
 
-        // 8. Top HUD bar (semi-transparent dark OLED bar so pipes & edges never clip/overlap text)
-        float hudH = Math.max(dp(48f), h * 0.11f);
-        float marginX = dp(14f);
-        hudBgPaint.setColor(0xCC0E1116);
+        // 8. Top Precision Hardware Instrument HUD bar
+        float hudH = Math.max(dp(56f), h * 0.135f);
+        float marginX = dp(12f);
+        hudBgPaint.setStyle(Paint.Style.FILL);
+        hudBgPaint.setColor(0xE607090D);
         canvas.drawRect(0f, 0f, w, hudH, hudBgPaint);
-        gridPaint.setColor(0xFF262D3A);
+        gridPaint.setColor(0xFF1E293B);
         canvas.drawLine(0f, hudH, w, hudH, gridPaint);
-        gridPaint.setColor(Color.argb(36, 56, 189, 248));
+        gridPaint.setColor(Color.argb(36, 6, 182, 212));
 
-        float row1Y = hudH * 0.44f;
-        float row2Y = hudH * 0.80f;
+        float row1Y = hudH * 0.37f;
+        float row2CenterY = hudH * 0.74f;
 
-        hudTextPaint.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
-        hudTextPaint.setTextSize(dp(12.5f));
+        hudTextPaint.setTypeface(Typeface.MONOSPACE);
+        hudTextPaint.setFakeBoldText(true);
+        hudTextPaint.setTextSize(dp(11.5f));
         hudTextPaint.setTextAlign(Paint.Align.LEFT);
         hudTextPaint.setColor(Color.parseColor("#F1F5F9"));
-        canvas.drawText("Score: " + score, marginX, row1Y, hudTextPaint);
+        canvas.drawText(String.format(Locale.US, "SCORE %02d · BEST %02d", score, bestScore),
+                marginX, row1Y, hudTextPaint);
 
         hudTextPaint.setTextAlign(Paint.Align.CENTER);
         hudTextPaint.setColor(accent);
-        canvas.drawText(modeShortLabel() + (autopilot ? " · KI" : " · Manuell"), w * 0.5f, row1Y, hudTextPaint);
+        canvas.drawText(modeShortLabel() + (autopilot ? " · KI" : " · MAN"), w * 0.52f, row1Y, hudTextPaint);
 
         hudTextPaint.setTextAlign(Paint.Align.RIGHT);
-        hudTextPaint.setColor(Color.parseColor("#22C55E"));
-        canvas.drawText(String.format(Locale.US, "FPS: %.0f", liveFps), w - marginX, row1Y, hudTextPaint);
+        hudTextPaint.setColor(Color.parseColor("#10B981"));
+        double reactMs = lastReactionMs > 0.0005 ? lastReactionMs : lastTotalMs;
+        canvas.drawText(String.format(Locale.US, "%.0f FPS · Reakt %.1fms", liveFps, reactMs),
+                w - marginX, row1Y, hudTextPaint);
 
+        // Row 2: Live CPU / GPU / NPU millisecond breakdown pills in hardware channel colors
+        float pillH = dp(18f);
+        float pillTop = row2CenterY - pillH * 0.56f;
+        float pillBot = row2CenterY + pillH * 0.44f;
+        float px = marginX;
+        px = drawChannelPill(canvas, px, pillTop, pillBot, "CPU", lastCpuMs,
+                lastCpuActive || lastCpuMs > 0.0005, Color.parseColor("#F59E0B"));
+        px = drawChannelPill(canvas, px + dp(5f), pillTop, pillBot, "GPU", lastGpuMs,
+                lastGpuActive || lastGpuMs > 0.0005, Color.parseColor("#06B6D4"));
+        drawChannelPill(canvas, px + dp(5f), pillTop, pillBot, "NPU", lastNpuMs,
+                lastNpuActive || lastNpuMs > 0.0005, Color.parseColor("#10B981"));
+
+        hudTextPaint.setFakeBoldText(false);
+        hudTextPaint.setTextSize(dp(9.5f));
+        hudTextPaint.setTextAlign(Paint.Align.RIGHT);
+        hudTextPaint.setColor(Color.parseColor("#64748B"));
+        canvas.drawText(String.format(Locale.US, "CRASH %d · %dx", totalCrashes, lastSwarm),
+                w - marginX, row2CenterY + dp(2.5f), hudTextPaint);
+        hudTextPaint.setTextAlign(Paint.Align.LEFT);
+    }
+
+    private float drawChannelPill(Canvas canvas, float x, float top, float bot,
+                                  String ch, double ms, boolean active, int color) {
+        String txt = String.format(Locale.US, "%s %.2fms", ch, ms);
         hudTextPaint.setTypeface(Typeface.MONOSPACE);
-        hudTextPaint.setTextSize(dp(10.5f));
+        hudTextPaint.setFakeBoldText(active);
+        hudTextPaint.setTextSize(dp(9.2f));
         hudTextPaint.setTextAlign(Paint.Align.LEFT);
-        hudTextPaint.setColor(Color.parseColor("#94A3B8"));
-        canvas.drawText(String.format(Locale.US, "Best %d · Crash %d", bestScore, totalCrashes), marginX, row2Y, hudTextPaint);
+        float tw = hudTextPaint.measureText(txt);
+        float padX = dp(6f);
+        RectF r = new RectF(x, top, x + tw + padX * 2f, bot);
 
-        hudTextPaint.setTextAlign(Paint.Align.RIGHT);
-        hudTextPaint.setColor(Color.parseColor("#38BDF8"));
-        canvas.drawText(String.format(Locale.US, "NPU %.2fms · GPU %.2fms", lastNpuMs, lastGpuMs), w - marginX, row2Y, hudTextPaint);
-        hudTextPaint.setTextAlign(Paint.Align.LEFT);
+        hudBgPaint.setStyle(Paint.Style.FILL);
+        hudBgPaint.setColor(Color.parseColor("#0F141C"));
+        canvas.drawRoundRect(r, dp(5f), dp(5f), hudBgPaint);
+
+        pipeEdgePaint.setStrokeWidth(1.6f);
+        pipeEdgePaint.setColor(active ? color : Color.parseColor("#1E293B"));
+        canvas.drawRoundRect(r, dp(5f), dp(5f), pipeEdgePaint);
+        pipeEdgePaint.setStrokeWidth(3f);
+
+        hudTextPaint.setColor(active ? color : Color.parseColor("#64748B"));
+        canvas.drawText(txt, x + padX, bot - dp(4.5f), hudTextPaint);
+        return r.right;
     }
 }

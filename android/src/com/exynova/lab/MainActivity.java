@@ -1,5 +1,6 @@
 package com.exynova.lab;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
@@ -9,15 +10,22 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.TextUtils;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
@@ -51,6 +59,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 
 public class MainActivity extends Activity {
     private static final String TAG = "ExyNovaLab";
@@ -66,15 +75,21 @@ public class MainActivity extends Activity {
     private static final String NNC_DEBLUR =
             "/vendor/etc/midas/SRIBMidas_aiDEBLUR_V140_INT16_rose.nnc";
 
-    private static final int C_BG = Color.parseColor("#0E1116");
-    private static final int C_CARD = Color.parseColor("#161B22");
-    private static final int C_CARD_ELEV = Color.parseColor("#1E2532");
-    private static final int C_BORDER = Color.parseColor("#262D3A");
-    private static final int C_CORAL = Color.parseColor("#E07A5F");
-    private static final int C_GREEN = Color.parseColor("#22C55E");
-    private static final int C_CYAN = Color.parseColor("#38BDF8");
+    private static final int C_BG = Color.parseColor("#07090D");
+    private static final int C_TOP = Color.parseColor("#0A0E14");
+    private static final int C_CARD = Color.parseColor("#0F141C");
+    private static final int C_CARD_ELEV = Color.parseColor("#151C28");
+    private static final int C_BORDER = Color.parseColor("#1E293B");
+    private static final int C_HIGHLIGHT = Color.parseColor("#273244");
+    private static final int C_CPU = Color.parseColor("#F59E0B");
+    private static final int C_GPU = Color.parseColor("#06B6D4");
+    private static final int C_NPU = Color.parseColor("#10B981");
+    private static final int C_TURBO = Color.parseColor("#A855F7");
+    private static final int C_CORAL = Color.parseColor("#F59E0B");
+    private static final int C_GREEN = Color.parseColor("#10B981");
+    private static final int C_CYAN = Color.parseColor("#06B6D4");
     private static final int C_AMBER = Color.parseColor("#F59E0B");
-    private static final int C_VIOLET = Color.parseColor("#A78BFA");
+    private static final int C_VIOLET = Color.parseColor("#A855F7");
     private static final int C_RED = Color.parseColor("#EF4444");
     private static final int C_TEXT_MAIN = Color.parseColor("#F1F5F9");
     private static final int C_TEXT_MUTED = Color.parseColor("#94A3B8");
@@ -106,8 +121,8 @@ public class MainActivity extends Activity {
     }
 
     private static final PersonaTheme[] THEMES = new PersonaTheme[]{
-        new PersonaTheme("exynova", "ExyNova OLED", "#0E1116", "#0E1116", "#161B22", "#262D3A",
-                "#1E2532", "#11161E", "#161B22", "#E07A5F", "#F1F5F9", "#94A3B8", false),
+        new PersonaTheme("exynova", "ExyNova Instrument", "#07090D", "#0A0E14", "#0F141C", "#1E293B",
+                "#151C28", "#090D12", "#0F141C", "#06B6D4", "#F1F5F9", "#94A3B8", false),
         new PersonaTheme("claude", "Claude", "#1F1E1B", "#171614", "#2B2823", "#3E3830",
                 "#322E27", "#171614", "#2B2823", "#D97757", "#F5EFE6", "#A9A195", true),
         new PersonaTheme("deepseek", "DeepSeek", "#101624", "#0B101B", "#182238", "#273759",
@@ -152,6 +167,7 @@ public class MainActivity extends Activity {
     private int themeIdx = 0;
     private String selectedModelPath = "";
     private boolean visionModeActive = false;
+    private boolean qaEvalMode = false;
 
     // Honest HW status
     private boolean gpuOk = false;
@@ -161,10 +177,12 @@ public class MainActivity extends Activity {
     private FrameLayout rootFrame;
     private LinearLayout mainColumn, headerLayout, bottomNavBar, drawerPanel, drawerNavList, drawerHistoryList;
     private FrameLayout tabHost;
-    private View drawerScrim, headerDivider, bottomNavDivider;
+    private View drawerScrim, headerDivider, instrumentDivider, bottomNavDivider;
+    private HardwareInstrumentBar hardwareInstrumentBar;
     private TextView topModelTitle, topNewChatBtn, topMenuBtn, drawerThemeChip, drawerHwStatus;
     private final TextView[] drawerNavBtns = new TextView[4];
     private final TextView[] bottomNavBtns = new TextView[4];
+    private final View[] tabViews = new View[4];
 
     // Tab 0: ChatGPT Chat
     private LinearLayout chatPage, emptyStateView, welcomeCard, chatMessages, attachmentBar;
@@ -180,25 +198,57 @@ public class MainActivity extends Activity {
     private int[] customStudioPixels = null;
     private Bitmap lastStudioOutputBmp = null;
     private TextView studioModelChip, studioSpeedPill, studioResultBox, studioAfterPlaceholder, studioAfterCaption;
-    private ImageView studioBeforeView, studioAfterView;
 
-    // Tab 2: Spiele
+    // Multimodal evidence (measured pixels) + procedural art/animation.
+    private static final int ART_SIZE = 320;
+    private TextView studioEvidenceBox;
+    private String lastEvidencePrompt = null;
+    private ImageView artView;
+    private EditText artPromptInput;
+    private Bitmap artBitmap;
+    private int artStyle = 0;
+    private float artPhase = 0f;
+    private long lastArtRenderMs = 0L;
+    private ValueAnimator artAnimator;
+    private final int[] artPixels = new int[ART_SIZE * ART_SIZE];
+    private ImageView studioBeforeView, studioAfterView;
+    private OrbitalPulseLoaderView studioLoader;
+
+    // Tab 2: Arena (6-Mode Flappy AI + Neon Swarm + 6-Mode Matrix)
+    private ScrollView gamesScroll;
     private LinearLayout gamesPage, flappyControlsRow, swarmControlsRow, gamesBarsLayout;
     private int activeGameIdx = 0;
-    private int activeFlappyMode = 1;
+    private int activeFlappyMode = 5;
     private FlappyBirdView flappyView;
     private NeonSwarmView neonSwarmView;
     private TextView gameTabFlappyBtn, gameTabSwarmBtn, gamesBenchStatus;
-    private final TextView[] flappyModeBtns = new TextView[4];
+    private OrbitalPulseLoaderView gamesBenchLoader;
+    private final TextView[] flappyModeBtns = new TextView[6];
     private Switch flappyAutopilotSwitch, swarmNpuSwitch;
+    private SixModeMatrixCard arenaMatrixCard;
 
     // Tab 3: Modelle, Skills & System
     private ScrollView sysScroll;
     private LinearLayout sysContainer, quantBarsLayout, skillCardsLayout, modelCardsLayout;
     private TextView sysOutBox, sysHwBadge;
+    private OrbitalPulseLoaderView sysLoader;
     private Button sysHybridBenchBtn;
+    private SixModeMatrixCard sysMatrixCard;
     private String catalogFilter = "ALL";
     private final List<TextView> filterChips = new ArrayList<>();
+    private long lastBarTelemetryMs = 0L;
+
+    private interface ChatReplyCallback {
+        void onFinished(boolean ok, String replyText, double tokensPerSec, int tokensGenerated, double wallMs);
+    }
+
+    private static final class SixModeMatrixCard {
+        LinearLayout root;
+        Button runBtn;
+        OrbitalPulseLoaderView loader;
+        TextView statusView;
+        LinearLayout rowsContainer;
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -285,8 +335,12 @@ public class MainActivity extends Activity {
                         int[] px = new int[256 * 256];
                         scaled.getPixels(px, 0, 256, 0, 0, 256, 256);
                         customStudioPixels = px;
+                        lastEvidencePrompt = null;
                         runOnUiThread(() -> {
                             visionModeActive = true;
+                            if (studioEvidenceBox != null) {
+                                studioEvidenceBox.setText("Neues Foto geladen — ins Bild tippen, um eine Region zu messen.");
+                            }
                             refreshAttachmentBar();
                             if (studioBeforeView != null) {
                                 studioBeforeView.setImageBitmap(renderScenePreviewBitmap(studioSceneId, customStudioPixels));
@@ -315,9 +369,112 @@ public class MainActivity extends Activity {
     private GradientDrawable pillBg(int fillColor, int strokeColor, int radiusDp) {
         GradientDrawable gd = new GradientDrawable();
         gd.setColor(fillColor);
-        if (strokeColor != 0) gd.setStroke(dp(1), strokeColor);
+        if (strokeColor != 0) gd.setStroke(Math.max(1, dp(1)), strokeColor);
         gd.setCornerRadius(dp(radiusDp));
         return gd;
+    }
+
+    /**
+     * Machined Hardware Instrument card surface: crisp 1dp outer bezel (#1E293B or accent)
+     * plus subtle inner top-edge highlight (#273244).
+     */
+    private Drawable machinedCardBg(int fillColor, int bezelColor, int radiusDp) {
+        GradientDrawable outer = new GradientDrawable();
+        outer.setColor(fillColor);
+        outer.setStroke(Math.max(1, dp(1)), bezelColor != 0 ? bezelColor : C_BORDER);
+        outer.setCornerRadius(dp(radiusDp));
+
+        GradientDrawable inner = new GradientDrawable();
+        inner.setColor(Color.TRANSPARENT);
+        inner.setStroke(Math.max(1, dp(1)), Color.argb(95, 39, 50, 68));
+        inner.setCornerRadius(dp(Math.max(2, radiusDp - 1)));
+
+        LayerDrawable ld = new LayerDrawable(new Drawable[]{outer, inner});
+        int inset = Math.max(1, dp(1));
+        ld.setLayerInset(1, inset, inset, inset, inset);
+        return ld;
+    }
+
+    private TextView makeMonoBadge(String text, int accentColor) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextColor(accentColor);
+        tv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+        tv.setSingleLine(true);
+        tv.setPadding(dp(7), dp(3), dp(7), dp(3));
+        tv.setBackground(pillBg(C_CARD_ELEV, accentColor, 6));
+        return tv;
+    }
+
+    private View createInstrumentAssetView(String drawableName, int sizeDp, boolean isDial) {
+        int resId = getResources().getIdentifier(drawableName, "drawable", getPackageName());
+        if (resId != 0) {
+            Bitmap bmp = BitmapFactory.decodeResource(getResources(), resId);
+            if (bmp != null) {
+                ImageView iv = new ImageView(this);
+                iv.setImageBitmap(bmp);
+                iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                iv.setBackground(pillBg(C_CARD_ELEV, C_HIGHLIGHT, isDial ? sizeDp / 2 : 12));
+                iv.setClipToOutline(true);
+                return iv;
+            }
+        }
+        return new InstrumentEmblemFallbackView(this, isDial);
+    }
+
+    private static final class InstrumentEmblemFallbackView extends View {
+        private final boolean isDial;
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF oval = new RectF();
+
+        InstrumentEmblemFallbackView(Context ctx, boolean isDial) {
+            super(ctx);
+            this.isDial = isDial;
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float w = getWidth();
+            float h = getHeight();
+            if (w <= 0f || h <= 0f) return;
+            float cx = w * 0.5f;
+            float cy = h * 0.5f;
+            float r = Math.min(w, h) * 0.45f;
+
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(C_CARD_ELEV);
+            if (isDial) {
+                canvas.drawCircle(cx, cy, r, p);
+            } else {
+                oval.set(cx - r, cy - r, cx + r, cy + r);
+                canvas.drawRoundRect(oval, r * 0.35f, r * 0.35f, p);
+            }
+
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(Math.max(1.5f, r * 0.08f));
+            p.setColor(C_HIGHLIGHT);
+            if (isDial) {
+                canvas.drawCircle(cx, cy, r, p);
+            } else {
+                canvas.drawRoundRect(oval, r * 0.35f, r * 0.35f, p);
+            }
+
+            oval.set(cx - r * 0.72f, cy - r * 0.72f, cx + r * 0.72f, cy + r * 0.72f);
+            p.setStrokeWidth(Math.max(2f, r * 0.14f));
+            p.setStrokeCap(Paint.Cap.ROUND);
+            p.setColor(C_CPU);
+            canvas.drawArc(oval, -140f, 82f, false, p);
+            p.setColor(C_GPU);
+            canvas.drawArc(oval, -20f, 88f, false, p);
+            p.setColor(C_NPU);
+            canvas.drawArc(oval, 100f, 92f, false, p);
+
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(C_TURBO);
+            canvas.drawCircle(cx, cy, r * 0.20f, p);
+        }
     }
 
     private PersonaTheme th() {
@@ -420,6 +577,192 @@ public class MainActivity extends Activity {
         if (intent.getBooleanExtra("run_hybrid_bench", false)) {
             runHybridBenchFromIntent(intent);
         }
+
+        if (intent.getBooleanExtra("run_six_mode_bench", false)) {
+            if (openTab < 0) selectTab(3);
+            final String smModel = intent.getStringExtra("six_mode_model");
+            final String smNnc = intent.getStringExtra("six_mode_nnc");
+            final int smFrames = intent.getIntExtra("six_mode_frames", 25);
+            mainColumn.postDelayed(() -> runSixModeMatrixBench(smModel, smNnc, smFrames), 300L);
+        }
+
+        if (intent.getBooleanExtra("run_qa_eval", false)) {
+            runQaEvalFromIntent(intent);
+        }
+    }
+
+    private String resolveSafeModelForIntent(String reqModel) {
+        if (reqModel != null && !reqModel.trim().isEmpty()) {
+            File byName = PathSafetyGuard.resolveContainedFileName(
+                    reqModel, extDir(), getFilesDir(), new File("/data/local/tmp"));
+            if (byName != null) return byName.getAbsolutePath();
+            String contained = PathSafetyGuard.resolveContainedPath(
+                    reqModel, extDir(), getFilesDir(), new File("/data/local/tmp"));
+            if (!contained.isEmpty()) return contained;
+        }
+        if (selectedModelPath != null && !selectedModelPath.isEmpty() && new File(selectedModelPath).isFile()) {
+            return selectedModelPath;
+        }
+        return findBestLocalModelPath();
+    }
+
+    private void runQaEvalFromIntent(Intent intent) {
+        final String reqModel = intent.getStringExtra("qa_model");
+        final String resolved = resolveSafeModelForIntent(reqModel);
+        if (!resolved.isEmpty()) {
+            selectedModelPath = resolved;
+            prefs.edit().putString("model_path", selectedModelPath).apply();
+            refreshHeaderModelTitle();
+        }
+        selectTab(0);
+        startFreshChatSession();
+        qaEvalMode = true;
+
+        final String[][] suite = new String[][]{
+            {"Was ist die Hauptstadt von Frankreich? Antworte in einem kurzen Satz.", "Paris"},
+            {"Was ist 12 mal 8? Nenne genau das Ergebnis.", "96"},
+            {"Welcher Planet in unserem Sonnensystem wird als der rote Planet bezeichnet?", "Mars"},
+            {"Erkläre in einem kurzen Satz den Unterschied zwischen einer GPU und einer NPU im Smartphone.", "Prozessor|Grafik|Neural|KI"}
+        };
+        final JSONArray resultsArr = new JSONArray();
+        final long evalStartNs = System.nanoTime();
+        final int qaMaxTokens = Math.max(16, intent.getIntExtra("qa_max_tokens", 96));
+        chatPage.postDelayed(() -> runQaStep(suite, 0, resultsArr, evalStartNs, qaMaxTokens), 380L);
+    }
+
+    private void runQaStep(final String[][] suite, final int idx,
+                           final JSONArray resultsArr, final long evalStartNs, final int maxTokens) {
+        if (idx >= suite.length) {
+            finalizeQaEval(suite.length, resultsArr, evalStartNs);
+            return;
+        }
+        final String question = suite[idx][0];
+        final String expectedRegex = suite[idx][1];
+        sendChatMessage(question, maxTokens, 0.0f, (ok, replyText, tps, tokensGen, wallMs) -> {
+            boolean matched = false;
+            if (ok && replyText != null) {
+                matched = Pattern.compile(expectedRegex, Pattern.CASE_INSENSITIVE).matcher(replyText).find();
+            }
+            try {
+                JSONObject item = new JSONObject();
+                item.put("index", idx + 1);
+                item.put("question", question);
+                item.put("expected_pattern", expectedRegex);
+                item.put("matched", matched);
+                item.put("ok", ok);
+                item.put("reply", replyText == null ? "" : replyText);
+                item.put("tokens_generated", tokensGen);
+                item.put("tokens_per_sec", tps);
+                item.put("wall_ms", wallMs);
+                resultsArr.put(item);
+            } catch (Throwable ignored) {
+            }
+            chatPage.postDelayed(() -> runQaStep(suite, idx + 1, resultsArr, evalStartNs, maxTokens), 200L);
+        });
+    }
+
+    private void finalizeQaEval(int total, JSONArray resultsArr, long evalStartNs) {
+        qaEvalMode = false;
+        int passed = 0;
+        for (int i = 0; i < resultsArr.length(); i++) {
+            JSONObject o = resultsArr.optJSONObject(i);
+            if (o != null && o.optBoolean("matched", false)) passed++;
+        }
+        double totalSec = (System.nanoTime() - evalStartNs) / 1e9;
+        String modelName = selectedModelPath.isEmpty() ? "Demo-LM" : new File(selectedModelPath).getName();
+        JSONObject report = new JSONObject();
+        try {
+            report.put("ok", passed == total && total > 0);
+            report.put("model", modelName);
+            report.put("passed", passed);
+            report.put("total", total);
+            report.put("pass_rate", total > 0 ? (passed / (double) total) : 0.0);
+            report.put("total_sec", totalSec);
+            report.put("temperature", 0.0);
+            report.put("timestamp_ms", System.currentTimeMillis());
+            report.put("results", resultsArr);
+            File outFile = new File(extDir(), "qa_eval_latest.json");
+            try (FileWriter fw = new FileWriter(outFile)) {
+                fw.write(report.toString(2));
+            }
+            Log.i(TAG, "QA_EVAL_DONE (" + passed + "/" + total + ") -> " + outFile.getAbsolutePath());
+        } catch (Throwable t) {
+            Log.e(TAG, "QA_EVAL_ERR", t);
+        }
+        renderQaScorecard(modelName, passed, total, totalSec, resultsArr);
+    }
+
+    private void renderQaScorecard(String modelName, int passed, int total, double totalSec, JSONArray resultsArr) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(14), dp(12), dp(14), dp(12));
+        boolean allOk = (passed == total && total > 0);
+        card.setBackground(machinedCardBg(C_CARD, allOk ? C_NPU : C_AMBER, 14));
+
+        LinearLayout hdr = new LinearLayout(this);
+        hdr.setOrientation(LinearLayout.HORIZONTAL);
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setText(String.format(Locale.US, "LIVE Q&A SCORECARD · %d/%d PASS", passed, total));
+        title.setTextColor(allOk ? C_NPU : C_AMBER);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        title.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        hdr.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        hdr.addView(makeMonoBadge(String.format(Locale.US, "%.1fs · T=0.0", totalSec), C_GPU));
+        card.addView(hdr);
+
+        TextView sub = new TextView(this);
+        sub.setText("MODEL: " + modelName);
+        sub.setTextColor(C_TEXT_MUTED);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        sub.setTypeface(Typeface.MONOSPACE);
+        sub.setPadding(0, dp(3), 0, dp(8));
+        card.addView(sub);
+
+        for (int i = 0; i < resultsArr.length(); i++) {
+            JSONObject r = resultsArr.optJSONObject(i);
+            if (r == null) continue;
+            boolean ok = r.optBoolean("matched", false);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(8), dp(6), dp(8), dp(6));
+            row.setBackground(pillBg(C_CARD_ELEV, ok ? C_NPU : C_RED, 8));
+
+            TextView badge = makeMonoBadge(ok ? "PASS" : "FAIL", ok ? C_NPU : C_RED);
+            LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            bLp.rightMargin = dp(8);
+            row.addView(badge, bLp);
+
+            TextView qTv = new TextView(this);
+            String q = r.optString("question", "");
+            if (q.length() > 38) q = q.substring(0, 37) + "…";
+            qTv.setText("Q" + r.optInt("index", i + 1) + ": " + q);
+            qTv.setTextColor(C_TEXT_MAIN);
+            qTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+            row.addView(qTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView stat = new TextView(this);
+            stat.setText(String.format(Locale.US, "%.1f tok/s", r.optDouble("tokens_per_sec", 0.0)));
+            stat.setTextColor(C_GPU);
+            stat.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+            stat.setTypeface(Typeface.MONOSPACE);
+            row.addView(stat);
+
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            rLp.bottomMargin = dp(5);
+            card.addView(row, rLp);
+        }
+
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        cLp.topMargin = dp(6);
+        cLp.bottomMargin = dp(16);
+        chatMessages.addView(card, cLp);
+        MotionAnimator.animateCardEntrance(card, 0);
+        chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
     }
 
     private void runHybridBenchFromIntent(Intent intent) {
@@ -567,6 +910,12 @@ public class MainActivity extends Activity {
     }
 
     private String activeSkillsPromptExtra() {
+        // A benchmark run must not inherit accumulated project skills: they inject
+        // jargon that a small model then hallucinates into unrelated answers.
+        if (qaEvalMode) {
+            return "Beantworte ausschliesslich die gestellte Frage. Erfinde keine Begriffe und keine Quellen. "
+                    + "Maximal zwei kurze, sachliche Saetze.";
+        }
         if (activeSkillIds.isEmpty()) return "";
         StringBuilder sb = new StringBuilder();
         for (SkillDef sk : BUILTIN_SKILLS) {
@@ -649,6 +998,17 @@ public class MainActivity extends Activity {
         mainColumn.addView(headerDivider, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
 
+        // Precision Horizontal Oscilloscope Telemetry Strip
+        hardwareInstrumentBar = new HardwareInstrumentBar(this);
+        hardwareInstrumentBar.setOnModePillClickListener(v -> selectTab(3));
+        mainColumn.addView(hardwareInstrumentBar, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        instrumentDivider = new View(this);
+        instrumentDivider.setBackgroundColor(C_BORDER);
+        mainColumn.addView(instrumentDivider, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
+
         tabHost = new FrameLayout(this);
         mainColumn.addView(tabHost, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -658,9 +1018,14 @@ public class MainActivity extends Activity {
         buildGamesTab();
         buildSystemTab();
 
+        tabViews[0] = chatPage;
+        tabViews[1] = studioScroll;
+        tabViews[2] = gamesScroll;
+        tabViews[3] = sysScroll;
+
         tabHost.addView(chatPage);
         tabHost.addView(studioScroll);
-        tabHost.addView(gamesPage);
+        tabHost.addView(gamesScroll);
         tabHost.addView(sysScroll);
 
         // Sleek Bottom Navigation Bar anchored at bottom of mainColumn
@@ -673,7 +1038,7 @@ public class MainActivity extends Activity {
         bottomNavBar.setOrientation(LinearLayout.HORIZONTAL);
         bottomNavBar.setGravity(Gravity.CENTER_VERTICAL);
         bottomNavBar.setPadding(dp(8), dp(6), dp(8), dp(8));
-        String[] bottomLabels = new String[]{"Chat", "NPU Studio", "Spiele", "System"};
+        String[] bottomLabels = new String[]{"Chat", "Studio", "Arena", "System"};
         for (int i = 0; i < 4; i++) {
             final int idx = i;
             TextView navBtn = new TextView(this);
@@ -681,8 +1046,9 @@ public class MainActivity extends Activity {
             navBtn.setGravity(Gravity.CENTER);
             navBtn.setSingleLine(true);
             navBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-            navBtn.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+            navBtn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
             navBtn.setPadding(dp(4), dp(8), dp(4), dp(8));
+            MotionAnimator.attachTactilePress(navBtn);
             navBtn.setOnClickListener(v -> selectTab(idx));
             LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
                     0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
@@ -865,55 +1231,70 @@ public class MainActivity extends Activity {
 
         FrameLayout bodyArea = new FrameLayout(this);
 
-        // Compact Dark OLED Welcome Card + 1-tap Slash-Command chips
+        // Precision Hardware Instrument Welcome Hero Card + 1-tap Slash-Command chips
         emptyStateView = new LinearLayout(this);
         emptyStateView.setOrientation(LinearLayout.VERTICAL);
         emptyStateView.setGravity(Gravity.CENTER);
-        emptyStateView.setPadding(dp(16), dp(18), dp(16), dp(14));
+        emptyStateView.setPadding(dp(14), dp(14), dp(14), dp(12));
 
         welcomeCard = new LinearLayout(this);
         welcomeCard.setOrientation(LinearLayout.VERTICAL);
         welcomeCard.setPadding(dp(16), dp(16), dp(16), dp(14));
-        welcomeCard.setBackgroundDrawable(pillBg(C_CARD, C_BORDER, 16));
+        welcomeCard.setBackground(machinedCardBg(C_CARD, C_BORDER, 16));
 
         LinearLayout welcomeHdr = new LinearLayout(this);
         welcomeHdr.setOrientation(LinearLayout.HORIZONTAL);
         welcomeHdr.setGravity(Gravity.CENTER_VERTICAL);
 
-        ImageView welcomeLogo = new ImageView(this);
-        welcomeLogo.setImageResource(R.drawable.exynova_logo);
-        welcomeLogo.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        welcomeLogo.setBackgroundDrawable(pillBg(C_CARD_ELEV, C_BORDER, 10));
-        welcomeLogo.setClipToOutline(true);
-        LinearLayout.LayoutParams wlLp = new LinearLayout.LayoutParams(dp(38), dp(38));
+        View turboEmblem = createInstrumentAssetView("exynova_turbo_emblem", 44, false);
+        LinearLayout.LayoutParams wlLp = new LinearLayout.LayoutParams(dp(44), dp(44));
         wlLp.rightMargin = dp(12);
-        welcomeHdr.addView(welcomeLogo, wlLp);
+        welcomeHdr.addView(turboEmblem, wlLp);
 
         LinearLayout titleCol = new LinearLayout(this);
         titleCol.setOrientation(LinearLayout.VERTICAL);
         emptyTitleView = new TextView(this);
-        emptyTitleView.setText("ExyNova Studio");
-        emptyTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18.5f);
-        emptyTitleView.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        emptyTitleView.setText("EXYNOVA INSTRUMENT");
+        emptyTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
+        emptyTitleView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         emptyTitleView.setTextColor(C_TEXT_MAIN);
         titleCol.addView(emptyTitleView);
 
         emptySubView = new TextView(this);
-        emptySubView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        emptySubView.setTypeface(Typeface.SANS_SERIF);
+        emptySubView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        emptySubView.setTypeface(Typeface.MONOSPACE);
         emptySubView.setTextColor(C_TEXT_MUTED);
         emptySubView.setPadding(0, dp(2), 0, 0);
         titleCol.addView(emptySubView);
         welcomeHdr.addView(titleCol, new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        View dialView = createInstrumentAssetView("exynova_instrument_dial", 34, true);
+        welcomeHdr.addView(dialView, new LinearLayout.LayoutParams(dp(34), dp(34)));
         welcomeCard.addView(welcomeHdr);
 
+        // Hardware channel badge strip inside empty-state hero card
+        LinearLayout heroChannelRow = new LinearLayout(this);
+        heroChannelRow.setOrientation(LinearLayout.HORIZONTAL);
+        heroChannelRow.setPadding(0, dp(10), 0, dp(2));
+        TextView bCpu = makeMonoBadge("CPU · ARM64", C_CPU);
+        TextView bGpu = makeMonoBadge("GPU · XCLIPSE 540", C_GPU);
+        TextView bNpu = makeMonoBadge("NPU · ENN 2.3", C_NPU);
+        LinearLayout.LayoutParams bcLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        bcLp.rightMargin = dp(6);
+        heroChannelRow.addView(bCpu, bcLp);
+        LinearLayout.LayoutParams bgLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        bgLp.rightMargin = dp(6);
+        heroChannelRow.addView(bGpu, bgLp);
+        heroChannelRow.addView(bNpu);
+        welcomeCard.addView(heroChannelRow);
+
         TextView cmdHdr = new TextView(this);
-        cmdHdr.setText("SCHNELLBEFEHLE");
-        cmdHdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
-        cmdHdr.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        cmdHdr.setText("INSTRUMENT-BEFEHLE");
+        cmdHdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+        cmdHdr.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         cmdHdr.setTextColor(C_TEXT_MUTED);
-        cmdHdr.setPadding(0, dp(14), 0, dp(6));
+        cmdHdr.setPadding(0, dp(12), 0, dp(6));
         welcomeCard.addView(cmdHdr);
 
         LinearLayout slashRow = new LinearLayout(this);
@@ -925,11 +1306,12 @@ public class MainActivity extends Activity {
             chip.setText(cmdText);
             chip.setSingleLine(true);
             chip.setGravity(Gravity.CENTER);
-            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-            chip.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-            chip.setTextColor(i == 3 ? C_CORAL : C_CYAN);
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            chip.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            chip.setTextColor(i == 3 ? C_TURBO : C_GPU);
             chip.setPadding(dp(6), dp(8), dp(6), dp(8));
-            chip.setBackgroundDrawable(pillBg(C_CARD_ELEV, i == 3 ? C_CORAL : C_BORDER, 10));
+            chip.setBackground(machinedCardBg(C_CARD_ELEV, i == 3 ? C_TURBO : C_BORDER, 9));
+            MotionAnimator.attachTactilePress(chip);
             chip.setOnClickListener(v -> sendChatMessage(cmdText, 0));
             LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
                     0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
@@ -956,10 +1338,11 @@ public class MainActivity extends Activity {
                 LinearLayout card = new LinearLayout(this);
                 card.setOrientation(LinearLayout.VERTICAL);
                 card.setPadding(dp(11), dp(9), dp(11), dp(9));
-                card.setBackgroundDrawable(pillBg(C_CARD_ELEV, C_BORDER, 12));
+                card.setBackground(machinedCardBg(C_CARD_ELEV, C_BORDER, 11));
+                MotionAnimator.attachTactilePress(card);
                 TextView t1 = new TextView(this);
                 t1.setText(title);
-                t1.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                t1.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
                 t1.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
                 t1.setTextColor(C_TEXT_MAIN);
                 card.addView(t1);
@@ -991,6 +1374,7 @@ public class MainActivity extends Activity {
             promptSpacer.addView(row, rlp);
         }
         welcomeCard.addView(promptSpacer);
+        MotionAnimator.animateCardEntrance(welcomeCard, 0);
         emptyStateView.addView(welcomeCard, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
@@ -1086,7 +1470,8 @@ public class MainActivity extends Activity {
         if (visionModeActive) {
             attachmentBar.setVisibility(View.VISIBLE);
             String src = (customStudioPixels != null) ? "Eigenes Foto" : (studioSceneId == 0 ? "Szene: Figur" : "Szene: Kristall");
-            attachmentChip.setText("🖼 NPU Vision aktiv (" + src + " · " + new File(selectedNncPath).getName() + ")   ✕");
+            String ev = (lastEvidencePrompt != null) ? " · Evidenz" : "";
+            attachmentChip.setText("🖼 NPU Vision aktiv (" + src + ev + " · " + new File(selectedNncPath).getName() + ")   ✕");
             attachmentChip.setBackgroundDrawable(pillBg(C_CARD_ELEV, C_GREEN, 12));
             attachmentChip.setTextColor(C_GREEN);
             npuAttachPill.setText("NPU ON");
@@ -1236,17 +1621,19 @@ public class MainActivity extends Activity {
         tv.setTypeface(Typeface.SANS_SERIF);
         tv.setLineSpacing(0f, 1.24f);
         tv.setPadding(dp(14), dp(10), dp(14), dp(10));
-        tv.setBackgroundDrawable(pillBg(th().userBubble, th().border, 18));
+        tv.setBackground(machinedCardBg(th().userBubble, th().border, 16));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.leftMargin = dp(48);
         lp.bottomMargin = dp(14);
         wrap.addView(tv, lp);
         chatMessages.addView(wrap);
+        MotionAnimator.animateBubblePopIn(wrap, true);
         chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
     }
 
     private static final class AssistantViews {
+        OrbitalPulseLoaderView orbitalLoader;
         TextView thoughtBox;
         LinearLayout contentStack;
         TextView primaryBody;
@@ -1277,13 +1664,23 @@ public class MainActivity extends Activity {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
 
+        LinearLayout hdrRow = new LinearLayout(this);
+        hdrRow.setOrientation(LinearLayout.HORIZONTAL);
+        hdrRow.setGravity(Gravity.CENTER_VERTICAL);
+        hdrRow.setPadding(0, dp(2), 0, dp(4));
+
         TextView hdr = new TextView(this);
         hdr.setText(headerLabel);
         hdr.setTextColor(t.textMain);
         hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         hdr.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-        hdr.setPadding(0, dp(2), 0, dp(4));
-        col.addView(hdr);
+        hdrRow.addView(hdr, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        av.orbitalLoader = new OrbitalPulseLoaderView(this);
+        av.orbitalLoader.setVisibility(View.GONE);
+        av.orbitalLoader.setActive(false);
+        hdrRow.addView(av.orbitalLoader, new LinearLayout.LayoutParams(dp(22), dp(22)));
+        col.addView(hdrRow);
 
         av.thoughtBox = new TextView(this);
         av.thoughtBox.setVisibility(View.GONE);
@@ -1349,6 +1746,7 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         rLp.bottomMargin = dp(18);
         chatMessages.addView(row, rLp);
+        MotionAnimator.animateBubblePopIn(row, false);
         chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
         return av;
     }
@@ -1432,7 +1830,15 @@ public class MainActivity extends Activity {
     }
 
     private void sendChatMessage(String userText, final int maxTokens) {
-        if (isGenerating.get()) return;
+        sendChatMessage(userText, maxTokens, 0.1f, null);
+    }
+
+    private void sendChatMessage(String userText, final int maxTokens, final float temperature,
+                                 final ChatReplyCallback onComplete) {
+        if (isGenerating.get()) {
+            if (onComplete != null) onComplete.onFinished(false, "", 0.0, 0, 0.0);
+            return;
+        }
         String safeUserText = PathSafetyGuard.sanitizeChatInput(userText);
         SkillCommandHelper.ParsedCommand cmd = SkillCommandHelper.parse(safeUserText);
         if (cmd != null) {
@@ -1444,28 +1850,34 @@ public class MainActivity extends Activity {
                 String txt = SkillCommandHelper.helpText();
                 renderAssistantText(avCmd, txt);
                 sessionStore.recordTurn(activeSession, "assistant", txt, "command", false);
+                if (onComplete != null) onComplete.onFinished(true, txt, 0.0, 0, 0.0);
                 return;
             }
             if ("clear".equals(cmd.command)) {
                 startFreshChatSession();
+                if (onComplete != null) onComplete.onFinished(true, "", 0.0, 0, 0.0);
                 return;
             }
             if ("npu".equals(cmd.command)) {
                 selectTab(1);
                 mainColumn.post(this::runNpuStudio);
+                if (onComplete != null) onComplete.onFinished(true, "", 0.0, 0, 0.0);
                 return;
             }
             if ("bench".equals(cmd.command)) {
                 selectTab(2);
+                if (onComplete != null) onComplete.onFinished(true, "", 0.0, 0, 0.0);
                 return;
             }
             if ("system".equals(cmd.command)) {
                 selectTab(3);
+                if (onComplete != null) onComplete.onFinished(true, "", 0.0, 0, 0.0);
                 return;
             }
             if ("hybrid".equals(cmd.command)) {
                 selectTab(3);
                 mainColumn.post(this::runHybridV4Bench);
+                if (onComplete != null) onComplete.onFinished(true, "", 0.0, 0, 0.0);
                 return;
             }
             if ("vibe".equals(cmd.command) && !cmd.arg.isEmpty()) {
@@ -1478,30 +1890,45 @@ public class MainActivity extends Activity {
         addUserBubble(userText);
 
         final AssistantViews av = addAssistantRow(shortModelLabel(), "Vulkan Xclipse 540 läuft…");
+        if (av.orbitalLoader != null) {
+            av.orbitalLoader.setVisibility(View.VISIBLE);
+            av.orbitalLoader.setActive(true);
+        }
+        av.metaLine.setTypeface(Typeface.MONOSPACE);
         renderAssistantText(av, "▌");
         updateGeneratingUi(true);
+        if (hardwareInstrumentBar != null) {
+            hardwareInstrumentBar.setLiveActivity(false, true, false,
+                    temperature <= 0.05f ? "GPU GREEDY" : "GPU Q4_0", C_GPU);
+        }
 
         final String modelCopy = selectedModelPath;
         final String modelName = modelCopy.isEmpty() ? "" : new File(modelCopy).getName();
+        // Tool grounding: a deterministic calculator expert answers simple arithmetic
+        // before the LLM speaks, so a quantized model cannot silently get it wrong.
+        final String calcHint = LocalCalcExpert.hintFor(userText);
+        final String extraPrompt = (calcHint == null ? "" : calcHint + "\n") + activeSkillsPromptExtra();
         final String prompt = ChatSessionStore.buildChatMlPrompt(
-                activeSession, modelName, activeSkillsPromptExtra(), 1600);
+                activeSession, modelName, extraPrompt, 1600);
         final StringBuilder streamBuf = new StringBuilder();
+        final long t0 = System.nanoTime();
 
         worker.execute(() -> {
             try {
                 String raw = ExyNovaNative.nativeStreamLlmModelJson(
-                        modelCopy, prompt, maxTokens, 0.1f, 1,
+                        modelCopy, prompt, maxTokens, temperature, 1,
                         (piece, count) -> {
                             if (piece != null && !piece.isEmpty()) {
                                 streamBuf.append(piece);
                                 final String snap = streamBuf.toString();
                                 runOnUiThread(() -> {
                                     renderAssistantText(av, snap + " ▌");
-                                    av.metaLine.setText(count + " Tokens…");
+                                    av.metaLine.setText(count + " Tok…");
                                     chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
                                 });
                             }
                         });
+                final double wallMs = (System.nanoTime() - t0) / 1e6;
                 JSONObject j = new JSONObject(raw);
                 String gen = stripSpecialTokens(j.optString("text", streamBuf.toString())).trim();
                 final boolean ok = j.optBoolean("ok", false);
@@ -1511,6 +1938,8 @@ public class MainActivity extends Activity {
                 final int toks = j.optInt("tokens_generated", 0);
                 final int kv = j.optInt("cached_prefix_tokens", 0);
                 final String qName = j.optString("quant", "Q4_0");
+                final double gpuStepMs = j.optDouble("ms_per_token", (toks > 0 ? wallMs / toks : wallMs));
+                final double cpuAssistMs = j.optDouble("cpu_ms", 0.0);
                 final String meta = String.format(Locale.US,
                         "%.2f tok/s · %d Tok%s · GPU %s%s",
                         tps, toks, kv > 0 ? (" · KV+" + kv) : "", qName, stopped ? " [Gestoppt]" : "");
@@ -1518,16 +1947,30 @@ public class MainActivity extends Activity {
                 if (ok) sessionStore.recordTurn(activeSession, "assistant", finalMsg, meta, false);
                 runOnUiThread(() -> {
                     updateGeneratingUi(false);
+                    if (av.orbitalLoader != null) {
+                        av.orbitalLoader.setActive(false);
+                        av.orbitalLoader.setVisibility(View.GONE);
+                    }
+                    if (hardwareInstrumentBar != null) {
+                        hardwareInstrumentBar.updateTelemetry(cpuAssistMs, gpuStepMs, 0.0, "GPU " + qName, C_GPU);
+                    }
                     renderAssistantText(av, finalMsg);
                     av.metaLine.setText(meta);
                     chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
                     Log.i(TAG, "CHAT_DONE");
+                    if (onComplete != null) onComplete.onFinished(ok, finalMsg, tps, toks, wallMs);
                 });
             } catch (Throwable e) {
+                final double wallMs = (System.nanoTime() - t0) / 1e6;
                 runOnUiThread(() -> {
                     updateGeneratingUi(false);
+                    if (av.orbitalLoader != null) {
+                        av.orbitalLoader.setActive(false);
+                        av.orbitalLoader.setVisibility(View.GONE);
+                    }
                     renderAssistantText(av, "Fehler: " + e.getMessage());
                     Log.i(TAG, "CHAT_DONE");
+                    if (onComplete != null) onComplete.onFinished(false, "", 0.0, 0, wallMs);
                 });
             }
         });
@@ -1540,15 +1983,27 @@ public class MainActivity extends Activity {
         addUserBubble("[NPU-Bild + Frage] " + question);
 
         final AssistantViews av = addAssistantRow(shortModelLabel() + " · NPU+GPU", "Stufe 1: NPU /dev/vertex10…");
+        if (av.orbitalLoader != null) {
+            av.orbitalLoader.setVisibility(View.VISIBLE);
+            av.orbitalLoader.setActive(true);
+        }
+        av.metaLine.setTypeface(Typeface.MONOSPACE);
         renderAssistantText(av, "▌");
         updateGeneratingUi(true);
+        if (hardwareInstrumentBar != null) {
+            hardwareInstrumentBar.setLiveActivity(false, true, true, "GPU+NPU", C_NPU);
+        }
 
         final String modelCopy = selectedModelPath;
         final String nncCopy = selectedNncPath;
         final int sceneCopy = studioSceneId;
         final int[] customCopy = customStudioPixels;
-        final String sysExtra = activeSkillsPromptExtra();
+        // Ground the LLM in values measured from the actual pixels. Without an OCR/detector
+        // model these are the only honest visual facts available on-device.
+        final String sysExtra = activeSkillsPromptExtra()
+                + (lastEvidencePrompt != null ? "\n\n" + lastEvidencePrompt : "");
         final StringBuilder streamBuf = new StringBuilder();
+        final long t0 = System.nanoTime();
 
         worker.execute(() -> {
             try {
@@ -1560,11 +2015,12 @@ public class MainActivity extends Activity {
                                 final String snap = streamBuf.toString();
                                 runOnUiThread(() -> {
                                     renderAssistantText(av, snap + " ▌");
-                                    av.metaLine.setText("NPU OK -> " + count + " Tokens…");
+                                    av.metaLine.setText("NPU OK -> " + count + " Tok…");
                                     chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
                                 });
                             }
                         });
+                final double wallMs = (System.nanoTime() - t0) / 1e6;
                 JSONObject j = new JSONObject(raw);
                 String gen = stripSpecialTokens(j.optString("text", streamBuf.toString())).trim();
                 final boolean ok = j.optBoolean("ok", false);
@@ -1572,12 +2028,20 @@ public class MainActivity extends Activity {
                 final double npuMs = j.optDouble("npu_ms", 0.0);
                 final double sp = j.optDouble("speedup_x", 1.0);
                 final double tps = j.optDouble("tokens_per_sec", 0.0);
+                final double gpuMs = tps > 0.0 ? (1000.0 / tps) : Math.max(0.0, wallMs - npuMs);
                 final String meta = String.format(Locale.US,
                         "NPU %.1f ms (%.1fx vs CPU) -> Vulkan LLM %.2f tok/s", npuMs, sp, tps);
 
                 if (ok) sessionStore.recordTurn(activeSession, "assistant", finalMsg, meta, true);
                 runOnUiThread(() -> {
                     updateGeneratingUi(false);
+                    if (av.orbitalLoader != null) {
+                        av.orbitalLoader.setActive(false);
+                        av.orbitalLoader.setVisibility(View.GONE);
+                    }
+                    if (hardwareInstrumentBar != null) {
+                        hardwareInstrumentBar.updateTelemetry(0.0, gpuMs, npuMs, "GPU+NPU", C_NPU);
+                    }
                     renderAssistantText(av, finalMsg);
                     av.metaLine.setText(meta);
                     chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
@@ -1586,6 +2050,10 @@ public class MainActivity extends Activity {
             } catch (Throwable e) {
                 runOnUiThread(() -> {
                     updateGeneratingUi(false);
+                    if (av.orbitalLoader != null) {
+                        av.orbitalLoader.setActive(false);
+                        av.orbitalLoader.setVisibility(View.GONE);
+                    }
                     renderAssistantText(av, "Fehler: " + e.getMessage());
                     Log.i(TAG, "CHAT_DONE");
                 });
@@ -1657,7 +2125,8 @@ public class MainActivity extends Activity {
         studioModelChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         studioModelChip.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         studioModelChip.setPadding(dp(12), dp(10), dp(12), dp(10));
-        studioModelChip.setBackgroundDrawable(pillBg(C_CARD, C_BORDER, 12));
+        studioModelChip.setBackground(machinedCardBg(C_CARD, C_BORDER, 12));
+        MotionAnimator.attachTactilePress(studioModelChip);
         studioModelChip.setOnClickListener(v -> openNncPickerDialog());
         studioContainer.addView(studioModelChip);
 
@@ -1665,25 +2134,13 @@ public class MainActivity extends Activity {
         LinearLayout metricPills = new LinearLayout(this);
         metricPills.setOrientation(LinearLayout.HORIZONTAL);
         metricPills.setPadding(0, dp(8), 0, dp(2));
-        TextView pillEnn = new TextView(this);
-        pillEnn.setText("ENN 2.3.30 · /dev/vertex10");
-        pillEnn.setTextColor(C_GREEN);
-        pillEnn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-        pillEnn.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-        pillEnn.setPadding(dp(10), dp(5), dp(10), dp(5));
-        pillEnn.setBackgroundDrawable(pillBg(C_CARD, C_GREEN, 10));
+        TextView pillEnn = makeMonoBadge("ENN 2.3.30 · /dev/vertex10", C_NPU);
         LinearLayout.LayoutParams peLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         peLp.rightMargin = dp(6);
         metricPills.addView(pillEnn, peLp);
 
-        TextView pillArch = new TextView(this);
-        pillArch.setText("S5E8855 · INT8 / INT16");
-        pillArch.setTextColor(C_CYAN);
-        pillArch.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-        pillArch.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-        pillArch.setPadding(dp(10), dp(5), dp(10), dp(5));
-        pillArch.setBackgroundDrawable(pillBg(C_CARD, C_BORDER, 10));
+        TextView pillArch = makeMonoBadge("S5E8855 · INT8 / INT16", C_GPU);
         metricPills.addView(pillArch);
         studioContainer.addView(metricPills);
 
@@ -1719,17 +2176,30 @@ public class MainActivity extends Activity {
         srow.addView(scPick, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         studioContainer.addView(srow);
 
-        Button runBtn = makePrimaryBtn("Auf Samsung NPU (/dev/vertex10) ausführen", C_CORAL);
+        Button runBtn = makePrimaryBtn("Auf Samsung NPU (/dev/vertex10) ausführen", C_NPU);
         runBtn.setOnClickListener(v -> runNpuStudio());
         studioContainer.addView(runBtn);
 
+        LinearLayout studioStatusRow = new LinearLayout(this);
+        studioStatusRow.setOrientation(LinearLayout.HORIZONTAL);
+        studioStatusRow.setGravity(Gravity.CENTER_VERTICAL);
+        studioStatusRow.setPadding(dp(2), dp(10), dp(2), dp(8));
+
+        studioLoader = new OrbitalPulseLoaderView(this);
+        studioLoader.setVisibility(View.GONE);
+        studioLoader.setActive(false);
+        LinearLayout.LayoutParams slLp = new LinearLayout.LayoutParams(dp(22), dp(22));
+        slLp.rightMargin = dp(8);
+        studioStatusRow.addView(studioLoader, slLp);
+
         studioSpeedPill = new TextView(this);
         studioSpeedPill.setText("Bereit: Misst echte Samsung NPU vs ARM64 Conv2D-Referenz.");
-        studioSpeedPill.setTextColor(C_CYAN);
-        studioSpeedPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        studioSpeedPill.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-        studioSpeedPill.setPadding(dp(2), dp(10), dp(2), dp(8));
-        studioContainer.addView(studioSpeedPill);
+        studioSpeedPill.setTextColor(C_GPU);
+        studioSpeedPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        studioSpeedPill.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        studioStatusRow.addView(studioSpeedPill, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        studioContainer.addView(studioStatusRow);
 
         LinearLayout imgs = new LinearLayout(this);
         imgs.setOrientation(LinearLayout.HORIZONTAL);
@@ -1807,6 +2277,241 @@ public class MainActivity extends Activity {
 
         studioResultBox = makeBox("Tippe oben auf ein Modell oder «Auf Samsung NPU ausführen».");
         studioContainer.addView(studioResultBox);
+
+        // --- Tap-to-inspect: real measured pixel evidence for the selected photo ---
+        TextView evidenceHint = new TextView(this);
+        evidenceHint.setText("🎯 Tippe ins Bild, um die Objektregion zu messen");
+        evidenceHint.setTextColor(C_TEXT_MAIN);
+        evidenceHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        evidenceHint.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        evidenceHint.setPadding(dp(2), dp(14), dp(2), dp(2));
+        studioContainer.addView(evidenceHint);
+
+        TextView evidenceSub = new TextView(this);
+        evidenceSub.setText("Gemessene Fakten (Helligkeit, Palette, Kanten, Region) gehen als Evidenz an das LLM. "
+                + "OCR/Detektor/Caption sind ohne eigenes ONNX-Modell ehrlich als «nicht verfügbar» markiert.");
+        evidenceSub.setTextColor(C_TEXT_MUTED);
+        evidenceSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        evidenceSub.setTypeface(Typeface.SANS_SERIF);
+        evidenceSub.setPadding(dp(2), dp(2), dp(2), dp(6));
+        studioContainer.addView(evidenceSub);
+
+        studioEvidenceBox = makeBox("Noch keine Region gemessen. Foto laden und ins Bild tippen.");
+        studioContainer.addView(studioEvidenceBox);
+
+        if (studioBeforeView != null) {
+            studioBeforeView.setOnTouchListener((v, ev) -> {
+                if (ev.getAction() != MotionEvent.ACTION_UP) return true;
+                int[] px = studioInputPixels();
+                if (px == null) return true;
+                float vw = Math.max(1, v.getWidth());
+                float vh = Math.max(1, v.getHeight());
+                float scale = Math.min(vw / 256f, vh / 256f);
+                float left = (vw - 256f * scale) * 0.5f;
+                float top = (vh - 256f * scale) * 0.5f;
+                int bx = Math.round((ev.getX() - left) / scale);
+                int by = Math.round((ev.getY() - top) / scale);
+                bx = Math.max(0, Math.min(255, bx));
+                by = Math.max(0, Math.min(255, by));
+                runStudioEvidence(px, bx, by);
+                return true;
+            });
+        }
+
+        // --- Procedural art generation + animation (honest: CPU, not diffusion) ---
+        TextView artTitle = new TextView(this);
+        artTitle.setText("ExyNova Art · generativ & animiert");
+        artTitle.setTextColor(C_TEXT_MAIN);
+        artTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        artTitle.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        artTitle.setPadding(dp(2), dp(18), dp(2), dp(2));
+        studioContainer.addView(artTitle);
+
+        TextView artSub = new TextView(this);
+        artSub.setText("Prozedural (Seed = Prompt + Stil, Animation variiert nur die Phase) — kein Diffusion-Modell, keine erfundene Qualität.");
+        artSub.setTextColor(C_TEXT_MUTED);
+        artSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        artSub.setTypeface(Typeface.SANS_SERIF);
+        artSub.setPadding(dp(2), dp(2), dp(2), dp(6));
+        studioContainer.addView(artSub);
+
+        artPromptInput = new EditText(this);
+        artPromptInput.setText("exynova aurora");
+        artPromptInput.setSingleLine(true);
+        artPromptInput.setTextColor(C_TEXT_MAIN);
+        artPromptInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        artPromptInput.setTypeface(Typeface.MONOSPACE);
+        artPromptInput.setPadding(dp(10), dp(6), dp(10), dp(6));
+        artPromptInput.setBackground(machinedCardBg(C_CARD, C_BORDER, 10));
+        studioContainer.addView(artPromptInput);
+
+        LinearLayout artStyles = new LinearLayout(this);
+        artStyles.setOrientation(LinearLayout.HORIZONTAL);
+        artStyles.setPadding(0, dp(6), 0, dp(6));
+        String[] styleNames = new String[]{"Aurora", "Ember", "Ocean", "Mono"};
+        for (int si = 0; si < styleNames.length; si++) {
+            final int styleIdx = si;
+            Button sb = makeBtn(styleNames[si], C_CARD);
+            sb.setOnClickListener(v -> {
+                artStyle = styleIdx;
+                artPhase = 0f;
+                renderArtFrame();
+                Toast.makeText(this, "Stil: " + styleNames[styleIdx], Toast.LENGTH_SHORT).show();
+            });
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            if (si < styleNames.length - 1) slp.rightMargin = dp(4);
+            artStyles.addView(sb, slp);
+        }
+        studioContainer.addView(artStyles);
+
+        artView = new ImageView(this);
+        artView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        artView.setBackground(pillBg(C_CARD, C_BORDER, 12));
+        artView.setClipToOutline(true);
+        artBitmap = Bitmap.createBitmap(ART_SIZE, ART_SIZE, Bitmap.Config.ARGB_8888);
+        artView.setImageBitmap(artBitmap);
+        studioContainer.addView(artView, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(240)));
+
+        LinearLayout artRow = new LinearLayout(this);
+        artRow.setOrientation(LinearLayout.HORIZONTAL);
+        artRow.setPadding(0, dp(8), 0, dp(2));
+        Button artPlay = makeBtn("▶ Animieren", C_CARD);
+        Button artSave = makeBtn("💾 Frame speichern", C_CARD);
+        artPlay.setOnClickListener(v -> {
+            if (artAnimator != null && artAnimator.isRunning()) {
+                artAnimator.cancel();
+                artAnimator = null;
+                artPlay.setText("▶ Animieren");
+            } else {
+                artPlay.setText("⏸ Pause");
+                startArtAnimation();
+            }
+        });
+        artSave.setOnClickListener(v -> saveArtFrame());
+        LinearLayout.LayoutParams ar1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        ar1.rightMargin = dp(6);
+        artRow.addView(artPlay, ar1);
+        artRow.addView(artSave, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        studioContainer.addView(artRow);
+
+        renderArtFrame();
+    }
+
+    /** 256x256 ARGB of whatever the Studio is currently showing (photo or synthetic scene). */
+    private int[] studioInputPixels() {
+        if (customStudioPixels != null && customStudioPixels.length == 256 * 256) {
+            return customStudioPixels;
+        }
+        Bitmap b = renderScenePreviewBitmap(studioSceneId, null);
+        if (b == null) return null;
+        int[] px = new int[256 * 256];
+        b.getPixels(px, 0, 256, 0, 0, 256, 256);
+        return px;
+    }
+
+    private void runStudioEvidence(final int[] px, final int tapX, final int tapY) {
+        studioEvidenceBox.setText("Messe Region (" + tapX + ", " + tapY + ") …");
+        worker.execute(() -> {
+            String raw;
+            try {
+                raw = ExyNovaNative.nativeAnalyzeImageArgbJson(px, 256, 256, tapX, tapY);
+            } catch (Throwable e) {
+                raw = "{\"ok\":false,\"error\":\"" + e.getMessage() + "\"}";
+            }
+            final String rawFinal = raw;
+            runOnUiThread(() -> renderEvidence(rawFinal, tapX, tapY));
+        });
+    }
+
+    private void renderEvidence(String raw, int tapX, int tapY) {
+        try {
+            JSONObject j = new JSONObject(raw);
+            if (!j.optBoolean("ok", false)) {
+                studioEvidenceBox.setText("Messung fehlgeschlagen: " + j.optString("error"));
+                return;
+            }
+            JSONObject m = j.optJSONObject("measured");
+            JSONObject tap = j.optJSONObject("tap");
+            JSONArray pal = j.optJSONArray("palette");
+            String mainColor = (pal != null && pal.length() > 0) ? pal.optJSONObject(0).optString("hex", "?") : "?";
+            StringBuilder sb = new StringBuilder();
+            sb.append("📐 Bild ").append(j.optInt("width")).append("×").append(j.optInt("height"));
+            if (m != null) {
+                sb.append(" · Helligkeit ").append(String.format(Locale.US, "%.2f", m.optDouble("brightness")))
+                  .append(" (").append(m.optString("tone")).append(")")
+                  .append(" · Kontrast ").append(String.format(Locale.US, "%.2f", m.optDouble("contrast")))
+                  .append(" · Detail ").append(m.optString("detail"));
+                sb.append("\nPalette: ");
+                if (pal != null) {
+                    for (int i = 0; i < Math.min(4, pal.length()); i++) {
+                        JSONObject p = pal.optJSONObject(i);
+                        sb.append(p.optString("hex")).append(" ")
+                          .append(Math.round(p.optDouble("share") * 100)).append("%  ");
+                    }
+                }
+            }
+            if (tap != null) {
+                sb.append("\n🎯 Region (").append(tapX).append(", ").append(tapY).append("): Helligkeit ")
+                  .append(String.format(Locale.US, "%.2f", tap.optDouble("brightness")))
+                  .append(" · Kanten ").append(String.format(Locale.US, "%.0f%%", tap.optDouble("edges") * 100))
+                  .append(" · Farbe ").append(tap.optString("dominant_color"))
+                  .append(" (").append(Math.round(tap.optDouble("dominant_share") * 100)).append("%)")
+                  .append(" · Detail ").append(tap.optString("detail"));
+            }
+            sb.append("\nSemantik: OCR/Detektor/Caption nicht verfügbar (kein Modell) — Werte sind gemessen.");
+            studioEvidenceBox.setText(sb.toString());
+            String prompt = j.optString("evidence_prompt", "");
+            lastEvidencePrompt = prompt.isEmpty() ? null : prompt;
+            visionModeActive = true;
+            refreshAttachmentBar();
+        } catch (Throwable e) {
+            studioEvidenceBox.setText("Evidenz-Parse-Fehler: " + e.getMessage() + "\n" + raw);
+        }
+    }
+
+    private void startArtAnimation() {
+        if (artBitmap == null) return;
+        if (artAnimator != null && artAnimator.isRunning()) return;
+        artAnimator = ValueAnimator.ofFloat(artPhase, artPhase + 1f);
+        artAnimator.setDuration(9000L);
+        artAnimator.setRepeatCount(ValueAnimator.INFINITE);
+        artAnimator.setRepeatMode(ValueAnimator.RESTART);
+        artAnimator.setInterpolator(new android.view.animation.LinearInterpolator());
+        artAnimator.addUpdateListener(a -> {
+            Object v = a.getAnimatedValue();
+            if (!(v instanceof Float)) return;
+            artPhase = ((Float) v) % 1f;
+            long now = System.currentTimeMillis();
+            if (now - lastArtRenderMs < 55L) return;
+            lastArtRenderMs = now;
+            renderArtFrame();
+        });
+        artAnimator.start();
+    }
+
+    private void renderArtFrame() {
+        if (artBitmap == null || artView == null) return;
+        String p = (artPromptInput != null) ? artPromptInput.getText().toString().trim() : "exynova";
+        if (p.isEmpty()) p = "exynova";
+        try {
+            ExyNovaNative.nativeGenerateArtFrame(artPixels, ART_SIZE, ART_SIZE, p, artStyle, artPhase);
+            artBitmap.setPixels(artPixels, 0, ART_SIZE, 0, 0, ART_SIZE, ART_SIZE);
+            artView.invalidate();
+        } catch (Throwable e) {
+            Log.w(TAG, "art frame failed: " + e.getMessage());
+        }
+    }
+
+    private void saveArtFrame() {
+        if (artBitmap == null) return;
+        File out = new File(extDir(), "exynova_art_" + artStyle + "_" + System.currentTimeMillis() + ".png");
+        try (FileOutputStream fos = new FileOutputStream(out)) {
+            artBitmap.compress(Bitmap.CompressFormat.PNG, 100, fos);
+            Toast.makeText(this, "Art gespeichert: " + out.getName(), Toast.LENGTH_LONG).show();
+        } catch (Throwable e) {
+            Toast.makeText(this, "Speicherfehler: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void saveLastStudioPng() {
@@ -1824,26 +2529,37 @@ public class MainActivity extends Activity {
     }
 
     private void updateFlappyModePills(int activeMode) {
-        activeFlappyMode = Math.max(0, Math.min(3, activeMode));
-        int[] activeColors = new int[]{C_CORAL, C_GREEN, C_CYAN, C_VIOLET};
-        for (int i = 0; i < 4; i++) {
+        activeFlappyMode = Math.max(0, Math.min(5, activeMode));
+        int[] activeColors = new int[]{
+            C_CPU,                          // 0: CPU
+            C_GPU,                          // 1: GPU
+            C_NPU,                          // 2: NPU
+            Color.parseColor("#FB923C"),    // 3: CPU+GPU
+            Color.parseColor("#2DD4BF"),    // 4: GPU+NPU
+            C_TURBO                         // 5: TURBO (CPU+GPU+NPU)
+        };
+        for (int i = 0; i < 6; i++) {
             TextView mb = flappyModeBtns[i];
             if (mb == null) continue;
             boolean act = (i == activeFlappyMode);
-            mb.setBackgroundDrawable(pillBg(act ? activeColors[i] : C_CARD, act ? activeColors[i] : C_BORDER, 10));
+            mb.setBackground(pillBg(act ? activeColors[i] : C_CARD, act ? activeColors[i] : C_BORDER, 9));
             mb.setTextColor(act ? C_BG : C_TEXT_MUTED);
-            mb.setTypeface(Typeface.SANS_SERIF, act ? Typeface.BOLD : Typeface.NORMAL);
+            mb.setTypeface(Typeface.MONOSPACE, act ? Typeface.BOLD : Typeface.NORMAL);
         }
     }
 
     private void buildGamesTab() {
+        gamesScroll = new ScrollView(this);
         gamesPage = new LinearLayout(this);
         gamesPage.setOrientation(LinearLayout.VERTICAL);
-        gamesPage.setPadding(dp(10), dp(6), dp(10), dp(6));
+        gamesPage.setPadding(dp(12), dp(8), dp(12), dp(18));
+        gamesScroll.addView(gamesPage);
 
         LinearLayout sw = new LinearLayout(this);
-        gameTabFlappyBtn = makeGameTab("Flappy AI (4 Modi)");
+        gameTabFlappyBtn = makeGameTab("Flappy AI (6 Modi)");
         gameTabSwarmBtn = makeGameTab("Neon Swarm (128x KI)");
+        MotionAnimator.attachTactilePress(gameTabFlappyBtn);
+        MotionAnimator.attachTactilePress(gameTabSwarmBtn);
         gameTabFlappyBtn.setOnClickListener(v -> switchGame(0));
         gameTabSwarmBtn.setOnClickListener(v -> switchGame(1));
         LinearLayout.LayoutParams g1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
@@ -1853,34 +2569,54 @@ public class MainActivity extends Activity {
         gamesPage.addView(sw);
 
         flappyControlsRow = new LinearLayout(this);
-        flappyControlsRow.setGravity(Gravity.CENTER_VERTICAL);
-        flappyControlsRow.setPadding(0, dp(6), 0, dp(6));
-        String[] modes = new String[]{"NPU Sensor", "Hybrid", "GPU Policy", "GPU+NPU"};
-        for (int i = 0; i < 4; i++) {
-            final int m = i;
-            TextView mb = new TextView(this);
-            mb.setText(modes[i]);
-            mb.setSingleLine(true);
-            mb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-            mb.setGravity(Gravity.CENTER);
-            mb.setPadding(dp(4), dp(7), dp(4), dp(7));
-            mb.setOnClickListener(v -> {
-                flappyView.setHardwareMode(m);
-                updateFlappyModePills(m);
-            });
-            LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-            mlp.rightMargin = dp(4);
-            flappyControlsRow.addView(mb, mlp);
-            flappyModeBtns[i] = mb;
+        flappyControlsRow.setOrientation(LinearLayout.VERTICAL);
+        flappyControlsRow.setPadding(0, dp(8), 0, dp(6));
+
+        String[] modes = new String[]{"CPU", "GPU", "NPU", "CPU+GPU", "GPU+NPU", "TURBO 3-PU"};
+        for (int r = 0; r < 2; r++) {
+            LinearLayout mRow = new LinearLayout(this);
+            mRow.setOrientation(LinearLayout.HORIZONTAL);
+            for (int c = 0; c < 3; c++) {
+                final int m = r * 3 + c;
+                TextView mb = new TextView(this);
+                mb.setText(modes[m]);
+                mb.setSingleLine(true);
+                mb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+                mb.setGravity(Gravity.CENTER);
+                mb.setPadding(dp(4), dp(7), dp(4), dp(7));
+                MotionAnimator.attachTactilePress(mb);
+                mb.setOnClickListener(v -> {
+                    flappyView.setHardwareMode(m);
+                    updateFlappyModePills(m);
+                });
+                LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                if (c < 2) mlp.rightMargin = dp(5);
+                mRow.addView(mb, mlp);
+                flappyModeBtns[m] = mb;
+            }
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            rowLp.bottomMargin = dp(5);
+            flappyControlsRow.addView(mRow, rowLp);
         }
+
+        LinearLayout autoRow = new LinearLayout(this);
+        autoRow.setOrientation(LinearLayout.HORIZONTAL);
+        autoRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView autoLbl = makeMonoBadge("6-MODUS KI-STEUERUNG", C_TURBO);
+        autoRow.addView(autoLbl);
+        autoRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
         flappyAutopilotSwitch = new Switch(this);
-        flappyAutopilotSwitch.setText("KI");
+        flappyAutopilotSwitch.setText("KI Autopilot");
         flappyAutopilotSwitch.setTextColor(C_TEXT_MAIN);
+        flappyAutopilotSwitch.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         flappyAutopilotSwitch.setChecked(true);
         flappyAutopilotSwitch.setOnCheckedChangeListener((b, chk) -> flappyView.setAutopilot(chk));
-        flappyControlsRow.addView(flappyAutopilotSwitch);
+        autoRow.addView(flappyAutopilotSwitch);
+        flappyControlsRow.addView(autoRow);
+
         gamesPage.addView(flappyControlsRow);
-        updateFlappyModePills(1);
+        updateFlappyModePills(5);
 
         swarmControlsRow = new LinearLayout(this);
         swarmControlsRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -1896,27 +2632,76 @@ public class MainActivity extends Activity {
         gamesPage.addView(swarmControlsRow);
 
         flappyView = new FlappyBirdView(this);
+        flappyView.setHardwareMode(5);
+        flappyView.setTelemetryListener((mode, score, best, cpuMs, gpuMs, npuMs, totalMs, swarmAgree, autopilot) -> {
+            long now = System.currentTimeMillis();
+            if (now - lastBarTelemetryMs < 180L || currentTab != 2 || activeGameIdx != 0) return;
+            lastBarTelemetryMs = now;
+            final String[] names = new String[]{"CPU", "GPU", "NPU", "CPU+GPU", "GPU+NPU", "TURBO 3-PU"};
+            final int[] cols = new int[]{C_CPU, C_GPU, C_NPU, Color.parseColor("#FB923C"), Color.parseColor("#2DD4BF"), C_TURBO};
+            int mIdx = Math.max(0, Math.min(5, mode));
+            runOnUiThread(() -> {
+                if (hardwareInstrumentBar != null && !isGenerating.get()) {
+                    hardwareInstrumentBar.updateTelemetry(cpuMs, gpuMs, npuMs, names[mIdx], cols[mIdx]);
+                }
+            });
+        });
+
         neonSwarmView = new NeonSwarmView(this);
+        neonSwarmView.setTelemetryListener((gpuMs, npuMs, totalMs, npuActive, collected, fps) -> {
+            long now = System.currentTimeMillis();
+            if (now - lastBarTelemetryMs < 180L || currentTab != 2 || activeGameIdx != 1) return;
+            lastBarTelemetryMs = now;
+            runOnUiThread(() -> {
+                if (hardwareInstrumentBar != null && !isGenerating.get()) {
+                    hardwareInstrumentBar.updateTelemetry(0.0, gpuMs, npuMs,
+                            npuActive ? "GPU+NPU" : "GPU SWARM", npuActive ? C_NPU : C_GPU);
+                }
+            });
+        });
+
         FrameLayout stage = new FrameLayout(this);
-        stage.setBackgroundDrawable(pillBg(C_CARD, C_BORDER, 12));
+        stage.setBackground(machinedCardBg(C_CARD, C_BORDER, 12));
         stage.setClipToOutline(true);
         stage.addView(flappyView);
         stage.addView(neonSwarmView);
-        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
-        stLp.bottomMargin = dp(6);
+        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(310));
+        stLp.bottomMargin = dp(8);
         gamesPage.addView(stage, stLp);
 
-        Button benchBtn = makePrimaryBtn("Beide Spiele benchmarken (25 Frames/Modus)", C_CORAL);
+        Button benchBtn = makePrimaryBtn("Beide Spiele benchmarken (25 Frames/Modus)", C_GPU);
         benchBtn.setOnClickListener(v -> runGamesBenchmark());
         gamesPage.addView(benchBtn);
+
+        LinearLayout benchStatusRow = new LinearLayout(this);
+        benchStatusRow.setOrientation(LinearLayout.HORIZONTAL);
+        benchStatusRow.setGravity(Gravity.CENTER_VERTICAL);
+        benchStatusRow.setPadding(0, dp(6), 0, dp(2));
+        gamesBenchLoader = new OrbitalPulseLoaderView(this);
+        gamesBenchLoader.setVisibility(View.GONE);
+        gamesBenchLoader.setActive(false);
+        LinearLayout.LayoutParams glLp = new LinearLayout.LayoutParams(dp(20), dp(20));
+        glLp.rightMargin = dp(8);
+        benchStatusRow.addView(gamesBenchLoader, glLp);
+
         gamesBenchStatus = new TextView(this);
         gamesBenchStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        gamesBenchStatus.setTypeface(Typeface.MONOSPACE);
         gamesBenchStatus.setTextColor(C_TEXT_MUTED);
-        gamesBenchStatus.setPadding(0, dp(4), 0, dp(2));
-        gamesPage.addView(gamesBenchStatus);
+        benchStatusRow.addView(gamesBenchStatus, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        gamesPage.addView(benchStatusRow);
+
         gamesBarsLayout = new LinearLayout(this);
         gamesBarsLayout.setOrientation(LinearLayout.VERTICAL);
         gamesPage.addView(gamesBarsLayout);
+
+        arenaMatrixCard = buildSixModeMatrixCard();
+        LinearLayout.LayoutParams amLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        amLp.topMargin = dp(10);
+        gamesPage.addView(arenaMatrixCard.root, amLp);
+
         switchGame(0);
     }
 
@@ -1924,10 +2709,81 @@ public class MainActivity extends Activity {
         sysScroll = new ScrollView(this);
         sysContainer = new LinearLayout(this);
         sysContainer.setOrientation(LinearLayout.VERTICAL);
-        sysContainer.setPadding(dp(14), dp(10), dp(14), dp(18));
+        sysContainer.setPadding(dp(14), dp(10), dp(14), dp(22));
         sysScroll.addView(sysContainer);
 
-        addTitle(sysContainer, "Hardware & Schwester-.nnc Prüfstand");
+        // Precision Hardware Instrument Hero Card with Nano Banana assets
+        LinearLayout hwCard = new LinearLayout(this);
+        hwCard.setOrientation(LinearLayout.VERTICAL);
+        hwCard.setPadding(dp(14), dp(12), dp(14), dp(12));
+        hwCard.setBackground(machinedCardBg(C_CARD, C_BORDER, 14));
+        LinearLayout.LayoutParams hwLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        hwLp.topMargin = dp(4);
+        hwLp.bottomMargin = dp(8);
+
+        LinearLayout hwHdr = new LinearLayout(this);
+        hwHdr.setOrientation(LinearLayout.HORIZONTAL);
+        hwHdr.setGravity(Gravity.CENTER_VERTICAL);
+
+        View dialThumb = createInstrumentAssetView("exynova_instrument_dial", 38, true);
+        LinearLayout.LayoutParams dtLp = new LinearLayout.LayoutParams(dp(38), dp(38));
+        dtLp.rightMargin = dp(10);
+        hwHdr.addView(dialThumb, dtLp);
+
+        LinearLayout hwTitleCol = new LinearLayout(this);
+        hwTitleCol.setOrientation(LinearLayout.VERTICAL);
+        TextView hwTitle = new TextView(this);
+        hwTitle.setText("HARDWARE-TELEMETRIE · A56");
+        hwTitle.setTextColor(C_TEXT_MAIN);
+        hwTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        hwTitle.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        hwTitleCol.addView(hwTitle);
+
+        TextView hwSub = new TextView(this);
+        hwSub.setText("EXYNOS 1580 · S5E8855");
+        hwSub.setTextColor(C_TEXT_MUTED);
+        hwSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        hwSub.setTypeface(Typeface.MONOSPACE);
+        hwTitleCol.addView(hwSub);
+        hwHdr.addView(hwTitleCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        sysHwBadge = new TextView(this);
+        sysHwBadge.setText("PRÜFE HW…");
+        sysHwBadge.setTextColor(C_NPU);
+        sysHwBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        sysHwBadge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        sysHwBadge.setPadding(dp(8), dp(4), dp(8), dp(4));
+        sysHwBadge.setBackground(pillBg(C_CARD_ELEV, C_NPU, 8));
+        hwHdr.addView(sysHwBadge);
+        hwCard.addView(hwHdr);
+
+        TextView hwLines = new TextView(this);
+        hwLines.setText(
+                "• CPU: ARM Cortex-A720/A520 (FP32 / Q4_0 Coop-Split)\n"
+                + "• GPU: Vulkan Xclipse 540 (RDNA3 Wave64 · Q4_0 / Q8_0)\n"
+                + "• NPU: Samsung ENN 2.3.30 · /dev/vertex10 (Sister .nnc + NPU0)\n"
+                + "• BLK-05: Arbitrary LLM NPU Codegen BLOCKED (S5E8855 Microcode)");
+        hwLines.setTextColor(C_TEXT_MUTED);
+        hwLines.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        hwLines.setTypeface(Typeface.MONOSPACE);
+        hwLines.setLineSpacing(0f, 1.28f);
+        hwLines.setPadding(0, dp(8), 0, dp(10));
+        hwCard.addView(hwLines);
+
+        sysHybridBenchBtn = makePrimaryBtn("⚡ Hybrid v4 Bench (NPU0 + Vulkan GPU)", C_GPU);
+        sysHybridBenchBtn.setOnClickListener(v -> runHybridV4Bench());
+        hwCard.addView(sysHybridBenchBtn);
+        sysContainer.addView(hwCard, hwLp);
+
+        // Prominent 6-Modus Turbo Matrix Card
+        sysMatrixCard = buildSixModeMatrixCard();
+        LinearLayout.LayoutParams smLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        smLp.bottomMargin = dp(8);
+        sysContainer.addView(sysMatrixCard.root, smLp);
+
+        addTitle(sysContainer, "HARDWARE & SCHWESTER-.NNC PRÜFSTAND");
         LinearLayout row = new LinearLayout(this);
         Button bSis = makeBtn("Schwester-.nnc", C_CARD);
         Button bGpu = makeBtn("GPU Speed-Test", C_CARD);
@@ -1944,59 +2800,22 @@ public class MainActivity extends Activity {
         row.addView(bAdd, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         sysContainer.addView(row);
 
-        // Hardware Telemetry & Hybrid Quick-Action Card above sysOutBox
-        LinearLayout hwCard = new LinearLayout(this);
-        hwCard.setOrientation(LinearLayout.VERTICAL);
-        hwCard.setPadding(dp(14), dp(12), dp(14), dp(12));
-        hwCard.setBackgroundDrawable(pillBg(C_CARD, C_BORDER, 14));
-        LinearLayout.LayoutParams hwLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        hwLp.topMargin = dp(10);
-        hwLp.bottomMargin = dp(4);
-
-        LinearLayout hwHdr = new LinearLayout(this);
-        hwHdr.setOrientation(LinearLayout.HORIZONTAL);
-        hwHdr.setGravity(Gravity.CENTER_VERTICAL);
-        TextView hwTitle = new TextView(this);
-        hwTitle.setText("Hardware-Telemetrie · Galaxy A56");
-        hwTitle.setTextColor(C_TEXT_MAIN);
-        hwTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        hwTitle.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-        hwHdr.addView(hwTitle, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        sysHwBadge = new TextView(this);
-        sysHwBadge.setText("Prüfe HW…");
-        sysHwBadge.setTextColor(C_GREEN);
-        sysHwBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-        sysHwBadge.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-        sysHwBadge.setPadding(dp(8), dp(4), dp(8), dp(4));
-        sysHwBadge.setBackgroundDrawable(pillBg(C_CARD_ELEV, C_GREEN, 10));
-        hwHdr.addView(sysHwBadge);
-        hwCard.addView(hwHdr);
-
-        TextView hwLines = new TextView(this);
-        hwLines.setText(
-                "• GPU: Vulkan Xclipse 540 (RDNA3 Wave64 · Q4_0 / Q8_0)\n"
-                + "• NPU: Samsung ENN 2.3.30 · /dev/vertex10 (Sister .nnc + NPU0)\n"
-                + "• BLK-05: Arbitrary LLM NPU Codegen BLOCKED (S5E8855 Microcode)");
-        hwLines.setTextColor(C_TEXT_MUTED);
-        hwLines.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        hwLines.setTypeface(Typeface.SANS_SERIF);
-        hwLines.setLineSpacing(0f, 1.28f);
-        hwLines.setPadding(0, dp(8), 0, dp(10));
-        hwCard.addView(hwLines);
-
-        sysHybridBenchBtn = makePrimaryBtn("⚡ Hybrid v4 Bench (NPU0 + Vulkan GPU)", C_CORAL);
-        sysHybridBenchBtn.setOnClickListener(v -> runHybridV4Bench());
-        hwCard.addView(sysHybridBenchBtn);
-        sysContainer.addView(hwCard, hwLp);
+        LinearLayout sysLoadRow = new LinearLayout(this);
+        sysLoadRow.setOrientation(LinearLayout.HORIZONTAL);
+        sysLoadRow.setGravity(Gravity.CENTER_VERTICAL);
+        sysLoadRow.setPadding(0, dp(6), 0, 0);
+        sysLoader = new OrbitalPulseLoaderView(this);
+        sysLoader.setVisibility(View.GONE);
+        sysLoader.setActive(false);
+        sysLoadRow.addView(sysLoader, new LinearLayout.LayoutParams(dp(24), dp(24)));
+        sysContainer.addView(sysLoadRow);
 
         quantBarsLayout = new LinearLayout(this);
         quantBarsLayout.setOrientation(LinearLayout.VERTICAL);
         quantBarsLayout.setPadding(0, dp(6), 0, dp(2));
         sysContainer.addView(quantBarsLayout);
 
-        sysOutBox = makeBox("Wähle einen Hardware-Check oder starte «Hybrid v4 Bench».");
+        sysOutBox = makeBox("Wähle einen Hardware-Check, «6-Modus Turbo Matrix» oder «Hybrid v4 Bench».");
         sysContainer.addView(sysOutBox);
 
         addTitle(sysContainer, "KI-Skills (werden im Chat mitgegeben)");
@@ -2270,11 +3089,17 @@ public class MainActivity extends Activity {
     }
 
     private void selectTab(int idx) {
+        int prevIdx = currentTab;
         currentTab = idx;
-        chatPage.setVisibility(idx == 0 ? View.VISIBLE : View.GONE);
-        studioScroll.setVisibility(idx == 1 ? View.VISIBLE : View.GONE);
-        gamesPage.setVisibility(idx == 2 ? View.VISIBLE : View.GONE);
-        sysScroll.setVisibility(idx == 3 ? View.VISIBLE : View.GONE);
+        View fromView = (prevIdx >= 0 && prevIdx < 4) ? tabViews[prevIdx] : null;
+        View toView = (idx >= 0 && idx < 4) ? tabViews[idx] : null;
+        for (int i = 0; i < 4; i++) {
+            if (tabViews[i] != null && i != idx && i != prevIdx) {
+                tabViews[i].setVisibility(View.GONE);
+            }
+        }
+        MotionAnimator.transitionTab(fromView, toView, prevIdx, idx);
+
         if (topNewChatBtn != null) {
             topNewChatBtn.setText(idx == 0 ? "✎" : "Chat");
             topNewChatBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, idx == 0 ? 17 : 13);
@@ -2320,12 +3145,11 @@ public class MainActivity extends Activity {
                 drawerNavBtns[i].setTextColor(act ? t.accent : t.textMain);
             }
             if (bottomNavBtns[i] != null) {
-                bottomNavBtns[i].setBackgroundDrawable(pillBg(
-                        act ? C_CARD_ELEV : Color.TRANSPARENT,
-                        act ? t.accent : 0,
-                        12));
-                bottomNavBtns[i].setTextColor(act ? t.textMain : t.textMuted);
-                bottomNavBtns[i].setTypeface(Typeface.SANS_SERIF, act ? Typeface.BOLD : Typeface.NORMAL);
+                bottomNavBtns[i].setBackground(act
+                        ? machinedCardBg(C_CARD_ELEV, t.accent, 10)
+                        : pillBg(Color.TRANSPARENT, 0, 10));
+                bottomNavBtns[i].setTextColor(act ? t.accent : t.textMuted);
+                bottomNavBtns[i].setTypeface(Typeface.MONOSPACE, act ? Typeface.BOLD : Typeface.NORMAL);
             }
         }
     }
@@ -2336,6 +3160,7 @@ public class MainActivity extends Activity {
         mainColumn.setBackgroundColor(t.bgCanvas);
         headerLayout.setBackgroundColor(t.bgTop);
         if (headerDivider != null) headerDivider.setBackgroundColor(t.border);
+        if (instrumentDivider != null) instrumentDivider.setBackgroundColor(t.border);
         if (bottomNavDivider != null) bottomNavDivider.setBackgroundColor(t.border);
         if (bottomNavBar != null) bottomNavBar.setBackgroundColor(t.bgTop);
         drawerPanel.setBackgroundColor(t.bgTop);
@@ -2343,7 +3168,7 @@ public class MainActivity extends Activity {
         topNewChatBtn.setTextColor(t.textMain);
         emptyTitleView.setTextColor(t.textMain);
         emptySubView.setTextColor(t.textMuted);
-        if (welcomeCard != null) welcomeCard.setBackgroundDrawable(pillBg(t.bgCard, t.border, 16));
+        if (welcomeCard != null) welcomeCard.setBackground(machinedCardBg(t.bgCard, t.border, 16));
 
         View compPill = (View) chatInput.getParent();
         compPill.setBackgroundDrawable(pillBg(t.composerBg, t.border, 26));
@@ -2416,7 +3241,14 @@ public class MainActivity extends Activity {
     }
 
     private void runNpuStudio() {
-        studioSpeedPill.setText("NPU (/dev/vertex10) rechnet...");
+        studioSpeedPill.setText("NPU (/dev/vertex10) rechnet…");
+        if (studioLoader != null) {
+            studioLoader.setVisibility(View.VISIBLE);
+            studioLoader.setActive(true);
+        }
+        if (hardwareInstrumentBar != null) {
+            hardwareInstrumentBar.setLiveActivity(false, false, true, "NPU ENN", C_NPU);
+        }
         final String nncCopy = selectedNncPath;
         final int scCopy = studioSceneId;
         final int[] customCopy = customStudioPixels;
@@ -2438,6 +3270,13 @@ public class MainActivity extends Activity {
                     String sum = j.optString("summary_de");
                     String hash = j.optString("out_hash");
                     runOnUiThread(() -> {
+                        if (studioLoader != null) {
+                            studioLoader.setActive(false);
+                            studioLoader.setVisibility(View.GONE);
+                        }
+                        if (hardwareInstrumentBar != null) {
+                            hardwareInstrumentBar.updateTelemetry(cpuMs, 0.0, npuMs, "NPU ENN", C_NPU);
+                        }
                         studioBeforeView.setImageBitmap(bBefore);
                         studioAfterView.setImageBitmap(bAfter);
                         if (studioAfterPlaceholder != null) studioAfterPlaceholder.setVisibility(View.GONE);
@@ -2454,6 +3293,10 @@ public class MainActivity extends Activity {
                 } else {
                     String err = j.optString("error");
                     runOnUiThread(() -> {
+                        if (studioLoader != null) {
+                            studioLoader.setActive(false);
+                            studioLoader.setVisibility(View.GONE);
+                        }
                         studioSpeedPill.setText("Fehler: " + err);
                         studioSpeedPill.setTextColor(C_RED);
                         if (studioAfterCaption != null) {
@@ -2465,6 +3308,10 @@ public class MainActivity extends Activity {
                 }
             } catch (Throwable e) {
                 runOnUiThread(() -> {
+                    if (studioLoader != null) {
+                        studioLoader.setActive(false);
+                        studioLoader.setVisibility(View.GONE);
+                    }
                     studioSpeedPill.setText("Fehler: " + e.getMessage());
                     studioSpeedPill.setTextColor(C_RED);
                 });
@@ -2478,6 +3325,10 @@ public class MainActivity extends Activity {
         }
         if (sysHybridBenchBtn != null) {
             sysHybridBenchBtn.setEnabled(false);
+        }
+        setSysLoaderActive(true);
+        if (hardwareInstrumentBar != null) {
+            hardwareInstrumentBar.setLiveActivity(false, true, true, "HYBRID V4", C_NPU);
         }
         String modelCandidate = selectedModelPath;
         if (modelCandidate == null || modelCandidate.isEmpty()) {
@@ -2506,18 +3357,283 @@ public class MainActivity extends Activity {
                     fw.write(json.toString(2));
                 }
                 final String pretty = json.toString(2);
+                final double npuMs = json.optDouble("npu_exec_ms", 0.0);
+                final double gpuMs = json.optDouble("gpu_prefill_ms", 0.0) + json.optDouble("gpu_decode_ms", 0.0);
                 runOnUiThread(() -> {
+                    setSysLoaderActive(false);
                     if (sysHybridBenchBtn != null) sysHybridBenchBtn.setEnabled(true);
                     if (sysOutBox != null) sysOutBox.setText(pretty);
+                    if (hardwareInstrumentBar != null) {
+                        hardwareInstrumentBar.updateTelemetry(0.0, gpuMs, npuMs, "HYBRID V4", C_NPU);
+                    }
                     Log.i(TAG, "HYBRID_BENCH_DONE -> " + outFile.getAbsolutePath());
                 });
             } catch (Throwable t) {
                 runOnUiThread(() -> {
+                    setSysLoaderActive(false);
                     if (sysHybridBenchBtn != null) sysHybridBenchBtn.setEnabled(true);
                     if (sysOutBox != null) sysOutBox.setText("Hybrid v4 Fehler: " + t.getMessage());
                 });
             }
         });
+    }
+
+    private void setSysLoaderActive(boolean active) {
+        if (sysLoader != null) {
+            sysLoader.setVisibility(active ? View.VISIBLE : View.GONE);
+            sysLoader.setActive(active);
+        }
+    }
+
+    private SixModeMatrixCard buildSixModeMatrixCard() {
+        SixModeMatrixCard card = new SixModeMatrixCard();
+        card.root = new LinearLayout(this);
+        card.root.setOrientation(LinearLayout.VERTICAL);
+        card.root.setPadding(dp(14), dp(12), dp(14), dp(12));
+        card.root.setBackground(machinedCardBg(C_CARD, C_TURBO, 14));
+
+        LinearLayout hdr = new LinearLayout(this);
+        hdr.setOrientation(LinearLayout.HORIZONTAL);
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+
+        View emblem = createInstrumentAssetView("exynova_turbo_emblem", 36, false);
+        LinearLayout.LayoutParams emLp = new LinearLayout.LayoutParams(dp(36), dp(36));
+        emLp.rightMargin = dp(10);
+        hdr.addView(emblem, emLp);
+
+        LinearLayout tCol = new LinearLayout(this);
+        tCol.setOrientation(LinearLayout.VERTICAL);
+        TextView title = new TextView(this);
+        title.setText("6-MODUS TURBO MATRIX");
+        title.setTextColor(C_TEXT_MAIN);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        title.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        tCol.addView(title);
+
+        TextView sub = new TextView(this);
+        sub.setText("CPU · GPU · NPU · CPU+GPU · GPU+NPU · TURBO 3-PU");
+        sub.setTextColor(C_TEXT_MUTED);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+        sub.setTypeface(Typeface.MONOSPACE);
+        tCol.addView(sub);
+        hdr.addView(tCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        card.loader = new OrbitalPulseLoaderView(this);
+        card.loader.setVisibility(View.GONE);
+        card.loader.setActive(false);
+        hdr.addView(card.loader, new LinearLayout.LayoutParams(dp(26), dp(26)));
+        card.root.addView(hdr);
+
+        card.runBtn = makePrimaryBtn("⚡ 6-Modus Turbo Matrix starten", C_TURBO);
+        card.runBtn.setTextColor(Color.WHITE);
+        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        btnLp.topMargin = dp(10);
+        card.runBtn.setOnClickListener(v -> runSixModeMatrixBench(null, null, 25));
+        card.root.addView(card.runBtn, btnLp);
+
+        card.statusView = new TextView(this);
+        card.statusView.setText("Bereit: Misst alle 6 Prozessor-Modi (AI-Matrix + Flappy 6-Mode) auf echter Hardware.");
+        card.statusView.setTextColor(C_TEXT_MUTED);
+        card.statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        card.statusView.setTypeface(Typeface.MONOSPACE);
+        card.statusView.setPadding(0, dp(8), 0, dp(4));
+        card.root.addView(card.statusView);
+
+        card.rowsContainer = new LinearLayout(this);
+        card.rowsContainer.setOrientation(LinearLayout.VERTICAL);
+        card.root.addView(card.rowsContainer);
+
+        return card;
+    }
+
+    private void setSixModeCardsBusy(boolean busy, String msg) {
+        SixModeMatrixCard[] cards = new SixModeMatrixCard[]{arenaMatrixCard, sysMatrixCard};
+        for (SixModeMatrixCard c : cards) {
+            if (c == null) continue;
+            if (c.runBtn != null) c.runBtn.setEnabled(!busy);
+            if (c.loader != null) {
+                c.loader.setVisibility(busy ? View.VISIBLE : View.GONE);
+                c.loader.setActive(busy);
+            }
+            if (c.statusView != null && msg != null) {
+                c.statusView.setText(msg);
+            }
+        }
+    }
+
+    private void runSixModeMatrixBench(String reqModel, String reqNnc, int flappyFrames) {
+        setSixModeCardsBusy(true, "Läuft: Messe 6 Hardware-Modi (CPU/GPU/NPU/Coop/Turbo 3-PU)…");
+        if (hardwareInstrumentBar != null) {
+            hardwareInstrumentBar.setLiveActivity(true, true, true, "TURBO 3-PU", C_TURBO);
+        }
+        final String modelFinal = resolveSafeModelForIntent(reqModel);
+        String nncCandidate = (selectedNncPath == null || selectedNncPath.isEmpty()) ? NNC_HUMANSEG : selectedNncPath;
+        if (reqNnc != null && !reqNnc.trim().isEmpty()) {
+            String safeNnc = PathSafetyGuard.resolveContainedPath(
+                    reqNnc,
+                    new File("/system/cameradata/portrait_data"),
+                    new File("/vendor/etc/portrait_data"),
+                    new File("/vendor/etc/midas"),
+                    new File("/vendor/etc/saiv"),
+                    extDir(),
+                    getFilesDir(),
+                    new File("/data/local/tmp"));
+            if (!safeNnc.isEmpty()) nncCandidate = safeNnc;
+        }
+        final String nncFinal = nncCandidate;
+        final int frames = (flappyFrames > 0 && flappyFrames <= 120) ? flappyFrames : 25;
+
+        worker.execute(() -> {
+            File outFile = new File(extDir(), "six_mode_bench_latest.json");
+            try {
+                ExyNovaNative.nativeInitialize();
+                String raw = ExyNovaNative.nativeRunSixModeMatrixJson(modelFinal, nncFinal, frames);
+                JSONObject json = new JSONObject(raw);
+                try (FileWriter fw = new FileWriter(outFile)) {
+                    fw.write(json.toString(2));
+                }
+                final String pretty = json.toString(2);
+                runOnUiThread(() -> {
+                    setSixModeCardsBusy(false, json.optBoolean("ok", true)
+                            ? "✓ 6-Modus Matrix live gemessen (" + frames + " Flappy Frames/Modus)"
+                            : "⚠ Abgeschlossen mit Hinweisen");
+                    renderSixModeMatrixIntoCard(arenaMatrixCard, json);
+                    renderSixModeMatrixIntoCard(sysMatrixCard, json);
+                    if (sysOutBox != null) sysOutBox.setText(pretty);
+                    updateInstrumentBarFromSixMode(json);
+                    Log.i(TAG, "SIX_MODE_BENCH_DONE -> " + outFile.getAbsolutePath());
+                });
+            } catch (Throwable t) {
+                try {
+                    JSONObject err = new JSONObject();
+                    err.put("ok", false);
+                    err.put("error", String.valueOf(t.getMessage()));
+                    try (FileWriter fw = new FileWriter(outFile)) {
+                        fw.write(err.toString(2));
+                    }
+                } catch (Throwable ignored) {
+                }
+                runOnUiThread(() -> {
+                    setSixModeCardsBusy(false, "Fehler: " + t.getMessage());
+                    if (sysOutBox != null) sysOutBox.setText("6-Modus Matrix Fehler: " + t.getMessage());
+                });
+            }
+        });
+    }
+
+    private void updateInstrumentBarFromSixMode(JSONObject json) {
+        if (hardwareInstrumentBar == null || json == null) return;
+        JSONArray ai = json.optJSONArray("ai_modes");
+        JSONObject turbo = null;
+        if (ai != null && ai.length() > 0) {
+            turbo = ai.optJSONObject(ai.length() - 1);
+        }
+        if (turbo == null) {
+            JSONArray fl = json.optJSONArray("flappy_modes");
+            if (fl != null && fl.length() > 0) turbo = fl.optJSONObject(fl.length() - 1);
+        }
+        if (turbo != null) {
+            double cpuMs = turbo.optDouble("cpu_ms", turbo.optDouble("mean_cpu_ms", 0.0));
+            double gpuMs = turbo.optDouble("gpu_ms", turbo.optDouble("mean_gpu_ms", 0.0));
+            double npuMs = turbo.optDouble("npu_ms", turbo.optDouble("mean_npu_ms", 0.0));
+            hardwareInstrumentBar.updateTelemetry(cpuMs, gpuMs, npuMs, "TURBO 3-PU", C_TURBO);
+        }
+    }
+
+    private void renderSixModeMatrixIntoCard(SixModeMatrixCard card, JSONObject json) {
+        if (card == null || card.rowsContainer == null || json == null) return;
+        card.rowsContainer.removeAllViews();
+
+        JSONArray aiModes = json.optJSONArray("ai_modes");
+        JSONArray flappyModes = json.optJSONArray("flappy_modes");
+
+        if (aiModes != null && aiModes.length() > 0) {
+            TextView aiHdr = makeMonoBadge("AI CO-EXECUTION MATRIX (6 MODI)", C_GPU);
+            LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            hLp.topMargin = dp(6);
+            hLp.bottomMargin = dp(6);
+            card.rowsContainer.addView(aiHdr, hLp);
+
+            double maxWall = 1.0;
+            for (int i = 0; i < aiModes.length(); i++) {
+                JSONObject o = aiModes.optJSONObject(i);
+                if (o != null) maxWall = Math.max(maxWall, o.optDouble("wall_ms", 1.0));
+            }
+            for (int i = 0; i < aiModes.length(); i++) {
+                JSONObject o = aiModes.optJSONObject(i);
+                if (o == null) continue;
+                String name = o.optString("mode", "Mode " + i);
+                boolean ok = o.optBoolean("ok", true);
+                double wallMs = o.optDouble("wall_ms", 0.0);
+                double cpuMs = o.optDouble("cpu_ms", 0.0);
+                double gpuMs = o.optDouble("gpu_ms", 0.0);
+                double npuMs = o.optDouble("npu_ms", 0.0);
+                double gain = o.optDouble("concurrency_gain_x", 1.0);
+                double tps = o.optDouble("tok_per_sec", o.optDouble("ops_per_sec", 0.0));
+                // active_units is a JSON array; optString() would print ["NPU"] and
+                // the label wrapped it again as [["NPU"]]. Show the measured wall time
+                // for modes without a token rate instead.
+                double wall = o.optDouble("wall_ms", 0.0);
+                int col = colorForModeLabel(name);
+
+                String valStr = ok
+                        ? String.format(Locale.US, "%.1fms · %.1fx · C%.1f/G%.1f/N%.1f",
+                                wallMs, gain, cpuMs, gpuMs, npuMs)
+                        : ("ERR: " + o.optString("error", "fail"));
+                addMetricBar(card.rowsContainer,
+                        name + (tps > 0.0 ? String.format(Locale.US, " [%.1f/s]", tps)
+                                : String.format(Locale.US, " [%.1f ms]", wall)),
+                        wallMs / maxWall, valStr, ok ? col : C_RED);
+            }
+        }
+
+        if (flappyModes != null && flappyModes.length() > 0) {
+            TextView flHdr = makeMonoBadge("FLAPPY AI 6-MODUS REAKTIONSZEIT", C_TURBO);
+            LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            fLp.topMargin = dp(10);
+            fLp.bottomMargin = dp(6);
+            card.rowsContainer.addView(flHdr, fLp);
+
+            double maxMs = 1.0;
+            for (int i = 0; i < flappyModes.length(); i++) {
+                JSONObject o = flappyModes.optJSONObject(i);
+                if (o != null) maxMs = Math.max(maxMs, o.optDouble("mean_total_ms", 1.0));
+            }
+            for (int i = 0; i < flappyModes.length(); i++) {
+                JSONObject o = flappyModes.optJSONObject(i);
+                if (o == null) continue;
+                String name = o.optString("mode", "Mode " + i);
+                double totMs = o.optDouble("mean_total_ms", 0.0);
+                double reactMs = o.optDouble("reaction_ms", totMs);
+                double cpuMs = o.optDouble("mean_cpu_ms", 0.0);
+                double gpuMs = o.optDouble("mean_gpu_ms", 0.0);
+                double npuMs = o.optDouble("mean_npu_ms", 0.0);
+                double hz = o.optDouble("hz", 0.0);
+                int col = colorForModeLabel(name);
+                addMetricBar(card.rowsContainer,
+                        "Flappy · " + name,
+                        totMs / maxMs,
+                        String.format(Locale.US, "Reakt %.2fms (%.0fHz) C%.1f/G%.1f/N%.1f",
+                                reactMs, hz, cpuMs, gpuMs, npuMs),
+                        col);
+            }
+        }
+        MotionAnimator.animateCardEntrance(card.rowsContainer, 0);
+    }
+
+    private int colorForModeLabel(String label) {
+        if (label == null) return C_GPU;
+        String u = label.toUpperCase(Locale.US);
+        if (u.contains("TURBO") || (u.contains("CPU") && u.contains("GPU") && u.contains("NPU"))) return C_TURBO;
+        if (u.contains("GPU") && u.contains("NPU")) return Color.parseColor("#2DD4BF");
+        if (u.contains("CPU") && u.contains("GPU")) return Color.parseColor("#FB923C");
+        if (u.contains("NPU")) return C_NPU;
+        if (u.contains("GPU")) return C_GPU;
+        if (u.contains("CPU")) return C_CPU;
+        return C_GPU;
     }
 
     private void openNncPickerDialog() {
@@ -2549,6 +3665,7 @@ public class MainActivity extends Activity {
 
     private void runSisterProbe() {
         sysOutBox.setText("Prüfe alle A55/Rose/Santa-Schwester-.nnc-Modelle auf Samsung ENN 2.3...");
+        setSysLoaderActive(true);
         worker.execute(() -> {
             try {
                 String raw = ExyNovaNative.nativeProbeSisterModelsJson(extDir().getAbsolutePath());
@@ -2564,9 +3681,15 @@ public class MainActivity extends Activity {
                                 m.optDouble("exec_ms", 0.0), m.optInt("in_bytes", 0), m.optInt("out_bytes", 0)));
                     }
                 }
-                runOnUiThread(() -> sysOutBox.setText(sb.toString().trim()));
+                runOnUiThread(() -> {
+                    setSysLoaderActive(false);
+                    sysOutBox.setText(sb.toString().trim());
+                });
             } catch (Throwable e) {
-                runOnUiThread(() -> sysOutBox.setText("Fehler: " + e.getMessage()));
+                runOnUiThread(() -> {
+                    setSysLoaderActive(false);
+                    sysOutBox.setText("Fehler: " + e.getMessage());
+                });
             }
         });
     }
@@ -2574,12 +3697,17 @@ public class MainActivity extends Activity {
     private void runQuantBench() {
         sysOutBox.setText("Benchmark läuft auf Xclipse 540...");
         quantBarsLayout.removeAllViews();
+        setSysLoaderActive(true);
+        if (hardwareInstrumentBar != null) {
+            hardwareInstrumentBar.setLiveActivity(false, true, false, "GPU BENCH", C_GPU);
+        }
         worker.execute(() -> {
             try {
                 String raw = ExyNovaNative.nativeRunQuantBenchJson(512, 512, 15);
                 JSONObject j = new JSONObject(raw);
                 JSONArray arr = j.optJSONArray("results");
                 double maxUs = 1.0;
+                double q4Ms = 0.0;
                 StringBuilder sb = new StringBuilder();
                 if (arr != null) {
                     for (int i = 0; i < arr.length(); i++) {
@@ -2587,13 +3715,20 @@ public class MainActivity extends Activity {
                     }
                     for (int i = 0; i < arr.length(); i++) {
                         JSONObject r = arr.getJSONObject(i);
+                        double p50 = r.optDouble("p50_us");
+                        if (r.optString("name").contains("Q4")) q4Ms = p50 / 1000.0;
                         sb.append(String.format(Locale.US, "%-12s %7.1f µs (%.2fx)\n",
-                                r.optString("name"), r.optDouble("p50_us"), r.optDouble("speedup")));
+                                r.optString("name"), p50, r.optDouble("speedup")));
                     }
                 }
                 final double cap = maxUs;
+                final double finalQ4Ms = q4Ms;
                 runOnUiThread(() -> {
+                    setSysLoaderActive(false);
                     sysOutBox.setText(sb.toString().trim());
+                    if (hardwareInstrumentBar != null && finalQ4Ms > 0.0) {
+                        hardwareInstrumentBar.updateTelemetry(0.0, finalQ4Ms, 0.0, "GPU Q4_0", C_GPU);
+                    }
                     if (arr != null) {
                         for (int i = 0; i < arr.length(); i++) {
                             JSONObject r = arr.optJSONObject(i);
@@ -2608,13 +3743,17 @@ public class MainActivity extends Activity {
                     }
                 });
             } catch (Throwable e) {
-                runOnUiThread(() -> sysOutBox.setText("Fehler: " + e.getMessage()));
+                runOnUiThread(() -> {
+                    setSysLoaderActive(false);
+                    sysOutBox.setText("Fehler: " + e.getMessage());
+                });
             }
         });
     }
 
     private void runCustomNncTest() {
         sysOutBox.setText("Teste selbstgebaute ENNC v211 (.nnc) Dateien...");
+        setSysLoaderActive(true);
         worker.execute(() -> {
             try {
                 String raw = ExyNovaNative.nativeTestEnnCustomGraphsJson(extDir().getAbsolutePath());
@@ -2633,9 +3772,15 @@ public class MainActivity extends Activity {
                                 p.optString("error", p.optString("ret_name", ""))));
                     }
                 }
-                runOnUiThread(() -> sysOutBox.setText(sb.length() == 0 ? "Keine Testdateien in App-Ordner." : sb.toString().trim()));
+                runOnUiThread(() -> {
+                    setSysLoaderActive(false);
+                    sysOutBox.setText(sb.length() == 0 ? "Keine Testdateien in App-Ordner." : sb.toString().trim());
+                });
             } catch (Throwable e) {
-                runOnUiThread(() -> sysOutBox.setText("Fehler: " + e.getMessage()));
+                runOnUiThread(() -> {
+                    setSysLoaderActive(false);
+                    sysOutBox.setText("Fehler: " + e.getMessage());
+                });
             }
         });
     }
@@ -2643,6 +3788,10 @@ public class MainActivity extends Activity {
     private void runGamesBenchmark() {
         gamesBenchStatus.setText("Benchmark läuft (Flappy AI + Neon Swarm 128x)...");
         gamesBarsLayout.removeAllViews();
+        if (gamesBenchLoader != null) {
+            gamesBenchLoader.setVisibility(View.VISIBLE);
+            gamesBenchLoader.setActive(true);
+        }
         worker.execute(() -> {
             try {
                 String raw = ExyNovaNative.nativeBenchGamesJson(25, NNC_HUMANSEG);
@@ -2654,6 +3803,10 @@ public class MainActivity extends Activity {
                 if (sw != null) for (int i = 0; i < sw.length(); i++) maxMs = Math.max(maxMs, sw.getJSONObject(i).optDouble("mean_total_ms", 1.0));
                 final double cap = maxMs;
                 runOnUiThread(() -> {
+                    if (gamesBenchLoader != null) {
+                        gamesBenchLoader.setActive(false);
+                        gamesBenchLoader.setVisibility(View.GONE);
+                    }
                     gamesBenchStatus.setText("25 Frames/Modus live gemessen:");
                     if (fl != null) for (int i = 0; i < fl.length(); i++) {
                         JSONObject o = fl.optJSONObject(i); if (o == null) continue;
@@ -2669,7 +3822,13 @@ public class MainActivity extends Activity {
                     }
                 });
             } catch (Throwable e) {
-                runOnUiThread(() -> gamesBenchStatus.setText("Fehler: " + e.getMessage()));
+                runOnUiThread(() -> {
+                    if (gamesBenchLoader != null) {
+                        gamesBenchLoader.setActive(false);
+                        gamesBenchLoader.setVisibility(View.GONE);
+                    }
+                    gamesBenchStatus.setText("Fehler: " + e.getMessage());
+                });
             }
         });
     }
@@ -2718,8 +3877,9 @@ public class MainActivity extends Activity {
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         b.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         b.setAllCaps(false);
-        b.setBackgroundDrawable(pillBg(bgColor == 0 ? C_CARD : bgColor, C_BORDER, 10));
+        b.setBackground(machinedCardBg(bgColor == 0 ? C_CARD : bgColor, C_BORDER, 10));
         b.setPadding(dp(10), dp(8), dp(10), dp(8));
+        MotionAnimator.attachTactilePress(b);
         return b;
     }
 
@@ -2730,8 +3890,9 @@ public class MainActivity extends Activity {
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         b.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         b.setAllCaps(false);
-        b.setBackgroundDrawable(pillBg(fillColor, 0, 12));
+        b.setBackground(machinedCardBg(fillColor, fillColor, 12));
         b.setPadding(dp(12), dp(10), dp(12), dp(10));
+        MotionAnimator.attachTactilePress(b);
         return b;
     }
 
@@ -2740,10 +3901,10 @@ public class MainActivity extends Activity {
         tv.setText(init);
         tv.setTextColor(C_TEXT_MAIN);
         tv.setTypeface(Typeface.MONOSPACE);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         tv.setLineSpacing(0f, 1.25f);
         tv.setPadding(dp(14), dp(12), dp(14), dp(12));
-        tv.setBackgroundDrawable(pillBg(C_CARD, C_BORDER, 12));
+        tv.setBackground(machinedCardBg(C_CARD, C_BORDER, 12));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.topMargin = dp(8);

@@ -241,8 +241,42 @@ public:
     void set_verify_package(bool enabled) { verify_package_ = enabled; }
     void set_strict_plan(bool enabled) { strict_plan_ = enabled; }
     bool strict_plan() const { return strict_plan_; }
+    void set_cpu_gpu_coop(bool enabled) { cpu_gpu_coop_ = enabled; }
+    bool cpu_gpu_coop() const { return cpu_gpu_coop_; }
+    void set_vulkan_backend(gpu::VulkanComputeBackend* vk) { vk_ = vk; }
+    gpu::VulkanComputeBackend* vulkan_backend() const { return vk_; }
+    double last_coop_cpu_ms() const { return coop_cpu_ms_; }
+    double last_coop_gpu_ms() const { return coop_gpu_ms_; }
+    uint32_t last_coop_split_count() const { return coop_split_count_; }
+    void reset_coop_stats() {
+        coop_cpu_ms_ = 0.0;
+        coop_gpu_ms_ = 0.0;
+        coop_split_count_ = 0u;
+    }
     bool validate_execution_plan(std::string* err = nullptr) const;
     void set_max_seq_len_override(uint32_t max_seq) { max_seq_len_override_ = max_seq; }
+
+    using CoopGpuDispatchFn = std::function<bool(uint32_t row_start,
+                                                 uint32_t row_count,
+                                                 const float* x_padded,
+                                                 float* y_out,
+                                                 std::string* err)>;
+
+    /// Compute Q4_0 matrix-vector product over a half-open row range [row_begin, row_end) on CPU.
+    static void matvec_q4_0_cpu_range(const Q4_0Matrix& q4,
+                                      uint32_t cols,
+                                      const float* x,
+                                      float* y,
+                                      uint32_t row_begin,
+                                      uint32_t row_end);
+
+    /// Cooperative CPU+GPU Q4_0 matvec split: top 20% rows on ARM CPU std::thread,
+    /// bottom 80% rows on Vulkan GPU (or explicit override) in parallel.
+    bool cpu_gpu_coop_matvec_split(const WeightMatrix& w,
+                                   const float* x,
+                                   float* y,
+                                   std::string* err = nullptr,
+                                   const CoopGpuDispatchFn& gpu_dispatch_override = nullptr);
 
     /// Store the KV cache as per-row symmetric int8 (one scale per position).
     /// Halves-to-quarters the cache footprint versus FP32 with a measured
@@ -352,6 +386,10 @@ private:
     bool use_mmap_ = true;
     bool verify_package_ = false;
     bool strict_plan_ = false;
+    bool cpu_gpu_coop_ = false;
+    double coop_cpu_ms_ = 0.0;
+    double coop_gpu_ms_ = 0.0;
+    uint32_t coop_split_count_ = 0u;
     bool mmap_weights_active_ = false;
     uint32_t max_seq_len_override_ = 0;
     uint32_t tok_style_ = 0;  // 0 = SentencePiece '▁', 1 = Byte-level BPE 'Ġ'

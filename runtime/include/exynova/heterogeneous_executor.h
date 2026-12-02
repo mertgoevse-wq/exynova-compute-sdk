@@ -15,6 +15,7 @@ struct HybridExecReport {
     bool ok = false;
     bool npu_executed = false;
     bool used_vulkan_gpu = false;
+    bool cpu_gpu_coop_used = false;
     std::string npu_source = "none";  // "exyllm_v4_npu0", "standalone_nnc", "none"
     double npu_open_ms = 0.0;
     double npu_exec_ms = 0.0;
@@ -22,6 +23,9 @@ struct HybridExecReport {
     bool npu_output_nonzero = false;
     double gpu_prefill_ms = 0.0;
     double gpu_decode_ms = 0.0;
+    double cpu_coop_ms = 0.0;
+    double gpu_coop_ms = 0.0;
+    uint32_t coop_splits = 0;
     double sequential_total_ms = 0.0;
     double overlapped_wall_ms = 0.0;
     double measured_overlap_speedup = 0.0;
@@ -49,7 +53,7 @@ bool measure_concurrent_overlap_fn(const std::function<bool()>& npu_fn,
                                    std::string* err = nullptr,
                                    bool measure_sequential = true);
 
-/// Execute real ENN NPU inference + Vulkan GPU LLM generation concurrently.
+/// Execute real ENN NPU inference + Vulkan GPU (and optional CPU+GPU coop) LLM generation concurrently.
 /// Never falls back to CPU silently if ENN fails to open or execute `nnc_path`.
 HybridExecReport run_heterogeneous_overlap(npu::EnnNpuBackend* enn,
                                            llm::LlmEngine* llm,
@@ -57,7 +61,8 @@ HybridExecReport run_heterogeneous_overlap(npu::EnnNpuBackend* enn,
                                            const std::string& prompt,
                                            uint32_t max_tokens,
                                            const std::string& npu_source = "standalone_nnc",
-                                           bool measure_sequential_baseline = true);
+                                           bool measure_sequential_baseline = true,
+                                           bool enable_cpu_gpu_coop = false);
 
 }  // namespace runtime
 }  // namespace exynova

@@ -31,7 +31,7 @@ public final class ExyNovaNative {
     public static native void nativeCancelLlm();
     public static native void nativeResetChatKvCache();
 
-    // 4-Mode Flappy Bird AI (0=NPU, 1=NPU+GPU, 2=GPU, 3=GPU+NPU)
+    // 6-Mode Flappy Bird AI (0=CPU, 1=GPU, 2=NPU, 3=CPU+GPU, 4=GPU+NPU, 5=CPU+GPU+NPU)
     public static native String nativeInitFlappyAiJson(String nncPath);
     public static native String nativeStepFlappyAiJson(int mode, float birdY, float birdVel,
                                                        float pipeDx, float gapCenterY, float gapHalfH);
@@ -68,4 +68,17 @@ public final class ExyNovaNative {
     // Heterogeneous v4 (NPU0 + Vulkan GPU) co-execution benchmark
     public static native String nativeRunHybridV4Json(String modelOrV4Path, String fallbackNncPath,
                                                       String prompt, int maxTokens, String cacheDir);
+
+    // Unified 6-Mode Processor Benchmark Matrix (CPU, GPU, NPU, CPU+GPU, GPU+NPU, TURBO CPU+GPU+NPU)
+    public static native String nativeRunSixModeMatrixJson(String modelPath, String nncPath, int flappyFrames);
+
+    // Real pixel evidence for screenshot/photo understanding (measured, no invented semantics).
+    // tapX/tapY are pixel coordinates in the same buffer, or -1 for no region of interest.
+    public static native String nativeAnalyzeImageArgbJson(int[] argb, int width, int height,
+                                                           int tapX, int tapY);
+
+    // Deterministic procedural art frame (seed = prompt+style, only phase animates).
+    // Runs on the CPU; clearly labelled procedural so it is never mistaken for a diffusion model.
+    public static native void nativeGenerateArtFrame(int[] outArgb, int width, int height,
+                                                     String prompt, int style, float phase);
 }

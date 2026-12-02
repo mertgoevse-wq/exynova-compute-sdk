@@ -276,40 +276,41 @@ public class NeonSwarmView extends View {
             canvas.drawCircle(ax, ay, 5.5f, agentPaint);
         }
 
-        // Top HUD bar (semi-transparent dark OLED bar, right-aligned FPS never clips)
-        float hudH = Math.max(dp(48f), h * 0.11f);
-        float marginX = dp(14f);
-        hudBgPaint.setColor(0xCC0E1116);
+        // Top Precision Hardware Instrument HUD bar
+        float hudH = Math.max(dp(50f), h * 0.115f);
+        float marginX = dp(12f);
+        hudBgPaint.setColor(0xE607090D);
         canvas.drawRect(0f, 0f, w, hudH, hudBgPaint);
-        gridPaint.setColor(0xFF262D3A);
+        gridPaint.setColor(0xFF1E293B);
         canvas.drawLine(0f, hudH, w, hudH, gridPaint);
-        gridPaint.setColor(Color.argb(30, 56, 189, 248));
+        gridPaint.setColor(Color.argb(30, 6, 182, 212));
 
-        float row1Y = hudH * 0.44f;
+        float row1Y = hudH * 0.43f;
         float row2Y = hudH * 0.80f;
 
-        hudTextPaint.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
-        hudTextPaint.setTextSize(dp(12.5f));
+        hudTextPaint.setTypeface(Typeface.MONOSPACE);
+        hudTextPaint.setFakeBoldText(true);
+        hudTextPaint.setTextSize(dp(11.5f));
         hudTextPaint.setTextAlign(Paint.Align.LEFT);
         hudTextPaint.setColor(Color.parseColor("#F1F5F9"));
-        canvas.drawText("Score: " + collected, marginX, row1Y, hudTextPaint);
+        canvas.drawText("SCORE " + collected, marginX, row1Y, hudTextPaint);
 
         hudTextPaint.setTextAlign(Paint.Align.CENTER);
-        hudTextPaint.setColor(lastNpuActive ? Color.parseColor("#22C55E") : Color.parseColor("#38BDF8"));
-        canvas.drawText(lastNpuActive ? "Hybrid (GPU+NPU)" : "Vulkan GPU", w * 0.5f, row1Y, hudTextPaint);
+        hudTextPaint.setColor(lastNpuActive ? Color.parseColor("#10B981") : Color.parseColor("#06B6D4"));
+        canvas.drawText(lastNpuActive ? "GPU+NPU VERBUND" : "VULKAN GPU", w * 0.5f, row1Y, hudTextPaint);
 
         hudTextPaint.setTextAlign(Paint.Align.RIGHT);
-        hudTextPaint.setColor(Color.parseColor("#22C55E"));
-        canvas.drawText(String.format(Locale.US, "FPS: %.0f", liveFps), w - marginX, row1Y, hudTextPaint);
+        hudTextPaint.setColor(Color.parseColor("#10B981"));
+        canvas.drawText(String.format(Locale.US, "%.0f FPS · Reakt %.1fms", liveFps, lastTotalMs), w - marginX, row1Y, hudTextPaint);
 
-        hudTextPaint.setTypeface(Typeface.MONOSPACE);
-        hudTextPaint.setTextSize(dp(10.5f));
+        hudTextPaint.setFakeBoldText(false);
+        hudTextPaint.setTextSize(dp(10f));
         hudTextPaint.setTextAlign(Paint.Align.LEFT);
         hudTextPaint.setColor(Color.parseColor("#94A3B8"));
-        canvas.drawText("128x Swarm Agents", marginX, row2Y, hudTextPaint);
+        canvas.drawText("128x SWARM AGENTS", marginX, row2Y, hudTextPaint);
 
         hudTextPaint.setTextAlign(Paint.Align.RIGHT);
-        hudTextPaint.setColor(Color.parseColor("#38BDF8"));
+        hudTextPaint.setColor(Color.parseColor("#06B6D4"));
         canvas.drawText(String.format(Locale.US, "GPU %.2fms · NPU %.2fms", lastGpuMs, lastNpuMs), w - marginX, row2Y, hudTextPaint);
         hudTextPaint.setTextAlign(Paint.Align.LEFT);
     }

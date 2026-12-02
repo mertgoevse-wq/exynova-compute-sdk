@@ -106,8 +106,9 @@ public final class ChatSessionStore {
             return "";
         }
 
-        String sys = "Du bist ein hilfreicher, präziser deutscher KI-Assistent lokal auf einem Samsung Galaxy A56 (Exynos 1580). "
-                + "Antworte klar und in vollständigen Sätzen.";
+        String sys = "Du bist ExyNova, ein präziser, faktentreuer deutscher KI-Assistent lokal auf einem Samsung Galaxy A56 (Exynos 1580). "
+                + "Antworte direkt, knapp und sachlich in der Sprache der Frage, ohne Füllwörter oder Ausschweifungen. "
+                + "Bei Fakten-, Rechen- oder Logikfragen nenne zuerst unmittelbar das exakte Ergebnis.";
         if (skillsPromptExtra != null && !skillsPromptExtra.trim().isEmpty()) {
             sys += "\nAktive Hinweise:\n" + skillsPromptExtra.trim();
         }

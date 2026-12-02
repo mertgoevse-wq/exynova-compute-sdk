@@ -10,6 +10,7 @@
 #include <fstream>
 #include <limits>
 #include <sstream>
+#include <thread>
 
 #ifdef _WIN32
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -1777,6 +1778,125 @@ bool LlmEngine::run_rmsnorm(const float* x, const float* w, float* out,
     return true;
 }
 
+void LlmEngine::matvec_q4_0_cpu_range(const Q4_0Matrix& q4,
+                                      uint32_t cols,
+                                      const float* x,
+                                      float* y,
+                                      uint32_t row_begin,
+                                      uint32_t row_end) {
+    const uint32_t pad_cols = q4.padded_cols();
+    const uint32_t* w_ptr = q4.packed_ptr();
+    const float* s_ptr = q4.scales_ptr();
+    const uint32_t words_per_row = pad_cols / 8u;
+    const uint32_t blocks_per_row = pad_cols / 32u;
+    for (uint32_t m = row_begin; m < row_end; ++m) {
+        double acc = 0.0;
+        for (uint32_t b = 0; b < blocks_per_row; ++b) {
+            const float scale = s_ptr[static_cast<size_t>(m) * blocks_per_row + b];
+            const uint32_t k_start = b * 32u;
+            double block_dot = 0.0;
+            for (uint32_t g = 0; g < 4u; ++g) {
+                const uint32_t word =
+                    w_ptr[static_cast<size_t>(m) * words_per_row + b * 4u + g];
+                for (uint32_t nib = 0; nib < 8u; ++nib) {
+                    const uint32_t k = k_start + g * 8u + nib;
+                    if (k < cols) {
+                        const int32_t q = static_cast<int32_t>((word >> (nib * 4u)) & 0xFu) - 8;
+                        block_dot += static_cast<double>(q) * static_cast<double>(x[k]);
+                    }
+                }
+            }
+            acc += static_cast<double>(scale) * block_dot;
+        }
+        y[m] = static_cast<float>(acc);
+    }
+}
+
+bool LlmEngine::cpu_gpu_coop_matvec_split(const WeightMatrix& w,
+                                          const float* x,
+                                          float* y,
+                                          std::string* err,
+                                          const CoopGpuDispatchFn& gpu_dispatch_override) {
+    if (w.quant != QuantType::Q4_0) {
+        set_err(err, "cpu_gpu_coop_matvec_split requires Q4_0 weights");
+        return false;
+    }
+    if (w.rows == 0u || w.cols == 0u) {
+        return true;
+    }
+    if (!gpu_dispatch_override && (!vk_ || !vk_->is_initialized())) {
+        set_err(err, "cpu_gpu_coop_matvec_split requires an initialized VulkanComputeBackend");
+        return false;
+    }
+
+    const uint32_t pad_cols = w.q4.padded_cols();
+    const uint32_t* w_ptr = w.q4.packed_ptr();
+    const float* s_ptr = w.q4.scales_ptr();
+    const uint32_t words_per_row = pad_cols / 8u;
+    const uint32_t blocks_per_row = pad_cols / 32u;
+
+    const float* x_ptr = x;
+    if (pad_cols != w.cols) {
+        x_pad_.assign(pad_cols, 0.0f);
+        std::memcpy(x_pad_.data(), x, static_cast<size_t>(w.cols) * sizeof(float));
+        x_ptr = x_pad_.data();
+    }
+
+    const uint32_t cpu_rows = (w.rows >= 256u) ? std::max<uint32_t>(1u, w.rows / 5u) : 0u;
+    const uint32_t gpu_rows = w.rows - cpu_rows;
+
+    auto dispatch_gpu_slice = [&](uint32_t r_start, uint32_t r_count) -> bool {
+        if (r_count == 0u) return true;
+        if (gpu_dispatch_override) {
+            return gpu_dispatch_override(r_start, r_count, x_ptr, y + r_start, err);
+        }
+        const uint32_t* gw = w_ptr + static_cast<size_t>(r_start) * words_per_row;
+        const float* gs = s_ptr + static_cast<size_t>(r_start) * blocks_per_row;
+        const size_t gpu_bytes = static_cast<size_t>(r_count) * words_per_row * sizeof(uint32_t);
+        const size_t cache_cap = static_cast<size_t>(vk_->max_cache_bytes());
+        constexpr size_t kMaxStreamChunkBytes = 64ULL * 1024ULL * 1024ULL;
+        if (gpu_bytes > kMaxStreamChunkBytes && gpu_bytes > cache_cap) {
+            const uint32_t row_bytes = std::max<uint32_t>(1u, words_per_row * sizeof(uint32_t));
+            const uint32_t chunk_rows =
+                std::max<uint32_t>(1u, static_cast<uint32_t>(kMaxStreamChunkBytes / row_bytes));
+            for (uint32_t r0 = 0u; r0 < r_count; r0 += chunk_rows) {
+                const uint32_t rc = std::min<uint32_t>(chunk_rows, r_count - r0);
+                if (!vk_->matvec_q4_0(gw + static_cast<size_t>(r0) * words_per_row,
+                                      gs + static_cast<size_t>(r0) * blocks_per_row,
+                                      x_ptr, y + r_start + r0, rc, pad_cols, nullptr, err, false)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return vk_->matvec_q4_0(gw, gs, x_ptr, y + r_start,
+                                r_count, pad_cols, nullptr, err, true);
+    };
+
+    if (cpu_rows == 0u) {
+        return dispatch_gpu_slice(0u, w.rows);
+    }
+
+    double cpu_thread_ms = 0.0;
+    std::thread cpu_worker([&]() {
+        const auto c0 = std::chrono::steady_clock::now();
+        matvec_q4_0_cpu_range(w.q4, w.cols, x_ptr, y, 0u, cpu_rows);
+        const auto c1 = std::chrono::steady_clock::now();
+        cpu_thread_ms = std::chrono::duration<double, std::milli>(c1 - c0).count();
+    });
+
+    const auto g0 = std::chrono::steady_clock::now();
+    const bool gpu_ok = dispatch_gpu_slice(cpu_rows, gpu_rows);
+    const auto g1 = std::chrono::steady_clock::now();
+    const double gpu_thread_ms = std::chrono::duration<double, std::milli>(g1 - g0).count();
+
+    cpu_worker.join();
+    coop_cpu_ms_ += cpu_thread_ms;
+    coop_gpu_ms_ += gpu_thread_ms;
+    ++coop_split_count_;
+    return gpu_ok;
+}
+
 bool LlmEngine::run_matvec(const WeightMatrix& w, const float* x, float* y,
                            std::string* err) {
     if (w.quant == QuantType::Q8_0) {
@@ -1840,10 +1960,13 @@ bool LlmEngine::run_matvec(const WeightMatrix& w, const float* x, float* y,
     }
 
     if (w.quant == QuantType::Q4_0) {
-        const uint32_t pad_cols = w.q4.padded_cols();
-        const uint32_t* w_ptr = w.q4.packed_ptr();
-        const float* s_ptr = w.q4.scales_ptr();
         if (vk_ && vk_->is_initialized()) {
+            if (cpu_gpu_coop_ && w.rows >= 256u) {
+                return cpu_gpu_coop_matvec_split(w, x, y, err);
+            }
+            const uint32_t pad_cols = w.q4.padded_cols();
+            const uint32_t* w_ptr = w.q4.packed_ptr();
+            const float* s_ptr = w.q4.scales_ptr();
             const float* x_ptr = x;
             if (pad_cols != w.cols) {
                 x_pad_.assign(pad_cols, 0.0f);
@@ -1871,29 +1994,7 @@ bool LlmEngine::run_matvec(const WeightMatrix& w, const float* x, float* y,
             return vk_->matvec_q4_0(w_ptr, s_ptr, x_ptr, y,
                                     w.rows, pad_cols, nullptr, err, true);
         }
-        const uint32_t words_per_row = pad_cols / 8u;
-        const uint32_t blocks_per_row = pad_cols / 32u;
-        for (uint32_t m = 0; m < w.rows; ++m) {
-            double acc = 0.0;
-            for (uint32_t b = 0; b < blocks_per_row; ++b) {
-                const float scale = s_ptr[static_cast<size_t>(m) * blocks_per_row + b];
-                const uint32_t k_start = b * 32u;
-                double block_dot = 0.0;
-                for (uint32_t g = 0; g < 4u; ++g) {
-                    const uint32_t word =
-                        w_ptr[static_cast<size_t>(m) * words_per_row + b * 4u + g];
-                    for (uint32_t nib = 0; nib < 8u; ++nib) {
-                        const uint32_t k = k_start + g * 8u + nib;
-                        if (k < w.cols) {
-                            const int32_t q = static_cast<int32_t>((word >> (nib * 4u)) & 0xFu) - 8;
-                            block_dot += static_cast<double>(q) * static_cast<double>(x[k]);
-                        }
-                    }
-                }
-                acc += static_cast<double>(scale) * block_dot;
-            }
-            y[m] = static_cast<float>(acc);
-        }
+        matvec_q4_0_cpu_range(w.q4, w.cols, x, y, 0u, w.rows);
         return true;
     }
 
@@ -1948,6 +2049,21 @@ bool LlmEngine::run_matvec(const WeightMatrix& w, const float* x, float* y,
 bool LlmEngine::run_matvec_batch(const WeightMatrix* const* mats, float* const* outs,
                                  uint32_t count, const float* x, std::string* err) {
     if (count == 0u) return true;
+    if (cpu_gpu_coop_ && vk_ && vk_->is_initialized()) {
+        bool has_coop_q4 = false;
+        for (uint32_t i = 0; i < count; ++i) {
+            if (mats[i]->quant == QuantType::Q4_0 && mats[i]->rows >= 256u) {
+                has_coop_q4 = true;
+                break;
+            }
+        }
+        if (has_coop_q4) {
+            for (uint32_t i = 0; i < count; ++i) {
+                if (!run_matvec(*mats[i], x, outs[i], err)) return false;
+            }
+            return true;
+        }
+    }
     if (vk_ && vk_->is_initialized() && count <= 4u) {
         const QuantType q = mats[0]->quant;
         const uint32_t cols = mats[0]->cols;
@@ -2395,7 +2511,7 @@ uint32_t LlmEngine::sample_token(const std::vector<float>& logits,
     if (logits.empty()) {
         return 0;
     }
-    if (temperature <= 0.0f) {
+    if (temperature <= 0.05f) {
         uint32_t best_idx = 0;
         float best_val = logits[0];
         for (uint32_t i = 1; i < static_cast<uint32_t>(logits.size()); ++i) {
@@ -2536,6 +2652,7 @@ GenerationResult LlmEngine::generate_tokens(const std::vector<uint32_t>& prompt_
         res.error_msg = "LlmEngine is not initialized";
         return res;
     }
+    reset_coop_stats();
     if (strict_plan_) {
         std::string plan_err;
         if (!validate_execution_plan(&plan_err)) {
@@ -2639,9 +2756,15 @@ GenerationResult LlmEngine::generate_tokens(const std::vector<uint32_t>& prompt_
     std::vector<uint32_t> recent_tokens;
     recent_tokens.reserve(to_gen);
     std::string utf8_pending;
+    static const char* const kStopTags[] = {
+        "<|im_end|>", "<|endoftext|>", "</s>", "<|im_start|>"
+    };
+    bool stopped_by_tag = false;
     for (uint32_t step = 0; step < to_gen; ++step) {
         if (!logits.empty()) {
             const size_t hist_start = recent_tokens.size() > 48u ? recent_tokens.size() - 48u : 0u;
+            // Parity contract with compiler/exynova_compile/reference.py:
+            // every occurrence in the 48-token window applies the 1.12 penalty.
             for (size_t hi = hist_start; hi < recent_tokens.size(); ++hi) {
                 const uint32_t rt = recent_tokens[hi];
                 if (rt < logits.size()) {
@@ -2652,27 +2775,83 @@ GenerationResult LlmEngine::generate_tokens(const std::vector<uint32_t>& prompt_
         const uint32_t next_tok = sample_token(logits, temperature, rng_state);
         if (has_vocab_ && (next_tok == cfg_.eos_token_id ||
                            (cfg_.alt_eos_token_id != 0u && next_tok == cfg_.alt_eos_token_id))) {
+            stopped_by_tag = true;
+            break;
+        }
+        const std::string piece = decode_token(next_tok);
+        if (has_vocab_ && (piece == "<|im_end|>" || piece == "<|endoftext|>" ||
+                           piece == "</s>" || piece == "<|im_start|>")) {
+            stopped_by_tag = true;
             break;
         }
         recent_tokens.push_back(next_tok);
         res.token_ids.push_back(next_tok);
-        const std::string piece = decode_token(next_tok);
-        if (has_vocab_ && (piece == "<|im_end|>" || piece == "<|endoftext|>" || piece == "</s>")) {
-            break;
-        }
-        res.text += piece;
         utf8_pending += piece;
         ++res.tokens_generated;
 
-        if (on_token) {
-            const size_t ready = utf8_complete_prefix_len(utf8_pending);
+        if (has_vocab_) {
+            size_t earliest_tag = std::string::npos;
+            for (const char* tag : kStopTags) {
+                const size_t found = utf8_pending.find(tag);
+                if (found != std::string::npos && (earliest_tag == std::string::npos || found < earliest_tag)) {
+                    earliest_tag = found;
+                }
+            }
+            if (earliest_tag != std::string::npos) {
+                const std::string clean_prefix = utf8_pending.substr(0, earliest_tag);
+                utf8_pending.clear();
+                res.text += clean_prefix;
+                if (on_token && !clean_prefix.empty()) {
+                    if (!on_token(clean_prefix, res.tokens_generated)) {
+                        res.stopped_early = true;
+                    }
+                }
+                stopped_by_tag = true;
+                break;
+            }
+
+            size_t ready = utf8_complete_prefix_len(utf8_pending);
+            // Hold back any trailing '<...' prefix that could grow into a stop tag
+            const size_t scan_from = (ready > 16u) ? (ready - 16u) : 0u;
+            for (size_t k = scan_from; k < ready; ++k) {
+                if (utf8_pending[k] != '<') continue;
+                const size_t tail_len = ready - k;
+                bool is_prefix = false;
+                for (const char* tag : kStopTags) {
+                    const size_t tlen = std::strlen(tag);
+                    if (tail_len < tlen && std::memcmp(utf8_pending.data() + k, tag, tail_len) == 0) {
+                        is_prefix = true;
+                        break;
+                    }
+                }
+                if (is_prefix) {
+                    ready = k;
+                    break;
+                }
+            }
             const std::string emit = (ready > 0u) ? utf8_pending.substr(0, ready) : std::string();
             if (ready > 0u) {
                 utf8_pending.erase(0, ready);
             }
-            if (!on_token(emit, res.tokens_generated)) {
-                res.stopped_early = true;
-                break;
+            res.text += emit;
+            if (on_token) {
+                if (!on_token(emit, res.tokens_generated)) {
+                    res.stopped_early = true;
+                    break;
+                }
+            }
+        } else {
+            res.text += piece;
+            if (on_token) {
+                const size_t ready = utf8_complete_prefix_len(utf8_pending);
+                const std::string emit = (ready > 0u) ? utf8_pending.substr(0, ready) : std::string();
+                if (ready > 0u) {
+                    utf8_pending.erase(0, ready);
+                }
+                if (!on_token(emit, res.tokens_generated)) {
+                    res.stopped_early = true;
+                    break;
+                }
             }
         }
 
@@ -2693,8 +2872,21 @@ GenerationResult LlmEngine::generate_tokens(const std::vector<uint32_t>& prompt_
         cached_tokens_.push_back(next_tok);
         ++pos;
     }
-    if (on_token && !utf8_pending.empty() && !res.stopped_early) {
-        on_token(utf8_pending, res.tokens_generated);
+    if (!utf8_pending.empty() && !res.stopped_early && !stopped_by_tag) {
+        if (has_vocab_) {
+            // Strip any incomplete ChatML/special prefix left over at max_tokens boundary
+            if (utf8_pending.rfind("<|", 0) == 0 || utf8_pending == "</" || utf8_pending == "</s") {
+                utf8_pending.clear();
+            }
+            if (!utf8_pending.empty()) {
+                res.text += utf8_pending;
+                if (on_token) {
+                    on_token(utf8_pending, res.tokens_generated);
+                }
+            }
+        } else if (on_token) {
+            on_token(utf8_pending, res.tokens_generated);
+        }
     }
     const auto t_decode_end = std::chrono::steady_clock::now();
     res.decode_ms = std::chrono::duration<double, std::milli>(t_decode_end - t_decode_start).count();

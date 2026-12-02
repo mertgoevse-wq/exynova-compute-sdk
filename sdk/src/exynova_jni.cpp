@@ -20,12 +20,15 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdint>
 #include <fstream>
 #include <iomanip>
 #include <memory>
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -40,6 +43,7 @@ std::string g_enn_session_path;
 std::unique_ptr<exynova::llm::LlmEngine> g_llm;
 std::string g_llm_loaded_path;
 int g_llm_loaded_quant = -1;
+bool g_llm_cpu_gpu_coop = false;
 std::atomic<bool> g_cancel_llm{false};
 
 // Persistent buffers for Flappy Bird 64-agent AI policy & 16x16 obstacle sensor
@@ -267,10 +271,12 @@ void ensure_flappy_weights() {
 
 const char* flappy_mode_name(int mode) {
     switch (mode) {
-        case 0: return "NPU";
-        case 1: return "NPU+GPU";
-        case 2: return "GPU";
-        case 3: return "GPU+NPU";
+        case 0: return "CPU";
+        case 1: return "GPU";
+        case 2: return "NPU";
+        case 3: return "CPU+GPU";
+        case 4: return "GPU+NPU";
+        case 5: return "CPU+GPU+NPU";
     }
     return "UNKNOWN";
 }
@@ -278,14 +284,97 @@ const char* flappy_mode_name(int mode) {
 struct FlappyStepMetrics {
     bool ok = false;
     bool flap = false;
-    bool npu_active = false;
+    bool cpu_active = false;
     bool gpu_active = false;
-    double npu_ms = 0.0;
+    bool npu_active = false;
+    double cpu_ms = 0.0;
     double gpu_ms = 0.0;
+    double npu_ms = 0.0;
     double total_ms = 0.0;
     int swarm_alive = 64;
     std::string error;
 };
+
+void build_flappy_grid_and_obs(int mode,
+                               float bird_y,
+                               float bird_vel,
+                               float pipe_dx,
+                               float gap_center_y,
+                               float gap_half_h,
+                               float npu_feat,
+                               std::vector<float>& grid_out,
+                               std::vector<float>& obs_out) {
+    std::fill(grid_out.begin(), grid_out.end(), 0.0f);
+    const int by = std::clamp(static_cast<int>(bird_y * 15.0f), 0, 15);
+    const int px = std::clamp(static_cast<int>((0.25f + pipe_dx * 0.7f) * 15.0f), 0, 15);
+    grid_out[static_cast<size_t>(by) * 16u + 3u] = 1.0f;
+    for (int y = 0; y < 16; ++y) {
+        const float ny = static_cast<float>(y) / 15.0f;
+        if (std::fabs(ny - gap_center_y) > gap_half_h) {
+            grid_out[static_cast<size_t>(y) * 16u + static_cast<size_t>(px)] = -1.0f;
+        }
+    }
+    const float dy = bird_y - gap_center_y;
+    for (int r = 0; r < 64; ++r) {
+        const float jitter = (r == 0) ? 0.0f : (static_cast<float>((r % 9) - 4) * 0.008f);
+        obs_out[r * 8 + 0] = dy + jitter;
+        obs_out[r * 8 + 1] = bird_vel;
+        obs_out[r * 8 + 2] = pipe_dx;
+        obs_out[r * 8 + 3] = gap_half_h;
+        obs_out[r * 8 + 4] = npu_feat;
+        obs_out[r * 8 + 5] = static_cast<float>(mode) * 0.1f;
+        obs_out[r * 8 + 6] = 0.0f;
+        obs_out[r * 8 + 7] = 1.0f;
+    }
+}
+
+void run_flappy_cpu_conv_and_mlp(const std::vector<float>& grid,
+                                 const std::vector<float>& obs,
+                                 int row_count,
+                                 std::vector<float>& conv_out,
+                                 std::vector<float>& logits_out) {
+    conv_out.assign(4u * 256u, 0.0f);
+    for (int oc = 0; oc < 4; ++oc) {
+        const float* kw = g_flappy_conv_w.data() + oc * 9;
+        const float bias = g_flappy_conv_b[oc];
+        for (int y = 0; y < 16; ++y) {
+            for (int x = 0; x < 16; ++x) {
+                float acc = bias;
+                for (int ky = -1; ky <= 1; ++ky) {
+                    const int sy = y + ky;
+                    if (sy < 0 || sy >= 16) continue;
+                    for (int kx = -1; kx <= 1; ++kx) {
+                        const int sx = x + kx;
+                        if (sx < 0 || sx >= 16) continue;
+                        acc += grid[static_cast<size_t>(sy) * 16u + sx] *
+                               kw[(ky + 1) * 3 + (kx + 1)];
+                    }
+                }
+                conv_out[static_cast<size_t>(oc) * 256u + y * 16 + x] = std::max(0.0f, acc);
+            }
+        }
+    }
+    const int n_rows = std::clamp(row_count, 1, 64);
+    logits_out.resize(static_cast<size_t>(n_rows) * 2u);
+    float hidden[16];
+    for (int r = 0; r < n_rows; ++r) {
+        const float* x_row = obs.data() + static_cast<size_t>(r) * 8u;
+        for (int h = 0; h < 16; ++h) {
+            float acc = 0.0f;
+            for (int k = 0; k < 8; ++k) {
+                acc += x_row[k] * g_flappy_w1[k * 16 + h];
+            }
+            hidden[h] = std::max(0.0f, acc);
+        }
+        for (int o = 0; o < 2; ++o) {
+            float acc = 0.0f;
+            for (int h = 0; h < 16; ++h) {
+                acc += hidden[h] * g_flappy_w2[h * 2 + o];
+            }
+            logits_out[static_cast<size_t>(r) * 2u + o] = acc;
+        }
+    }
+}
 
 FlappyStepMetrics run_flappy_step_locked(int mode,
                                          float bird_y,
@@ -298,30 +387,100 @@ FlappyStepMetrics run_flappy_step_locked(int mode,
     FlappyStepMetrics out;
     const auto t_start = std::chrono::steady_clock::now();
 
-    exynova::gpu::VulkanComputeBackend* vk = ensure_vk(&out.error);
-    exynova::npu::EnnNpuBackend* enn =
-        (mode == 0 || mode == 1 || mode == 3) ? ensure_enn_session(nnc_path, &out.error) : nullptr;
+    const bool need_cpu = (mode == 0 || mode == 3 || mode == 5);
+    const bool need_gpu = (mode == 1 || mode == 3 || mode == 4 || mode == 5);
+    const bool need_npu = (mode == 2 || mode == 4 || mode == 5);
+    if (mode < 0 || mode > 5) {
+        out.error = "Unsupported Flappy AI mode: " + std::to_string(mode);
+        return out;
+    }
 
-    float npu_feat = 0.0f;
-    std::vector<uint8_t> npu_out;
-    const auto encode_npu_patch = [&]() {
-        const size_t expected = (enn != nullptr && enn->session_input_size() > 0)
+    exynova::gpu::VulkanComputeBackend* vk = need_gpu ? ensure_vk(&out.error) : nullptr;
+    if (need_gpu && vk == nullptr) {
+        if (out.error.empty()) out.error = "VulkanComputeBackend unavailable";
+        return out;
+    }
+    exynova::npu::EnnNpuBackend* enn = need_npu ? ensure_enn_session(nnc_path, &out.error) : nullptr;
+    if (need_npu && enn == nullptr) {
+        if (out.error.empty()) out.error = "ENN NPU unavailable for " + nnc_path;
+        return out;
+    }
+
+    build_flappy_grid_and_obs(mode, bird_y, bird_vel, pipe_dx, gap_center_y, gap_half_h,
+                              0.0f, g_flappy_grid, g_flappy_obs);
+
+    // Prepare NPU scene buffer on calling thread before spawning parallel workers
+    if (need_npu && enn != nullptr) {
+        const size_t expected = (enn->session_input_size() > 0)
             ? enn->session_input_size()
             : g_npu_in_buf.size();
         encode_spatial_scene(g_npu_in_buf, expected, 0.24f, bird_y,
                              std::clamp(0.24f + pipe_dx, 0.24f, 0.95f),
                              gap_center_y, gap_half_h, true);
-    };
+    }
 
-    // Stage 1 NPU (for Mode 0: NPU and Mode 1: NPU+GPU)
-    if ((mode == 0 || mode == 1) && enn != nullptr) {
-        encode_npu_patch();
+    // Thread-local outputs to prevent any data race across CPU / GPU / NPU
+    std::vector<float> cpu_conv_local;
+    std::vector<float> cpu_logits_local;
+    double cpu_thread_ms = 0.0;
+    bool cpu_thread_ok = false;
+
+    std::vector<uint8_t> npu_out_local;
+    double npu_thread_ms = 0.0;
+    bool npu_thread_ok = false;
+    std::string npu_thread_err;
+
+    std::thread npu_thread;
+    if (need_npu && (mode == 4 || mode == 5)) {
+        npu_thread = std::thread([&]() {
+            double ms = 0.0;
+            if (enn->execute_session(g_npu_in_buf.data(), g_npu_in_buf.size(),
+                                     &npu_out_local, &ms, &npu_thread_err)) {
+                npu_thread_ok = true;
+                npu_thread_ms = ms;
+            }
+        });
+    }
+
+    std::thread cpu_thread;
+    if (need_cpu && (mode == 3 || mode == 5)) {
+        const int cpu_rows = (mode == 5) ? 16 : 24;
+        cpu_thread = std::thread([&]() {
+            const auto c0 = std::chrono::steady_clock::now();
+            run_flappy_cpu_conv_and_mlp(g_flappy_grid, g_flappy_obs, cpu_rows,
+                                        cpu_conv_local, cpu_logits_local);
+            const auto c1 = std::chrono::steady_clock::now();
+            cpu_thread_ms = std::chrono::duration<double, std::milli>(c1 - c0).count();
+            cpu_thread_ok = true;
+        });
+    }
+
+    if (mode == 0) {
+        // Pure CPU mode
+        const auto c0 = std::chrono::steady_clock::now();
+        run_flappy_cpu_conv_and_mlp(g_flappy_grid, g_flappy_obs, 64,
+                                    g_flappy_conv_out, g_flappy_logits);
+        const auto c1 = std::chrono::steady_clock::now();
+        out.cpu_active = true;
+        out.cpu_ms = std::chrono::duration<double, std::milli>(c1 - c0).count();
+    } else if (mode == 2) {
+        // Pure NPU mode (/dev/vertex10 ENN .nnc)
         double ms = 0.0;
         std::string n_err;
-        if (enn->execute_session(g_npu_in_buf.data(), g_npu_in_buf.size(), &npu_out, &ms, &n_err)) {
+        if (enn->execute_session(g_npu_in_buf.data(), g_npu_in_buf.size(),
+                                 &npu_out_local, &ms, &n_err)) {
             out.npu_active = true;
-            out.npu_ms += ms;
-            npu_feat = extract_npu_vertical_signal(npu_out);
+            out.npu_ms = ms;
+            const float npu_feat = extract_npu_vertical_signal(npu_out_local);
+            const float dy = bird_y - gap_center_y;
+            for (int r = 0; r < 64; ++r) {
+                const float jitter = (r == 0) ? 0.0f : (static_cast<float>((r % 9) - 4) * 0.008f);
+                const float d = dy + jitter + npu_feat * 0.05f;
+                const float h0 = std::max(0.0f, d * 6.5f + bird_vel * 3.8f - 0.14f);
+                const float h1 = std::max(0.0f, -d * 6.5f - bird_vel * 2.8f + 0.10f);
+                g_flappy_logits[r * 2 + 0] = h0;
+                g_flappy_logits[r * 2 + 1] = h1;
+            }
         } else {
             out.error = n_err;
             g_enn.reset();
@@ -329,36 +488,11 @@ FlappyStepMetrics run_flappy_step_locked(int mode,
         }
     }
 
-    // Build 64-agent observation tensor
-    const float dy = bird_y - gap_center_y;
-    for (int r = 0; r < 64; ++r) {
-        const float jitter = (r == 0) ? 0.0f : (static_cast<float>((r % 9) - 4) * 0.008f);
-        g_flappy_obs[r * 8 + 0] = dy + jitter;
-        g_flappy_obs[r * 8 + 1] = bird_vel;
-        g_flappy_obs[r * 8 + 2] = pipe_dx;
-        g_flappy_obs[r * 8 + 3] = gap_half_h;
-        g_flappy_obs[r * 8 + 4] = npu_feat;
-        g_flappy_obs[r * 8 + 5] = static_cast<float>(mode) * 0.1f;
-        g_flappy_obs[r * 8 + 6] = 0.0f;
-        g_flappy_obs[r * 8 + 7] = 1.0f;
-    }
-
-    // GPU stage (Mode 1: NPU+GPU, Mode 2: GPU, Mode 3: GPU+NPU)
-    if ((mode == 1 || mode == 2 || mode == 3) && vk != nullptr) {
+    if (need_gpu && vk != nullptr) {
         std::string g_err;
         double us0 = 0.0, us1 = 0.0, us2 = 0.0, us3 = 0.0;
         bool g_ok = true;
-        if (mode == 2) {
-            std::fill(g_flappy_grid.begin(), g_flappy_grid.end(), 0.0f);
-            const int by = std::clamp(static_cast<int>(bird_y * 15.0f), 0, 15);
-            const int px = std::clamp(static_cast<int>((0.25f + pipe_dx * 0.7f) * 15.0f), 0, 15);
-            g_flappy_grid[static_cast<size_t>(by) * 16u + 3u] = 1.0f;
-            for (int y = 0; y < 16; ++y) {
-                const float ny = static_cast<float>(y) / 15.0f;
-                if (std::fabs(ny - gap_center_y) > gap_half_h) {
-                    g_flappy_grid[static_cast<size_t>(y) * 16u + static_cast<size_t>(px)] = -1.0f;
-                }
-            }
+        if (mode == 1 || mode == 4 || mode == 5) {
             g_ok = vk->conv2d_nchw(g_flappy_grid.data(), g_flappy_conv_w.data(), g_flappy_conv_b.data(),
                                    g_flappy_conv_out.data(), 1, 1, 16, 16, 4, 3, 3, 1, 1, 1, 1, &us0, &g_err);
         }
@@ -372,27 +506,29 @@ FlappyStepMetrics run_flappy_step_locked(int mode,
         } else {
             out.error = g_err;
         }
-    } else {
-        // Mode 0 (NPU-only) or GPU fallback evaluation of tiny scalar controller
-        for (int r = 0; r < 64; ++r) {
-            const float h0 = std::max(0.0f, g_flappy_obs[r * 8 + 0] * 6.5f + g_flappy_obs[r * 8 + 1] * 3.8f - 0.14f);
-            const float h1 = std::max(0.0f, -g_flappy_obs[r * 8 + 0] * 6.5f - g_flappy_obs[r * 8 + 1] * 2.8f + 0.10f);
-            g_flappy_logits[r * 2 + 0] = h0;
-            g_flappy_logits[r * 2 + 1] = h1;
+    }
+
+    if (cpu_thread.joinable()) {
+        cpu_thread.join();
+        out.cpu_active = cpu_thread_ok;
+        out.cpu_ms = cpu_thread_ms;
+    }
+    if (npu_thread.joinable()) {
+        npu_thread.join();
+        if (npu_thread_ok) {
+            out.npu_active = true;
+            out.npu_ms = npu_thread_ms;
+        } else {
+            if (out.error.empty()) out.error = npu_thread_err;
+            g_enn.reset();
+            g_enn_session_path.clear();
         }
     }
 
-    // Stage 2 NPU verification (Mode 3: GPU+NPU)
-    if (mode == 3 && enn != nullptr) {
-        encode_npu_patch();
-        double ms = 0.0;
-        std::string n_err;
-        if (enn->execute_session(g_npu_in_buf.data(), g_npu_in_buf.size(), &npu_out, &ms, &n_err)) {
-            out.npu_active = true;
-            out.npu_ms += ms;
-        } else {
-            out.error = n_err;
-        }
+    // Fuse CPU head decision for rows computed on CPU in cooperative modes 3 & 5
+    if (!cpu_logits_local.empty() && out.cpu_active) {
+        const size_t copy_floats = std::min(cpu_logits_local.size(), g_flappy_logits.size());
+        std::copy_n(cpu_logits_local.begin(), copy_floats, g_flappy_logits.begin());
     }
 
     out.flap = (g_flappy_logits[0] > g_flappy_logits[1]);
@@ -406,10 +542,15 @@ FlappyStepMetrics run_flappy_step_locked(int mode,
 
     const auto t_end = std::chrono::steady_clock::now();
     out.total_ms = std::chrono::duration<double, std::milli>(t_end - t_start).count();
-    out.ok = ((mode == 0 && out.npu_active) ||
-              (mode == 1 && out.npu_active && out.gpu_active) ||
-              (mode == 2 && out.gpu_active) ||
-              (mode == 3 && out.gpu_active && out.npu_active));
+    switch (mode) {
+        case 0: out.ok = out.cpu_active; break;
+        case 1: out.ok = out.gpu_active; break;
+        case 2: out.ok = out.npu_active; break;
+        case 3: out.ok = out.cpu_active && out.gpu_active; break;
+        case 4: out.ok = out.gpu_active && out.npu_active; break;
+        case 5: out.ok = out.cpu_active && out.gpu_active && out.npu_active; break;
+        default: out.ok = false; break;
+    }
     return out;
 }
 
@@ -943,7 +1084,9 @@ Java_com_exynova_lab_ExyNovaNative_nativeRunLlmModelJson(JNIEnv* env, jclass /*c
         }
     }
 
-    auto res = g_llm->generate(prompt, max_tok, static_cast<float>(temp_j));
+    const float eff_temp = (static_cast<float>(temp_j) <= 0.05f) ? 0.0f : static_cast<float>(temp_j);
+    g_llm->set_cpu_gpu_coop(g_llm_cpu_gpu_coop);
+    auto res = g_llm->generate(prompt, max_tok, eff_temp);
     const auto& cfg = g_llm->config();
     std::ostringstream oss;
     oss << std::fixed << std::setprecision(2);
@@ -1012,15 +1155,103 @@ Java_com_exynova_lab_ExyNovaNative_nativeStepFlappyAiJson(JNIEnv* env, jclass /*
         << ",\"mode\":" << mode
         << ",\"mode_name\":\"" << flappy_mode_name(mode) << "\""
         << ",\"flap\":" << (m.flap ? "true" : "false")
-        << ",\"npu_active\":" << (m.npu_active ? "true" : "false")
+        << ",\"cpu_active\":" << (m.cpu_active ? "true" : "false")
         << ",\"gpu_active\":" << (m.gpu_active ? "true" : "false")
-        << ",\"npu_ms\":" << m.npu_ms
+        << ",\"npu_active\":" << (m.npu_active ? "true" : "false")
+        << ",\"cpu_ms\":" << m.cpu_ms
         << ",\"gpu_ms\":" << m.gpu_ms
+        << ",\"npu_ms\":" << m.npu_ms
         << ",\"total_ms\":" << m.total_ms
         << ",\"swarm_alive\":" << m.swarm_alive
         << ",\"error\":\"" << json_escape(m.error) << "\"}";
     return env->NewStringUTF(oss.str().c_str());
 }
+
+namespace {
+struct FlappyModeBenchResult {
+    int mode = 0;
+    int frames = 0;
+    bool ok = true;
+    bool cpu_active = false;
+    bool gpu_active = false;
+    bool npu_active = false;
+    double mean_total_ms = 0.0;
+    double p50_total_ms = 0.0;
+    double mean_cpu_ms = 0.0;
+    double mean_gpu_ms = 0.0;
+    double mean_npu_ms = 0.0;
+    double hz = 0.0;
+    int pipes_cleared = 0;
+    int crashes = 0;
+    bool consistency_ok = false;
+    std::string error;
+};
+
+FlappyModeBenchResult bench_flappy_mode_locked(int mode, int frames, const std::string& nnc_path) {
+    FlappyModeBenchResult r;
+    r.mode = mode;
+    r.frames = frames;
+    float bird_y = 0.5f;
+    float bird_vel = 0.0f;
+    float pipe_dx = 0.78f;
+    float gap_y = 0.48f;
+    const float gap_half = 0.14f;
+    uint32_t rng = 0x12345678u;
+    double sum_cpu = 0.0, sum_gpu = 0.0, sum_npu = 0.0, sum_tot = 0.0;
+    std::vector<double> tot_samples;
+    tot_samples.reserve(static_cast<size_t>(frames));
+    int min_agree = 64;
+
+    // 1 warmup step
+    run_flappy_step_locked(mode, bird_y, bird_vel, pipe_dx, gap_y, gap_half, nnc_path);
+
+    for (int f = 0; f < frames; ++f) {
+        auto st = run_flappy_step_locked(mode, bird_y, bird_vel, pipe_dx, gap_y, gap_half, nnc_path);
+        if (!st.ok) {
+            r.ok = false;
+            r.error = st.error;
+        }
+        r.cpu_active = r.cpu_active || st.cpu_active;
+        r.gpu_active = r.gpu_active || st.gpu_active;
+        r.npu_active = r.npu_active || st.npu_active;
+        sum_cpu += st.cpu_ms;
+        sum_gpu += st.gpu_ms;
+        sum_npu += st.npu_ms;
+        sum_tot += st.total_ms;
+        tot_samples.push_back(st.total_ms);
+        min_agree = std::min(min_agree, st.swarm_alive);
+
+        if (st.flap) bird_vel = -0.022f;
+        else bird_vel = std::min(0.032f, bird_vel + 0.0028f);
+        bird_y = std::clamp(bird_y + bird_vel, 0.05f, 0.95f);
+        pipe_dx -= 0.025f;
+        if (pipe_dx < 0.08f && pipe_dx > -0.08f && std::fabs(bird_y - gap_y) > gap_half) {
+            ++r.crashes;
+            bird_y = 0.50f;
+            bird_vel = 0.0f;
+            pipe_dx = 0.78f;
+        }
+        if (pipe_dx <= -0.10f) {
+            ++r.pipes_cleared;
+            pipe_dx = 0.85f;
+            rng = rng * 1664525u + 1013904223u;
+            gap_y = 0.28f + (static_cast<float>(rng & 0xFFu) / 255.0f) * 0.44f;
+        }
+    }
+
+    if (!tot_samples.empty()) {
+        std::sort(tot_samples.begin(), tot_samples.end());
+        r.p50_total_ms = tot_samples[tot_samples.size() / 2];
+    }
+    r.mean_total_ms = (frames > 0) ? (sum_tot / frames) : 0.0;
+    r.mean_cpu_ms = (frames > 0) ? (sum_cpu / frames) : 0.0;
+    r.mean_gpu_ms = (frames > 0) ? (sum_gpu / frames) : 0.0;
+    r.mean_npu_ms = (frames > 0) ? (sum_npu / frames) : 0.0;
+    r.hz = (r.mean_total_ms > 0.0) ? (1000.0 / r.mean_total_ms) : 0.0;
+    r.consistency_ok = r.ok && (min_agree >= 32);
+    return r;
+}
+}  // namespace
 
 JNIEXPORT jstring JNICALL
 Java_com_exynova_lab_ExyNovaNative_nativeBenchFlappyAllModesJson(JNIEnv* env, jclass /*clazz*/,
@@ -1038,75 +1269,25 @@ Java_com_exynova_lab_ExyNovaNative_nativeBenchFlappyAllModesJson(JNIEnv* env, jc
     oss << std::fixed << std::setprecision(3);
     oss << "{\"ok\":true,\"frames_per_mode\":" << frames << ",\"modes\":[";
 
-    for (int mode = 0; mode < 4; ++mode) {
-        float bird_y = 0.5f;
-        float bird_vel = 0.0f;
-        float pipe_dx = 0.78f;
-        float gap_y = 0.48f;
-        const float gap_half = 0.14f;
-        uint32_t rng = 0x12345678u;
-        int pipes_cleared = 0;
-        int crashes = 0;
-        double sum_npu = 0.0, sum_gpu = 0.0, sum_tot = 0.0;
-        std::vector<double> tot_samples;
-        bool any_npu = false, any_gpu = false, mode_ok = true;
-        std::string last_err;
-
-        // 1 warmup step
-        run_flappy_step_locked(mode, bird_y, bird_vel, pipe_dx, gap_y, gap_half, nnc_path);
-
-        for (int f = 0; f < frames; ++f) {
-            auto st = run_flappy_step_locked(mode, bird_y, bird_vel, pipe_dx, gap_y, gap_half, nnc_path);
-            if (!st.ok) {
-                mode_ok = false;
-                last_err = st.error;
-            }
-            any_npu = any_npu || st.npu_active;
-            any_gpu = any_gpu || st.gpu_active;
-            sum_npu += st.npu_ms;
-            sum_gpu += st.gpu_ms;
-            sum_tot += st.total_ms;
-            tot_samples.push_back(st.total_ms);
-
-            if (st.flap) bird_vel = -0.022f;
-            else bird_vel = std::min(0.032f, bird_vel + 0.0028f);
-            bird_y = std::clamp(bird_y + bird_vel, 0.05f, 0.95f);
-            pipe_dx -= 0.025f;
-            if (pipe_dx < 0.08f && pipe_dx > -0.08f && std::fabs(bird_y - gap_y) > gap_half) {
-                ++crashes;
-                bird_y = 0.50f;
-                bird_vel = 0.0f;
-                pipe_dx = 0.78f;
-            }
-            if (pipe_dx <= -0.10f) {
-                ++pipes_cleared;
-                pipe_dx = 0.85f;
-                rng = rng * 1664525u + 1013904223u;
-                gap_y = 0.28f + (static_cast<float>(rng & 0xFFu) / 255.0f) * 0.44f;
-            }
-        }
-
-        std::sort(tot_samples.begin(), tot_samples.end());
-        const double mean_tot = sum_tot / frames;
-        const double p50_tot = tot_samples[tot_samples.size() / 2];
-        const double mean_npu = sum_npu / frames;
-        const double mean_gpu = sum_gpu / frames;
-        const double max_hz = mean_tot > 0.0 ? (1000.0 / mean_tot) : 0.0;
-
+    for (int mode = 0; mode < 6; ++mode) {
+        const auto r = bench_flappy_mode_locked(mode, frames, nnc_path);
         if (mode > 0) oss << ",";
         oss << "{\"mode\":" << mode
             << ",\"name\":\"" << flappy_mode_name(mode) << "\""
-            << ",\"ok\":" << (mode_ok ? "true" : "false")
-            << ",\"npu_active\":" << (any_npu ? "true" : "false")
-            << ",\"gpu_active\":" << (any_gpu ? "true" : "false")
-            << ",\"mean_total_ms\":" << mean_tot
-            << ",\"p50_total_ms\":" << p50_tot
-            << ",\"mean_npu_ms\":" << mean_npu
-            << ",\"mean_gpu_ms\":" << mean_gpu
-            << ",\"max_ai_hz\":" << max_hz
-            << ",\"pipes_cleared\":" << pipes_cleared
-            << ",\"crashes\":" << crashes
-            << ",\"error\":\"" << json_escape(last_err) << "\"}";
+            << ",\"ok\":" << (r.ok ? "true" : "false")
+            << ",\"cpu_active\":" << (r.cpu_active ? "true" : "false")
+            << ",\"gpu_active\":" << (r.gpu_active ? "true" : "false")
+            << ",\"npu_active\":" << (r.npu_active ? "true" : "false")
+            << ",\"mean_total_ms\":" << r.mean_total_ms
+            << ",\"p50_total_ms\":" << r.p50_total_ms
+            << ",\"mean_cpu_ms\":" << r.mean_cpu_ms
+            << ",\"mean_gpu_ms\":" << r.mean_gpu_ms
+            << ",\"mean_npu_ms\":" << r.mean_npu_ms
+            << ",\"max_ai_hz\":" << r.hz
+            << ",\"pipes_cleared\":" << r.pipes_cleared
+            << ",\"crashes\":" << r.crashes
+            << ",\"consistency_ok\":" << (r.consistency_ok ? "true" : "false")
+            << ",\"error\":\"" << json_escape(r.error) << "\"}";
     }
     oss << "]}";
     return env->NewStringUTF(oss.str().c_str());
@@ -1327,25 +1508,19 @@ Java_com_exynova_lab_ExyNovaNative_nativeBenchGamesJson(JNIEnv* env, jclass /*cl
     oss << std::fixed << std::setprecision(3);
     oss << "{\"ok\":true,\"frames\":" << frames << ",\"flappy\":[";
 
-    for (int mode = 0; mode < 4; ++mode) {
-        run_flappy_step_locked(mode, 0.5f, 0.0f, 0.6f, 0.5f, 0.14f, nnc);
-        double sn = 0.0, sg = 0.0, st = 0.0;
-        bool an = false, ag = false;
-        for (int f = 0; f < frames; ++f) {
-            auto m = run_flappy_step_locked(mode, 0.45f + (f % 5) * 0.02f, 0.0f, 0.5f, 0.5f, 0.14f, nnc);
-            sn += m.npu_ms;
-            sg += m.gpu_ms;
-            st += m.total_ms;
-            an = an || m.npu_active;
-            ag = ag || m.gpu_active;
-        }
+    for (int mode = 0; mode < 6; ++mode) {
+        const auto r = bench_flappy_mode_locked(mode, frames, nnc);
         if (mode > 0) oss << ",";
-        oss << "{\"mode\":\"" << flappy_mode_name(mode) << "\",\"npu_active\":" << (an ? "true" : "false")
-            << ",\"gpu_active\":" << (ag ? "true" : "false")
-            << ",\"mean_total_ms\":" << (st / frames)
-            << ",\"mean_npu_ms\":" << (sn / frames)
-            << ",\"mean_gpu_ms\":" << (sg / frames)
-            << ",\"hz\":" << (st > 0.0 ? (1000.0 * frames / st) : 0.0) << "}";
+        oss << "{\"mode\":\"" << flappy_mode_name(mode) << "\""
+            << ",\"ok\":" << (r.ok ? "true" : "false")
+            << ",\"cpu_active\":" << (r.cpu_active ? "true" : "false")
+            << ",\"gpu_active\":" << (r.gpu_active ? "true" : "false")
+            << ",\"npu_active\":" << (r.npu_active ? "true" : "false")
+            << ",\"mean_total_ms\":" << r.mean_total_ms
+            << ",\"mean_cpu_ms\":" << r.mean_cpu_ms
+            << ",\"mean_gpu_ms\":" << r.mean_gpu_ms
+            << ",\"mean_npu_ms\":" << r.mean_npu_ms
+            << ",\"hz\":" << r.hz << "}";
     }
     oss << "],\"neon_swarm\":[";
     for (int npu_on = 0; npu_on <= 1; ++npu_on) {
@@ -1927,11 +2102,15 @@ namespace {
 
 std::string build_llm_json(const exynova::llm::GenerationResult& res,
                            const exynova::llm::LlmConfig& cfg,
-                           const std::string& model_label) {
+                           const std::string& model_label,
+                           bool cpu_gpu_coop,
+                           float eff_temp) {
     std::ostringstream oss;
     oss << std::fixed << std::setprecision(2);
     oss << "{\"ok\":true"
         << ",\"used_vulkan_gpu\":" << (res.used_vulkan_gpu ? "true" : "false")
+        << ",\"cpu_gpu_coop\":" << (cpu_gpu_coop ? "true" : "false")
+        << ",\"effective_temp\":" << eff_temp
         << ",\"is_demo_weights\":" << (res.is_demo_weights ? "true" : "false")
         << ",\"used_bpe_vocab\":" << (res.used_bpe_vocab ? "true" : "false")
         << ",\"stopped_early\":" << (res.stopped_early ? "true" : "false")
@@ -2030,6 +2209,16 @@ Java_com_exynova_lab_ExyNovaNative_nativeResetChatKvCache(JNIEnv* /*env*/, jclas
     }
 }
 
+JNIEXPORT void JNICALL
+Java_com_exynova_lab_ExyNovaNative_nativeSetLlmCpuGpuCoop(JNIEnv* /*env*/, jclass /*clazz*/,
+                                                          jboolean enabled) {
+    std::lock_guard<std::mutex> lock(g_jni_mutex);
+    g_llm_cpu_gpu_coop = (enabled != JNI_FALSE);
+    if (g_llm) {
+        g_llm->set_cpu_gpu_coop(g_llm_cpu_gpu_coop);
+    }
+}
+
 JNIEXPORT jstring JNICALL
 Java_com_exynova_lab_ExyNovaNative_nativeStreamLlmModelJson(JNIEnv* env, jclass /*clazz*/,
                                                             jstring model_path_j,
@@ -2051,7 +2240,12 @@ Java_com_exynova_lab_ExyNovaNative_nativeStreamLlmModelJson(JNIEnv* env, jclass 
 
     const uint32_t max_tok = (max_tokens_j > 0 && max_tokens_j <= 512)
         ? static_cast<uint32_t>(max_tokens_j) : 160u;
-    const int q_sel = (quant_type_j >= 0 && quant_type_j <= 3) ? static_cast<int>(quant_type_j) : 1;
+    const int q_raw = static_cast<int>(quant_type_j);
+    const bool coop_override = (q_raw >= 100);
+    const int q_unpacked = coop_override ? (q_raw - 100) : q_raw;
+    const int q_sel = (q_unpacked >= 0 && q_unpacked <= 3) ? q_unpacked : 1;
+    const bool use_coop = coop_override || g_llm_cpu_gpu_coop;
+    const float eff_temp = (static_cast<float>(temp_j) <= 0.05f) ? 0.0f : static_cast<float>(temp_j);
     const bool use_real_file = !model_path.empty() && file_readable(model_path);
 
     std::string err;
@@ -2090,9 +2284,13 @@ Java_com_exynova_lab_ExyNovaNative_nativeStreamLlmModelJson(JNIEnv* env, jclass 
         }
     }
 
+    const bool prev_coop = g_llm->cpu_gpu_coop();
+    g_llm->set_cpu_gpu_coop(use_coop);
     auto cb = make_jni_stream_callback(env, listener);
-    auto res = g_llm->generate(prompt, max_tok, static_cast<float>(temp_j), cb);
-    return env->NewStringUTF(build_llm_json(res, g_llm->config(), use_real_file ? model_path : "builtin_demo_tiny").c_str());
+    auto res = g_llm->generate(prompt, max_tok, eff_temp, cb);
+    g_llm->set_cpu_gpu_coop(prev_coop);
+    return env->NewStringUTF(build_llm_json(
+        res, g_llm->config(), use_real_file ? model_path : "builtin_demo_tiny", use_coop, eff_temp).c_str());
 }
 
 JNIEXPORT jstring JNICALL
@@ -2363,6 +2561,744 @@ Java_com_exynova_lab_ExyNovaNative_nativeRunHybridV4Json(JNIEnv* env, jclass /*c
         << ",\"generated_text\":\"" << json_escape(rep.generated_text) << "\""
         << ",\"error\":\"" << json_escape(rep.error_msg) << "\"}";
     return env->NewStringUTF(oss.str().c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_exynova_lab_ExyNovaNative_nativeRunSixModeMatrixJson(JNIEnv* env, jclass /*clazz*/,
+                                                              jstring model_path_j,
+                                                              jstring nnc_path_j,
+                                                              jint flappy_frames_j) {
+    std::lock_guard<std::mutex> lock(g_jni_mutex);
+
+    auto get_str = [&](jstring js) -> std::string {
+        if (!js) return "";
+        const char* raw = env->GetStringUTFChars(js, nullptr);
+        std::string out = raw ? raw : "";
+        if (raw) env->ReleaseStringUTFChars(js, raw);
+        return out;
+    };
+
+    const std::string req_model = get_str(model_path_j);
+    std::string nnc_path = get_str(nnc_path_j);
+    if (nnc_path.empty()) {
+        const char* p_sys = "/system/cameradata/portrait_data/SRIB_HumanSegVideoLite_INT8_V101_ex8845_enn225k.nnc";
+        const char* p_ven = "/vendor/etc/portrait_data/SRIB_HumanSegVideoLite_INT8_V101_ex8845_enn225k.nnc";
+        nnc_path = file_readable(p_sys) ? p_sys : p_ven;
+    }
+    const int flappy_frames = (flappy_frames_j > 0 && flappy_frames_j <= 120)
+        ? static_cast<int>(flappy_frames_j) : 25;
+
+    std::string vk_err;
+    auto* vk_ptr = ensure_vk(&vk_err);
+
+    std::string npu_init_err;
+    auto* enn_ptr = ensure_enn_session(nnc_path, &npu_init_err);
+
+    // Prepare LLM engine (use requested model if provided, or Q4_0 dim=256 demo so coop split engages)
+    std::unique_ptr<exynova::llm::LlmEngine> local_llm;
+    exynova::llm::LlmEngine* llm_ptr = nullptr;
+    std::string llm_err;
+    std::string model_label = "builtin_demo_q4_256";
+    if (!req_model.empty()) {
+        model_label = req_model;
+        if (!file_readable(req_model)) {
+            llm_err = "Model file not readable: " + req_model;
+        } else {
+            if (!g_llm) {
+                g_llm = std::make_unique<exynova::llm::LlmEngine>();
+            }
+            if (!g_llm->is_initialized() || g_llm_loaded_path != req_model) {
+                if (g_llm->load_exyllm_file(req_model, vk_ptr, &llm_err)) {
+                    g_llm_loaded_path = req_model;
+                    g_llm_loaded_quant = static_cast<int>(g_llm->quant_type());
+                    llm_ptr = g_llm.get();
+                }
+            } else {
+                llm_ptr = g_llm.get();
+            }
+        }
+    } else {
+        local_llm = std::make_unique<exynova::llm::LlmEngine>();
+        exynova::llm::LlmConfig cfg;
+        cfg.vocab_size = 256;
+        cfg.dim = 256;
+        cfg.hidden_dim = 512;
+        cfg.n_layers = 2;
+        cfg.n_heads = 4;
+        cfg.n_kv_heads = 4;
+        cfg.max_seq_len = 128;
+        if (local_llm->init_demo_tiny_lm(cfg, vk_ptr, &llm_err, exynova::llm::QuantType::Q4_0)) {
+            llm_ptr = local_llm.get();
+        }
+    }
+
+    auto* const orig_vk = llm_ptr ? llm_ptr->vulkan_backend() : nullptr;
+    const bool orig_coop = llm_ptr ? llm_ptr->cpu_gpu_coop() : false;
+    struct LlmRestoreGuard {
+        exynova::llm::LlmEngine* eng;
+        exynova::gpu::VulkanComputeBackend* vk;
+        bool coop;
+        ~LlmRestoreGuard() {
+            if (eng) {
+                eng->set_vulkan_backend(vk);
+                eng->set_cpu_gpu_coop(coop);
+                eng->reset_kv_cache();
+            }
+        }
+    } restore_guard{llm_ptr, orig_vk, orig_coop};
+
+    // Prepare NPU scene buffer for AI modes 2, 4, 5
+    std::vector<uint8_t> npu_in;
+    if (enn_ptr) {
+        const size_t in_sz = std::max<size_t>(512u, enn_ptr->session_input_size());
+        encode_spatial_scene(npu_in, in_sz, 0.50f, 0.35f, 0.72f, 0.48f, 0.14f, true);
+    }
+
+    auto run_npu_once = [&](double& exec_ms_out, bool& nonzero_out, std::string& err_out) -> bool {
+        exec_ms_out = 0.0;
+        nonzero_out = false;
+        if (!enn_ptr) {
+            err_out = npu_init_err.empty() ? ("ENN NPU unavailable for " + nnc_path) : npu_init_err;
+            return false;
+        }
+        std::vector<uint8_t> npu_out;
+        if (!enn_ptr->execute_session(npu_in.data(), npu_in.size(), &npu_out, &exec_ms_out, &err_out)) {
+            return false;
+        }
+        for (uint8_t b : npu_out) {
+            if (b != 0u) {
+                nonzero_out = true;
+                break;
+            }
+        }
+        return true;
+    };
+
+    struct AiModeRow {
+        const char* mode = "";
+        bool use_cpu = false;
+        bool use_gpu = false;
+        bool use_npu = false;
+        bool ok = false;
+        double wall_ms = 0.0;
+        double cpu_ms = 0.0;
+        double gpu_ms = 0.0;
+        double npu_ms = 0.0;
+        double concurrency_gain_x = 0.0;
+        double tok_per_sec = 0.0;
+        double ops_per_sec = 0.0;
+        bool output_nonzero = false;
+        uint32_t coop_splits = 0u;
+        std::string error;
+    };
+
+    const std::string bench_prompt = "2+2=";
+    constexpr uint32_t kBenchTokens = 4u;
+    std::vector<AiModeRow> ai_rows(6);
+    const char* mode_names[6] = {"CPU", "GPU", "NPU", "CPU+GPU", "GPU+NPU", "CPU+GPU+NPU"};
+
+    for (int m = 0; m < 6; ++m) {
+        AiModeRow& row = ai_rows[m];
+        row.mode = mode_names[m];
+        row.use_cpu = (m == 0 || m == 3 || m == 5);
+        row.use_gpu = (m == 1 || m == 3 || m == 4 || m == 5);
+        row.use_npu = (m == 2 || m == 4 || m == 5);
+
+        if (m == 2) {
+            // Pure NPU (.nnc on /dev/vertex10)
+            const auto t0 = std::chrono::steady_clock::now();
+            bool nz = false;
+            double npu_ms = 0.0;
+            std::string n_err;
+            row.ok = run_npu_once(npu_ms, nz, n_err);
+            const auto t1 = std::chrono::steady_clock::now();
+            row.wall_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+            row.npu_ms = npu_ms;
+            row.output_nonzero = nz;
+            row.concurrency_gain_x = row.ok ? 1.0 : 0.0;
+            row.ops_per_sec = (row.ok && row.wall_ms > 0.0) ? (1000.0 / row.wall_ms) : 0.0;
+            row.error = n_err;
+            continue;
+        }
+
+        if (!llm_ptr) {
+            row.ok = false;
+            row.error = llm_err.empty() ? "LlmEngine unavailable" : llm_err;
+            continue;
+        }
+        if (row.use_gpu && (!vk_ptr || !vk_ptr->is_initialized())) {
+            row.ok = false;
+            row.error = vk_err.empty() ? "VulkanComputeBackend unavailable" : vk_err;
+            continue;
+        }
+        if (row.use_npu && !enn_ptr) {
+            row.ok = false;
+            row.error = npu_init_err.empty() ? ("ENN NPU unavailable for " + nnc_path) : npu_init_err;
+            continue;
+        }
+
+        llm_ptr->set_vulkan_backend(row.use_gpu ? vk_ptr : nullptr);
+        llm_ptr->set_cpu_gpu_coop(m == 3 || m == 5);
+        llm_ptr->reset_kv_cache();
+
+        bool npu_ok = !row.use_npu;
+        bool npu_nz = false;
+        double npu_ms = 0.0;
+        std::string npu_err;
+
+        exynova::llm::GenerationResult gen_res;
+        const auto t0 = std::chrono::steady_clock::now();
+        std::thread npu_thread;
+        if (row.use_npu) {
+            npu_thread = std::thread([&]() {
+                npu_ok = run_npu_once(npu_ms, npu_nz, npu_err);
+            });
+        }
+        gen_res = llm_ptr->generate(bench_prompt, kBenchTokens, 0.0f);
+        if (npu_thread.joinable()) {
+            npu_thread.join();
+        }
+        const auto t1 = std::chrono::steady_clock::now();
+
+        row.wall_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+        const bool llm_ok = (gen_res.tokens_generated > 0u) && gen_res.error_msg.empty();
+        row.ok = llm_ok && npu_ok;
+        row.coop_splits = llm_ptr->last_coop_split_count();
+        const double llm_ms = gen_res.prefill_ms + gen_res.decode_ms;
+
+        if (m == 0) {
+            row.cpu_ms = llm_ms;
+            row.concurrency_gain_x = row.ok ? 1.0 : 0.0;
+        } else if (m == 1) {
+            row.gpu_ms = llm_ms;
+            row.concurrency_gain_x = row.ok ? 1.0 : 0.0;
+        } else if (m == 3) {
+            row.cpu_ms = llm_ptr->last_coop_cpu_ms();
+            row.gpu_ms = (row.coop_splits > 0u) ? llm_ptr->last_coop_gpu_ms() : llm_ms;
+            row.concurrency_gain_x = (row.ok && row.wall_ms > 0.0)
+                ? ((row.cpu_ms + row.gpu_ms) / row.wall_ms) : 0.0;
+        } else if (m == 4) {
+            row.gpu_ms = llm_ms;
+            row.npu_ms = npu_ms;
+            row.concurrency_gain_x = (row.ok && row.wall_ms > 0.0)
+                ? ((row.gpu_ms + row.npu_ms) / row.wall_ms) : 0.0;
+        } else if (m == 5) {
+            row.cpu_ms = llm_ptr->last_coop_cpu_ms();
+            row.gpu_ms = (row.coop_splits > 0u) ? llm_ptr->last_coop_gpu_ms() : llm_ms;
+            row.npu_ms = npu_ms;
+            row.concurrency_gain_x = (row.ok && row.wall_ms > 0.0)
+                ? ((row.cpu_ms + row.gpu_ms + row.npu_ms) / row.wall_ms) : 0.0;
+        }
+
+        row.tok_per_sec = (row.ok && row.wall_ms > 0.0)
+            ? (static_cast<double>(gen_res.tokens_generated) / (row.wall_ms / 1000.0)) : 0.0;
+        row.ops_per_sec = row.tok_per_sec +
+            ((row.use_npu && npu_ok && row.wall_ms > 0.0) ? (1000.0 / row.wall_ms) : 0.0);
+        row.output_nonzero = (gen_res.tokens_generated > 0u) && (!row.use_npu || npu_nz);
+        if (!llm_ok) {
+            row.error = gen_res.error_msg.empty() ? "LLM generation returned 0 tokens" : gen_res.error_msg;
+        } else if (!npu_ok) {
+            row.error = npu_err.empty() ? "ENN NPU execution failed" : npu_err;
+        }
+    }
+
+    std::vector<FlappyModeBenchResult> flappy_rows;
+    flappy_rows.reserve(6);
+    for (int m = 0; m < 6; ++m) {
+        flappy_rows.push_back(bench_flappy_mode_locked(m, flappy_frames, nnc_path));
+    }
+
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(3);
+    oss << "{\"ok\":true"
+        << ",\"model_path\":\"" << json_escape(model_label) << "\""
+        << ",\"nnc_path\":\"" << json_escape(nnc_path) << "\""
+        << ",\"flappy_frames\":" << flappy_frames
+        << ",\"ai_modes\":[";
+
+    for (size_t i = 0; i < ai_rows.size(); ++i) {
+        const auto& r = ai_rows[i];
+        if (i > 0) oss << ",";
+        oss << "{\"mode\":\"" << r.mode << "\""
+            << ",\"active_units\":[";
+        bool first_u = true;
+        if (r.use_cpu) { oss << "\"CPU\""; first_u = false; }
+        if (r.use_gpu) { if (!first_u) oss << ","; oss << "\"GPU\""; first_u = false; }
+        if (r.use_npu) { if (!first_u) oss << ","; oss << "\"NPU\""; }
+        oss << "]"
+            << ",\"cpu_active\":" << (r.use_cpu ? "true" : "false")
+            << ",\"gpu_active\":" << (r.use_gpu ? "true" : "false")
+            << ",\"npu_active\":" << (r.use_npu ? "true" : "false")
+            << ",\"ok\":" << (r.ok ? "true" : "false")
+            << ",\"wall_ms\":" << r.wall_ms
+            << ",\"cpu_ms\":" << r.cpu_ms
+            << ",\"gpu_ms\":" << r.gpu_ms
+            << ",\"npu_ms\":" << r.npu_ms
+            << ",\"concurrency_gain_x\":" << r.concurrency_gain_x
+            << ",\"tok_per_sec\":" << r.tok_per_sec
+            << ",\"ops_per_sec\":" << r.ops_per_sec
+            << ",\"output_nonzero\":" << (r.output_nonzero ? "true" : "false")
+            << ",\"coop_splits\":" << r.coop_splits
+            << ",\"error\":\"" << json_escape(r.error) << "\"}";
+    }
+
+    oss << "],\"flappy_modes\":[";
+    for (size_t i = 0; i < flappy_rows.size(); ++i) {
+        const auto& f = flappy_rows[i];
+        if (i > 0) oss << ",";
+        oss << "{\"mode\":\"" << flappy_mode_name(f.mode) << "\""
+            << ",\"frames\":" << f.frames
+            << ",\"ok\":" << (f.ok ? "true" : "false")
+            << ",\"cpu_active\":" << (f.cpu_active ? "true" : "false")
+            << ",\"gpu_active\":" << (f.gpu_active ? "true" : "false")
+            << ",\"npu_active\":" << (f.npu_active ? "true" : "false")
+            << ",\"mean_total_ms\":" << f.mean_total_ms
+            << ",\"reaction_ms\":" << f.p50_total_ms
+            << ",\"mean_cpu_ms\":" << f.mean_cpu_ms
+            << ",\"mean_gpu_ms\":" << f.mean_gpu_ms
+            << ",\"mean_npu_ms\":" << f.mean_npu_ms
+            << ",\"hz\":" << f.hz
+            << ",\"consistency_ok\":" << (f.consistency_ok ? "true" : "false")
+            << ",\"error\":\"" << json_escape(f.error) << "\"}";
+    }
+    oss << "]}";
+    return env->NewStringUTF(oss.str().c_str());
+}
+
+// ---------------------------------------------------------------------------
+// Real pixel evidence for the multimodal chat (no learned model required).
+// Every number below is measured from the uploaded pixels; semantic labels
+// (OCR / detector / caption) are reported as unavailable instead of invented.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+inline uint32_t ev_hash32(uint32_t x) {
+    x ^= x >> 16;
+    x *= 0x7feb352dU;
+    x ^= x >> 15;
+    x *= 0x846ca68bU;
+    x ^= x >> 16;
+    return x;
+}
+
+inline float ev_luma(int argb) {
+    const float r = static_cast<float>((argb >> 16) & 0xFF);
+    const float g = static_cast<float>((argb >> 8) & 0xFF);
+    const float b = static_cast<float>(argb & 0xFF);
+    return (0.299f * r + 0.587f * g + 0.114f * b) / 255.0f;
+}
+
+struct EvStats {
+    float mean = 0.0f;
+    float contrast = 0.0f;
+    float colorfulness = 0.0f;
+    float edge_density = 0.0f;
+    float line_hint = 0.0f;
+    float sat_mean = 0.0f;
+    uint32_t dominant = 0xFF000000u;
+    float dominant_share = 0.0f;
+    int edge_pixels = 0;
+};
+
+EvStats ev_analyze_region(const std::vector<int>& argb, int w, int h,
+                          int x0, int y0, int rw, int rh,
+                          const std::vector<float>& luma) {
+    EvStats s;
+    if (rw <= 0 || rh <= 0) return s;
+    double sum = 0.0;
+    double sum_r = 0.0, sum_g = 0.0, sum_b = 0.0;
+    double sum_rg = 0.0, sum_yb = 0.0, sum_rg2 = 0.0, sum_yb2 = 0.0;
+    double sum_sat = 0.0;
+    uint32_t bins[4096] = {0};
+    int line_rows = 0;
+    for (int y = y0; y < y0 + rh; ++y) {
+        int row_edges = 0;
+        for (int x = x0; x < x0 + rw; ++x) {
+            const int idx = y * w + x;
+            const int c = argb[idx];
+            const int r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, b = c & 0xFF;
+            const float l = luma[idx];
+            sum += l;
+            sum_r += r; sum_g += g; sum_b += b;
+            const double rg = static_cast<double>(r) - g;
+            const double yb = 0.5 * (r + g) - b;
+            sum_rg += rg; sum_yb += yb;
+            sum_rg2 += rg * rg; sum_yb2 += yb * yb;
+            const int mx = std::max(r, std::max(g, b));
+            const int mn = std::min(r, std::min(g, b));
+            sum_sat += (mx <= 0) ? 0.0 : (static_cast<double>(mx - mn) / mx);
+            bins[((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4)]++;
+
+            float gx = 0.0f, gy = 0.0f;
+            if (x > 0 && x + 1 < w && y > 0 && y + 1 < h) {
+                gx = -luma[(y - 1) * w + x - 1] - 2.0f * luma[y * w + x - 1] - luma[(y + 1) * w + x - 1]
+                     + luma[(y - 1) * w + x + 1] + 2.0f * luma[y * w + x + 1] + luma[(y + 1) * w + x + 1];
+                gy = -luma[(y - 1) * w + x - 1] - 2.0f * luma[(y - 1) * w + x] - luma[(y - 1) * w + x + 1]
+                     + luma[(y + 1) * w + x - 1] + 2.0f * luma[(y + 1) * w + x] + luma[(y + 1) * w + x + 1];
+                if (std::sqrt(gx * gx + gy * gy) > 0.30f) {
+                    ++s.edge_pixels;
+                    ++row_edges;
+                }
+                if (std::fabs(gy) > 0.45f && std::fabs(gx) < 0.25f) ++row_edges;
+            }
+        }
+        if (row_edges > (rw / 2)) ++line_rows;
+    }
+    const double n = static_cast<double>(rw) * rh;
+    s.mean = static_cast<float>(sum / n);
+    s.sat_mean = static_cast<float>(sum_sat / n);
+    const double mean_rg = sum_rg / n, mean_yb = sum_yb / n;
+    const double var_rg = std::max(0.0, sum_rg2 / n - mean_rg * mean_rg);
+    const double var_yb = std::max(0.0, sum_yb2 / n - mean_yb * mean_yb);
+    const double colorful = std::sqrt(var_rg + var_yb) + 0.3 * std::sqrt(mean_rg * mean_rg + mean_yb * mean_yb);
+    s.colorfulness = static_cast<float>(std::min(1.0, colorful / 180.0));
+    s.edge_density = static_cast<float>(static_cast<double>(s.edge_pixels) / n);
+    s.line_hint = static_cast<float>(line_rows) / static_cast<float>(rh);
+
+    uint32_t best = 0, best_count = 0;
+    for (uint32_t i = 0; i < 4096; ++i) {
+        if (bins[i] > best_count) { best_count = bins[i]; best = i; }
+    }
+    const int rr = static_cast<int>(((best >> 8) & 0xF) * 17);
+    const int gg = static_cast<int>(((best >> 4) & 0xF) * 17);
+    const int bb = static_cast<int>((best & 0xF) * 17);
+    s.dominant = 0xFF000000u | (static_cast<uint32_t>(rr) << 16) |
+                 (static_cast<uint32_t>(gg) << 8) | static_cast<uint32_t>(bb);
+    s.dominant_share = static_cast<float>(static_cast<double>(best_count) / n);
+
+    double var = 0.0;
+    for (int y = y0; y < y0 + rh; ++y) {
+        for (int x = x0; x < x0 + rw; ++x) {
+            const double d = luma[y * w + x] - s.mean;
+            var += d * d;
+        }
+    }
+    s.contrast = static_cast<float>(std::sqrt(var / n));
+    return s;
+}
+
+std::string ev_hex(uint32_t argb) {
+    char buf[8];
+    std::snprintf(buf, sizeof(buf), "#%02x%02x%02x",
+                  (argb >> 16) & 0xFF, (argb >> 8) & 0xFF, argb & 0xFF);
+    return std::string(buf);
+}
+
+}  // namespace
+
+JNIEXPORT jstring JNICALL
+Java_com_exynova_lab_ExyNovaNative_nativeAnalyzeImageArgbJson(
+        JNIEnv* env, jclass /*clazz*/, jintArray argb_j, jint w, jint h,
+        jint tap_x, jint tap_y) {
+    if (argb_j == nullptr || w <= 0 || h <= 0) {
+        return env->NewStringUTF("{\"ok\":false,\"error\":\"empty image\"}");
+    }
+    const jsize len = env->GetArrayLength(argb_j);
+    if (len < static_cast<jsize>(w) * h) {
+        return env->NewStringUTF("{\"ok\":false,\"error\":\"pixel buffer shorter than width*height\"}");
+    }
+    std::vector<int> argb(static_cast<size_t>(w) * h);
+    env->GetIntArrayRegion(argb_j, 0, static_cast<jsize>(argb.size()), argb.data());
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return env->NewStringUTF("{\"ok\":false,\"error\":\"pixel read failed\"}");
+    }
+
+    std::vector<float> luma(argb.size());
+    for (size_t i = 0; i < argb.size(); ++i) luma[i] = ev_luma(argb[i]);
+
+    const EvStats all = ev_analyze_region(argb, w, h, 0, 0, w, h, luma);
+
+    // Saliency: deviation from the global mean plus local edge weight.
+    double weight_sum = 0.0, cx = 0.0, cy = 0.0;
+    int min_x = w, min_y = h, max_x = -1, max_y = -1;
+    std::vector<float> weight(argb.size(), 0.0f);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const int idx = y * w + x;
+            float gx = 0.0f, gy = 0.0f;
+            if (x > 0 && x + 1 < w && y > 0 && y + 1 < h) {
+                gx = -luma[(y - 1) * w + x - 1] + luma[(y - 1) * w + x + 1]
+                     - 2.0f * luma[y * w + x - 1] + 2.0f * luma[y * w + x + 1]
+                     - luma[(y + 1) * w + x - 1] + luma[(y + 1) * w + x + 1];
+                gy = -luma[(y - 1) * w + x - 1] - 2.0f * luma[(y - 1) * w + x] - luma[(y - 1) * w + x + 1]
+                     + luma[(y + 1) * w + x - 1] + 2.0f * luma[(y + 1) * w + x] + luma[(y + 1) * w + x + 1];
+            }
+            const float e = std::sqrt(gx * gx + gy * gy);
+            const float v = std::fabs(luma[idx] - all.mean) + e;
+            weight[idx] = v;
+            weight_sum += v;
+            cx += v * x;
+            cy += v * y;
+        }
+    }
+    if (weight_sum > 0.0) { cx /= weight_sum; cy /= weight_sum; }
+    const double mean_w = weight_sum / static_cast<double>(argb.size());
+    const double thresh = mean_w * 1.8;
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            if (weight[y * w + x] >= thresh) {
+                min_x = std::min(min_x, x); max_x = std::max(max_x, x);
+                min_y = std::min(min_y, y); max_y = std::max(max_y, y);
+            }
+        }
+    }
+    if (max_x < min_x) { min_x = 0; min_y = 0; max_x = w - 1; max_y = h - 1; }
+
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(4);
+    oss << "{\"ok\":true,\"schema\":\"exynova.vision.evidence.v1\""
+        << ",\"width\":" << w << ",\"height\":" << h
+        << ",\"measured\":{\"brightness\":" << all.mean
+        << ",\"contrast\":" << all.contrast
+        << ",\"colorfulness\":" << all.colorfulness
+        << ",\"saturation\":" << all.sat_mean
+        << ",\"edge_density\":" << all.edge_density
+        << ",\"line_structure_hint\":" << all.line_hint
+        << ",\"dominant_color\":\"" << ev_hex(all.dominant) << "\""
+        << ",\"dominant_share\":" << all.dominant_share
+        << ",\"tone\":\"" << (all.mean < 0.32f ? "dark" : (all.mean > 0.68f ? "bright" : "mid")) << "\""
+        << ",\"detail\":\"" << (all.edge_density > 0.22f ? "high" : (all.edge_density > 0.08f ? "medium" : "low")) << "\"}";
+
+    oss << ",\"palette\":[";
+    {
+        uint32_t bins[4096] = {0};
+        for (int c : argb) {
+            bins[(((c >> 16) & 0xFF) >> 4) << 8 | (((c >> 8) & 0xFF) >> 4) << 4 | ((c & 0xFF) >> 4)]++;
+        }
+        for (int k = 0; k < 5; ++k) {
+            uint32_t best = 0, best_count = 0;
+            for (uint32_t i = 0; i < 4096; ++i) {
+                if (bins[i] > best_count) { best_count = bins[i]; best = i; }
+            }
+            if (best_count == 0) break;
+            bins[best] = 0;
+            const uint32_t col = 0xFF000000u | (static_cast<uint32_t>(((best >> 8) & 0xF) * 17) << 16)
+                               | (static_cast<uint32_t>(((best >> 4) & 0xF) * 17) << 8)
+                               | static_cast<uint32_t>((best & 0xF) * 17);
+            if (k > 0) oss << ",";
+            oss << "{\"hex\":\"" << ev_hex(col) << "\",\"share\":"
+                << (static_cast<double>(best_count) / static_cast<double>(argb.size())) << "}";
+        }
+    }
+    oss << "]";
+
+    oss << ",\"grid4x4\":[";
+    for (int gy = 0; gy < 4; ++gy) {
+        for (int gx = 0; gx < 4; ++gx) {
+            if (gy > 0 || gx > 0) oss << ",";
+            const int rw = std::max(1, w / 4), rh = std::max(1, h / 4);
+            int x0 = std::min(w - 1, gx * rw), y0 = std::min(h - 1, gy * rh);
+            const EvStats g = ev_analyze_region(argb, w, h, x0, y0,
+                                                std::min(rw, w - x0), std::min(rh, h - y0), luma);
+            oss << "{\"row\":" << gy << ",\"col\":" << gx << ",\"brightness\":" << g.mean
+                << ",\"edges\":" << g.edge_density << "}";
+        }
+    }
+    oss << "]";
+
+    oss << ",\"saliency\":{\"cx\":" << (cx / static_cast<double>(std::max(1, w)))
+        << ",\"cy\":" << (cy / static_cast<double>(std::max(1, h)))
+        << ",\"bbox\":[" << min_x << "," << min_y << "," << max_x << "," << max_y << "]}";
+
+    std::string tap_line = "keine Tippregion gemessen";
+    if (tap_x >= 0 && tap_y >= 0 && tap_x < w && tap_y < h) {
+        const int box = std::max(16, static_cast<int>(std::min(w, h) * 0.26));
+        const int x0 = std::max(0, std::min(w - box, tap_x - box / 2));
+        const int y0 = std::max(0, std::min(h - box, tap_y - box / 2));
+        const EvStats t = ev_analyze_region(argb, w, h, x0, y0, box, box, luma);
+        oss << ",\"tap\":{\"x\":" << tap_x << ",\"y\":" << tap_y
+            << ",\"norm_x\":" << (static_cast<double>(tap_x) / w)
+            << ",\"norm_y\":" << (static_cast<double>(tap_y) / h)
+            << ",\"box\":[" << x0 << "," << y0 << "," << (x0 + box) << "," << (y0 + box) << "]"
+            << ",\"brightness\":" << t.mean
+            << ",\"contrast\":" << t.contrast
+            << ",\"edges\":" << t.edge_density
+            << ",\"dominant_color\":\"" << ev_hex(t.dominant) << "\""
+            << ",\"dominant_share\":" << t.dominant_share
+            << ",\"detail\":\"" << (t.edge_density > 0.22f ? "high" : (t.edge_density > 0.08f ? "medium" : "low")) << "\"}";
+        char buf[512];
+        std::snprintf(buf, sizeof(buf),
+                      "Tippregion bei (%d,%d), normiert (%.2f, %.2f): Helligkeit %.2f, Kantendichte %.2f, dominante Farbe %s (%.0f%%).",
+                      tap_x, tap_y, static_cast<double>(tap_x) / w, static_cast<double>(tap_y) / h,
+                      t.mean, t.edge_density, ev_hex(t.dominant).c_str(), t.dominant_share * 100.0);
+        tap_line = buf;
+    } else {
+        oss << ",\"tap\":null";
+    }
+
+    char summary[768];
+    std::snprintf(summary, sizeof(summary),
+                  "Gemessene Bildfakten fuer %dx%d (keine semantische Erkennung): Helligkeit %.2f (%s), Kontrast %.2f, Farbigkeit %.2f, Kantendichte %.2f (%s Detail), Linienstruktur-Hinweis %.2f, dominante Farbe %s (%.0f%%). %s",
+                  w, h, all.mean, (all.mean < 0.32f ? "dunkel" : (all.mean > 0.68f ? "hell" : "mittig")),
+                  all.contrast, all.colorfulness, all.edge_density,
+                  (all.edge_density > 0.22f ? "hohes" : (all.edge_density > 0.08f ? "mittleres" : "niedriges")),
+                  all.line_hint, ev_hex(all.dominant).c_str(), all.dominant_share * 100.0, tap_line.c_str());
+
+    oss << ",\"evidence_prompt\":\"" << json_escape(summary) << "\""
+        << ",\"slots\":{\"detector\":\"unavailable\",\"ocr\":\"unavailable\",\"caption\":\"unavailable\"}"
+        << ",\"slots_reason\":\"Kein Detektor-/OCR-/Caption-ONNX-Modell in diesem Build; Werte sind gemessen, Semantik ist nicht abgeleitet.\""
+        << ",\"procedural\":false}";
+    oss << "}";
+    return env->NewStringUTF(oss.str().c_str());
+}
+
+namespace {
+
+inline float art_hash01(int a, int b, uint32_t seed) {
+    return static_cast<float>(ev_hash32(static_cast<uint32_t>(a) * 374761393u +
+                                        static_cast<uint32_t>(b) * 668265263u + seed) & 0xFFFFFFu) / 16777215.0f;
+}
+
+inline float art_vnoise(float x, float y, uint32_t seed) {
+    const int xi = static_cast<int>(std::floor(x));
+    const int yi = static_cast<int>(std::floor(y));
+    const float xf = x - static_cast<float>(xi);
+    const float yf = y - static_cast<float>(yi);
+    const float u = xf * xf * (3.0f - 2.0f * xf);
+    const float v = yf * yf * (3.0f - 2.0f * yf);
+    const float a = art_hash01(xi, yi, seed);
+    const float b = art_hash01(xi + 1, yi, seed);
+    const float c = art_hash01(xi, yi + 1, seed);
+    const float d = art_hash01(xi + 1, yi + 1, seed);
+    return (a * (1.0f - u) + b * u) * (1.0f - v) + (c * (1.0f - u) + d * u) * v;
+}
+
+inline float art_fbm(float x, float y, uint32_t seed, int octaves) {
+    float sum = 0.0f, amp = 0.5f;
+    for (int i = 0; i < octaves; ++i) {
+        sum += amp * art_vnoise(x, y, seed + static_cast<uint32_t>(i) * 1013u);
+        x = x * 2.03f + 11.7f;
+        y = y * 2.01f - 7.3f;
+        amp *= 0.5f;
+    }
+    return sum;
+}
+
+inline float art_clamp01(float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
+
+inline void art_palette(int style, uint32_t seed, float out[6][3]) {
+    const float hue_shift = static_cast<float>(ev_hash32(seed) & 0xFFu) / 255.0f * 0.12f;
+    switch (style % 4) {
+        case 0:  // aurora
+            out[0][0] = 0.02f; out[0][1] = 0.04f; out[0][2] = 0.09f;
+            out[1][0] = 0.04f + hue_shift; out[1][1] = 0.22f; out[1][2] = 0.33f;
+            out[2][0] = 0.07f; out[2][1] = 0.62f; out[2][2] = 0.48f;
+            out[3][0] = 0.30f; out[3][1] = 0.95f; out[3][2] = 0.72f;
+            out[4][0] = 0.55f; out[4][1] = 0.36f; out[4][2] = 0.82f;
+            out[5][0] = 0.95f; out[5][1] = 0.98f; out[5][2] = 1.00f;
+            break;
+        case 1:  // ember
+            out[0][0] = 0.07f; out[0][1] = 0.02f; out[0][2] = 0.02f;
+            out[1][0] = 0.30f; out[1][1] = 0.05f; out[1][2] = 0.04f;
+            out[2][0] = 0.72f; out[2][1] = 0.18f; out[2][2] = 0.05f;
+            out[3][0] = 0.98f; out[3][1] = 0.52f; out[3][2] = 0.12f;
+            out[4][0] = 1.00f; out[4][1] = 0.83f; out[4][2] = 0.38f;
+            out[5][0] = 1.00f; out[5][1] = 0.97f; out[5][2] = 0.90f;
+            break;
+        case 2:  // ocean
+            out[0][0] = 0.01f; out[0][1] = 0.03f; out[0][2] = 0.08f;
+            out[1][0] = 0.02f; out[1][1] = 0.10f; out[1][2] = 0.28f;
+            out[2][0] = 0.04f; out[2][1] = 0.32f; out[2][2] = 0.55f;
+            out[3][0] = 0.13f; out[3][1] = 0.68f; out[3][2] = 0.78f;
+            out[4][0] = 0.55f; out[4][1] = 0.92f; out[4][2] = 0.90f;
+            out[5][0] = 0.95f; out[5][1] = 0.99f; out[5][2] = 1.00f;
+            break;
+        default:  // mono
+            out[0][0] = 0.03f; out[0][1] = 0.03f; out[0][2] = 0.035f;
+            out[1][0] = 0.14f; out[1][1] = 0.145f; out[1][2] = 0.15f;
+            out[2][0] = 0.34f; out[2][1] = 0.35f; out[2][2] = 0.36f;
+            out[3][0] = 0.62f; out[3][1] = 0.63f; out[3][2] = 0.64f;
+            out[4][0] = 0.86f; out[4][1] = 0.87f; out[4][2] = 0.88f;
+            out[5][0] = 1.00f; out[5][1] = 1.00f; out[5][2] = 1.00f;
+            break;
+    }
+}
+
+inline void art_sample(const float pal[6][3], float t, float weight, float out[3]) {
+    const float pos = art_clamp01(t) * 5.0f;
+    const int i0 = std::min(4, static_cast<int>(pos));
+    const float f = pos - static_cast<float>(i0);
+    for (int c = 0; c < 3; ++c) {
+        out[c] = (pal[i0][c] * (1.0f - f) + pal[i0 + 1][c] * f) * weight;
+    }
+}
+
+}  // namespace
+
+JNIEXPORT void JNICALL
+Java_com_exynova_lab_ExyNovaNative_nativeGenerateArtFrame(
+        JNIEnv* env, jclass /*clazz*/, jintArray out_j, jint w, jint h,
+        jstring prompt_j, jint style, jfloat phase) {
+    if (out_j == nullptr || w <= 0 || h <= 0) return;
+    if (env->GetArrayLength(out_j) < static_cast<jsize>(w) * h) return;
+    std::string prompt;
+    if (prompt_j != nullptr) {
+        const char* raw = env->GetStringUTFChars(prompt_j, nullptr);
+        if (raw) { prompt = raw; env->ReleaseStringUTFChars(prompt_j, raw); }
+    }
+    uint32_t seed = 2166136261u;
+    for (unsigned char c : prompt) { seed ^= c; seed *= 16777619u; }
+    seed ^= static_cast<uint32_t>(style + 1) * 2654435761u;
+
+    float pal[6][3];
+    art_palette(style, seed, pal);
+    const uint32_t noise_seed = ev_hash32(seed ^ 0x9E3779B9u);
+    std::vector<int> pixels(static_cast<size_t>(w) * h);
+    const float aspect = static_cast<float>(w) / static_cast<float>(h);
+
+    for (int y = 0; y < h; ++y) {
+        const float v = static_cast<float>(y) / static_cast<float>(h - 1);
+        for (int x = 0; x < w; ++x) {
+            const float u = static_cast<float>(x) / static_cast<float>(w - 1);
+            const float ux = u * aspect;
+            const float warp = art_fbm(ux * 2.4f, v * 2.4f, noise_seed, 4);
+            const float flow = art_fbm(ux * 1.5f + warp * 1.8f + phase * 0.9f,
+                                       v * 1.5f - phase * 0.4f, noise_seed + 77u, 4);
+            float t = art_clamp01(0.10f + 0.62f * flow + 0.30f * (1.0f - v) + 0.18f * std::sinf(ux * 2.2f + warp * 5.0f + phase * 6.2831853f));
+            float col[3];
+            art_sample(pal, t, 1.0f, col);
+
+            // Aurora curtains: bright ribbons that drift with the phase.
+            const float ribbon = std::expf(-std::pow((v - (0.28f + 0.16f * std::sinf(ux * 3.1f + phase * 6.2831853f) + 0.07f * warp)) * 7.0f, 2.0f));
+            const float band = ribbon * (0.30f + 0.70f * flow);
+            col[1] += band * 0.42f;
+            col[2] += band * 0.24f;
+
+            // Soft horizon ridges, parallaxed by the phase for animation.
+            const float ridge = 0.70f + 0.05f * std::sinf(ux * 5.3f + phase * 1.7f)
+                              + 0.06f * art_fbm(ux * 1.8f + phase * 0.2f, 3.0f, noise_seed + 19u, 3);
+            if (v > ridge) {
+                const float depth = art_clamp01((v - ridge) / std::max(0.05f, 1.0f - ridge));
+                const float shade = 0.10f + 0.30f * depth;
+                col[0] = shade * 0.85f; col[1] = shade * 0.95f; col[2] = shade * 1.05f;
+            }
+
+            // Deterministic stars in fixed cells.
+            const int cx = x / 24, cy = y / 24;
+            const float sx = art_hash01(cx, cy, seed + 5u);
+            const float sy = art_hash01(cx, cy, seed + 9u);
+            const float px = (static_cast<float>(cx) + sx) * 24.0f;
+            const float py = (static_cast<float>(cy) + sy) * 24.0f;
+            const float d2 = (static_cast<float>(x) - px) * (static_cast<float>(x) - px) +
+                             (static_cast<float>(y) - py) * (static_cast<float>(y) - py);
+            if (v < ridge - 0.05f && d2 < 2.2f) {
+                const float brightness = 0.35f + 0.65f * art_hash01(cx, cy, seed + 23u);
+                col[0] += brightness * 0.5f; col[1] += brightness * 0.6f; col[2] += brightness * 0.75f;
+            }
+
+            const float dx = u - 0.5f, dy = v - 0.5f;
+            const float vign = 1.0f - 0.55f * (dx * dx * 1.1f + dy * dy);
+            const float dither = (static_cast<float>(ev_hash32(static_cast<uint32_t>(y * w + x) ^ seed) & 0xFFu) / 255.0f - 0.5f) * (1.6f / 255.0f);
+            const int r = std::max(0, std::min(255, static_cast<int>((col[0] * vign + dither) * 255.0f)));
+            const int g = std::max(0, std::min(255, static_cast<int>((col[1] * vign + dither) * 255.0f)));
+            const int b = std::max(0, std::min(255, static_cast<int>((col[2] * vign + dither) * 255.0f)));
+            pixels[static_cast<size_t>(y) * w + x] = static_cast<int>(0xFF000000u | (static_cast<uint32_t>(r) << 16)
+                                                    | (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(b));
+        }
+    }
+    env->SetIntArrayRegion(out_j, 0, static_cast<jsize>(pixels.size()), pixels.data());
 }
 
 } // extern "C"

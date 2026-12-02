@@ -197,7 +197,8 @@ HybridExecReport run_heterogeneous_overlap(npu::EnnNpuBackend* enn,
                                            const std::string& prompt,
                                            uint32_t max_tokens,
                                            const std::string& npu_source,
-                                           bool measure_sequential_baseline) {
+                                           bool measure_sequential_baseline,
+                                           bool enable_cpu_gpu_coop) {
     HybridExecReport rep;
     rep.npu_source = npu_source.empty() ? "none" : npu_source;
 
@@ -268,6 +269,14 @@ HybridExecReport run_heterogeneous_overlap(npu::EnnNpuBackend* enn,
         return true;
     };
 
+    const bool prev_coop = llm->cpu_gpu_coop();
+    struct CoopGuard {
+        llm::LlmEngine* eng;
+        bool prev;
+        ~CoopGuard() { eng->set_cpu_gpu_coop(prev); }
+    } coop_guard{llm, prev_coop};
+    llm->set_cpu_gpu_coop(enable_cpu_gpu_coop);
+
     double seq_ms = 0.0;
     double overlap_ms = 0.0;
     double speedup = 0.0;
@@ -289,6 +298,10 @@ HybridExecReport run_heterogeneous_overlap(npu::EnnNpuBackend* enn,
     rep.ok = true;
     rep.npu_executed = true;
     rep.used_vulkan_gpu = gpu_res.used_vulkan_gpu;
+    rep.cpu_gpu_coop_used = enable_cpu_gpu_coop && (llm->last_coop_split_count() > 0u);
+    rep.cpu_coop_ms = llm->last_coop_cpu_ms();
+    rep.gpu_coop_ms = llm->last_coop_gpu_ms();
+    rep.coop_splits = llm->last_coop_split_count();
     rep.npu_exec_ms = npu_exec_ms;
     rep.npu_output_fnv1a = npu_out.empty() ? 0ULL : fnv1a_64(npu_out.data(), npu_out.size());
     for (uint8_t b : npu_out) {
