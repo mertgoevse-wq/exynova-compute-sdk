@@ -116,6 +116,37 @@ class OnnxExecTest(unittest.TestCase):
         padded = execute_onnx(model, {"x": np.ones((1, 1, 2, 2), dtype=np.float32)})
         self.assertAlmostEqual(float(padded["y"][0, 0, 0, 0]), 0.25, places=6)
 
+    def test_maxpool_ceil_mode_covers_the_last_window(self) -> None:
+        raw = encode_model(
+            "ceil",
+            [encode_node("MaxPool", ["x"], ["y"], attrs=None)],
+            [],
+            [encode_value_info("x", [1, 1, 3, 3])],
+            [encode_value_info("y", [1, 1, 2, 2])],
+        )
+        model = read_onnx(raw)
+        model.nodes[0].attrs.update({"kernel_shape": [2, 2], "strides": [2, 2], "ceil_mode": 1})
+        x = np.arange(1, 10, dtype=np.float32).reshape(1, 1, 3, 3)
+        out = execute_onnx(model, {"x": x})
+        self.assertEqual(out["y"].shape, (1, 1, 2, 2))
+        np.testing.assert_allclose(out["y"].reshape(2, 2), [[5.0, 6.0], [8.0, 9.0]])
+        self.assertEqual(out["y"].dtype, np.float32)
+
+    def test_softmax_opset12_flattens_trailing_dims(self) -> None:
+        raw = encode_model(
+            "softmax_rank4",
+            [encode_node("Softmax", ["x"], ["y"], attrs=None)],
+            [],
+            [encode_value_info("x", [1, 2, 3, 4])],
+            [encode_value_info("y", [1, 2, 3, 4])],
+        )
+        model = read_onnx(raw)
+        model.opset = {"": 12}
+        x = np.zeros((1, 2, 3, 4), dtype=np.float32)
+        out = execute_onnx(model, {"x": x})
+        # opset <= 12: one flat distribution over all 24 elements from axis 1 on.
+        self.assertAlmostEqual(float(out["y"].sum()), 1.0, places=5)
+
     def test_softmax_default_axis_follows_opset(self) -> None:
         raw = encode_model(
             "softmax_opset",

@@ -50,9 +50,13 @@ def _pads(node: OnnxNode, spatial: int) -> tuple[list[int], list[int]]:
     return [0] * spatial, [0] * spatial
 
 
-def _window_out(size: int, kernel: int, stride: int, dilation: int, pad0: int, pad1: int) -> int:
+def _window_out(size: int, kernel: int, stride: int, dilation: int, pad0: int, pad1: int,
+                ceil_mode: bool = False) -> int:
     effective = dilation * (kernel - 1) + 1
-    return (size + pad0 + pad1 - effective) // stride + 1
+    span = size + pad0 + pad1 - effective
+    if ceil_mode:
+        return -(-span // stride) + 1
+    return span // stride + 1
 
 
 def _is_same_pad(node: OnnxNode) -> bool:
@@ -131,10 +135,16 @@ def _conv(node: OnnxNode, inputs: Sequence[Any], env: dict[str, np.ndarray]) -> 
 
 def _softmax_node(node: OnnxNode, inputs: Sequence[Any], env: dict[str, Any]) -> np.ndarray:
     x = _as_array(inputs[0], "Softmax")
+    opset = int(env.get("@opset", 13))
     axis = node.attrs.get("axis")
     if not isinstance(axis, int):
         # ONNX < 13 defaults to axis 1; 13+ defaults to the last axis.
-        axis = -1 if int(env.get("@opset", 13)) >= 13 else 1
+        axis = -1 if opset >= 13 else 1
+    if opset < 13:
+        # ONNX <= 12 coerces to 2-D: softmax over all dims from `axis` onward.
+        axis = axis + x.ndim if axis < 0 else axis
+        flat = x.reshape(int(np.prod(x.shape[:axis])), -1)
+        return _softmax(flat, 1).reshape(x.shape)
     return _softmax(x, axis)
 
 
@@ -150,8 +160,17 @@ def _pool(node: OnnxNode, x: np.ndarray, mode: str) -> np.ndarray:
     if len(pads) != 4:
         pads = [0, 0, 0, 0]
     n, c, h, w = x.shape
-    out_h = _window_out(h, kernel[0], stride[0], dilation[0], pads[0], pads[2])
-    out_w = _window_out(w, kernel[1], stride[1], dilation[1], pads[1], pads[3])
+    ceil_mode = bool(node.attr_int("ceil_mode", 0))
+    out_h = _window_out(h, kernel[0], stride[0], dilation[0], pads[0], pads[2], ceil_mode)
+    out_w = _window_out(w, kernel[1], stride[1], dilation[1], pads[1], pads[3], ceil_mode)
+    if ceil_mode:
+        # The last window may extend past the padded input; pad the tail so the
+        # ceil-mode window has full kernel extent instead of a short slice.
+        extra_h = max(0, (out_h - 1) * stride[0] + dilation[0] * (kernel[0] - 1) + 1
+                      - (h + pads[0] + pads[2]))
+        extra_w = max(0, (out_w - 1) * stride[1] + dilation[1] * (kernel[1] - 1) + 1
+                      - (w + pads[1] + pads[3]))
+        pads = [pads[0], pads[1], pads[2] + extra_h, pads[3] + extra_w]
     fill = -np.inf if mode == "max" else 0.0
     padded = np.pad(x, ((0, 0), (0, 0), (pads[0], pads[2]), (pads[1], pads[3])),
                     mode="constant", constant_values=fill)
@@ -178,7 +197,7 @@ def _pool(node: OnnxNode, x: np.ndarray, mode: str) -> np.ndarray:
                 else:
                     denom = np.sum(mask[sl], axis=(2, 3))
                 out[:, :, oy, ox] = total / np.maximum(denom, 1.0)
-    return out
+    return out.astype(x.dtype, copy=False)
 
 
 def _gemm(node: OnnxNode, inputs: Sequence[Any]) -> np.ndarray:
