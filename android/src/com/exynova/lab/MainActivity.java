@@ -2763,7 +2763,18 @@ public class MainActivity extends Activity {
     }
 
     private void runOnnxTurboFromUi() {
-        runOnnxTurbo(resolveOnnxPlan(null), NNC_HUMANSEG, 10, "hybrid");
+        runOnnxTurbo(resolveOnnxTurboPlan(), NNC_HUMANSEG, 10, "hybrid");
+    }
+
+    // The turbo split needs a plan with a batch of at least two; the bench plan
+    // is batch 1, so the old default made the headline button return
+    // "hybrid needs a batch >= 2 plan". Prefer a batched plan when one exists.
+    private String resolveOnnxTurboPlan() {
+        for (String name : new String[]{"mnist-12-b8.exyndev", "mobilenetv2-7-b8.exyndev"}) {
+            File f = new File(extDir(), name);
+            if (f.isFile()) return f.getAbsolutePath();
+        }
+        return resolveOnnxPlan(null);
     }
 
     private void writeEvidence(String name, String json) {

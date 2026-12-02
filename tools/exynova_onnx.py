@@ -205,6 +205,8 @@ def cmd_device(args: argparse.Namespace) -> int:
         print(f"  nodes={p['nodes']} ops={','.join(p['ops'])} folded_batchnorm={p['folded_batchnorm']}")
         print(f"  input={p['inputs']} output={p['outputs']} weights={p['weight_bytes']:,} B")
         print(f"  verified vs numpy mirror: {report['verified']} argmax={report.get('output_argmax')}")
+        if report.get("verify_skipped"):
+            print(f"  verification skipped: {report['verify_skipped']}")
         print(f"  executor=runtime/onnx_runtime.cpp  npu_executable=False (BLK-05)")
     return 0
 

@@ -221,6 +221,13 @@ class ModelZooTests(unittest.TestCase):
         humanseg = next(entry for entry in models if entry["id"] == "humanseg-ex8845")
         self.assertFalse(humanseg["redistributable"])
 
+    def test_numpy_executor_table_matches_the_executor(self) -> None:
+        # Two hand-maintained tables describe the same truth; this is the test
+        # that keeps them from drifting silently.
+        from compiler.exynova_compile import onnx_exec, onnx_ops
+
+        self.assertEqual(set(onnx_ops.NUMPY_EXECUTOR_OPS), set(onnx_exec._OPS))
+
     def test_validator_catches_duplicates_and_gpl(self) -> None:
         models = [
             {"id": "a", "display_name": "a", "family": "f", "format": "onnx",
