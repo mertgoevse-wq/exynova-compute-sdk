@@ -2728,7 +2728,7 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         b1.rightMargin = dp(6);
         row.addView(bench, b1);
-        Button turbo = makeBtn("NPU + GPU parallel", C_CARD_ELEV);
+        Button turbo = makeBtn("Turbo: ONNX ∥ ENN", C_CARD_ELEV);
         turbo.setOnClickListener(v -> runOnnxTurboFromUi());
         row.addView(turbo, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
@@ -2804,6 +2804,13 @@ public class MainActivity extends Activity {
                         if (s > 0.0) sb.append(String.format(java.util.Locale.US, "  ·  %.2fx", s));
                     }
                     sb.append("\n");
+                    int gpuNodes = m.optInt("nodes_gpu", 0);
+                    int cpuNodes = m.optInt("nodes_cpu", 0);
+                    int fellBack = m.optJSONArray("fallbacks") == null ? 0 : m.optJSONArray("fallbacks").length();
+                    if (gpuNodes + cpuNodes > 0 && fellBack > 0) {
+                        sb.append("  GPU ").append(gpuNodes).append(" / CPU ").append(cpuNodes)
+                                .append(" (").append(fellBack).append(" ohne Vulkan-Pfad)\n");
+                    }
                 }
                 if (root.has("npu_note")) sb.append("NPU: ").append(root.optString("npu_note"));
             } else {

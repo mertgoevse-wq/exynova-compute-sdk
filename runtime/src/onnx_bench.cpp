@@ -50,7 +50,7 @@ std::vector<float> pattern_input(size_t count) {
     return v;
 }
 
-size_t plan_input_count(const Plan& plan) {
+size_t input_count_for(const Plan& plan) {
     for (const auto& t : plan.tensors()) {
         if (t.name == plan.inputs()[0]) return t.count();
     }
@@ -64,6 +64,10 @@ std::string hex64(uint64_t v) {
 }
 
 }  // namespace
+
+std::vector<float> plan_pattern_input(size_t count) { return pattern_input(count); }
+
+size_t plan_input_count(const Plan& plan) { return input_count_for(plan); }
 
 BenchModeResult bench_single_mode(const Plan& plan, const std::vector<float>& input, Mode mode,
                                   int iters, uint32_t threads) {
@@ -86,6 +90,7 @@ BenchModeResult bench_single_mode(const Plan& plan, const std::vector<float>& in
         if (i == 0) {
             r.nodes_gpu = res.nodes_gpu;
             r.nodes_cpu = res.nodes_cpu;
+            r.fallbacks = res.fallbacks;
             r.output_hash = res.output_fnv1a;
             size_t arg = 0;
             for (size_t k = 1; k < res.output.size(); ++k) {
@@ -182,7 +187,13 @@ std::string bench_report_json(const BenchReport& report) {
             << ",\"ips\":" << r.ips << ",\"nodes_gpu\":" << r.nodes_gpu
             << ",\"nodes_cpu\":" << r.nodes_cpu << ",\"argmax\":" << r.argmax
             << ",\"output_hash\":\"" << hex64(r.output_hash) << "\""
-            << ",\"checksum\":" << r.checksum;
+            << ",\"checksum\":" << r.checksum
+            << ",\"fallbacks\":[";
+        for (size_t f = 0; f < r.fallbacks.size(); ++f) {
+            if (f) oss << ",";
+            oss << "\"" << json_escape(r.fallbacks[f]) << "\"";
+        }
+        oss << "]";
         if (r.speedup_vs_scalar > 0.0) {
             oss << ",\"speedup_vs_scalar\":" << r.speedup_vs_scalar;
         }

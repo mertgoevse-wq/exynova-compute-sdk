@@ -23,6 +23,9 @@ struct BenchModeResult {
     double ips = 0.0;
     uint32_t nodes_gpu = 0;
     uint32_t nodes_cpu = 0;
+    // Every GPU node that had to run on the CPU, with the reason. The bench
+    // reports this instead of silently falling back.
+    std::vector<std::string> fallbacks;
     uint64_t output_hash = 0;
     int argmax = -1;
     float checksum = 0.0f;
@@ -43,6 +46,11 @@ struct BenchReport {
     std::string gpu_reason;
     std::vector<BenchModeResult> modes;
 };
+
+// The pattern input and the input element count every entry point uses, so the
+// CLI, the JNI bridge and bench_plan_file feed a plan identically.
+std::vector<float> plan_pattern_input(size_t count);
+size_t plan_input_count(const Plan& plan);
 
 // One mode, one input. The CLI uses this to honour --mode/--input; the shared
 // bench_plan_file wraps it with the standard pattern input and all modes.

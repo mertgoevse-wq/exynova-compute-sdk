@@ -1003,6 +1003,33 @@ struct ExecStats {
     std::vector<std::string> fallbacks;
 };
 
+const char* op_code_name(int32_t op) {
+    switch (op) {
+        case kOpConv: return "Conv";
+        case kOpAdd: return "Add";
+        case kOpRelu: return "Relu";
+        case kOpMaxPool: return "MaxPool";
+        case kOpReshape: return "Reshape";
+        case kOpMatMul: return "MatMul";
+        case kOpGemm: return "Gemm";
+        case kOpSoftmax: return "Softmax";
+        case kOpBatchNorm: return "BatchNormalization";
+        case kOpGlobalAveragePool: return "GlobalAveragePool";
+        case kOpAveragePool: return "AveragePool";
+        case kOpClip: return "Clip";
+        case kOpFlatten: return "Flatten";
+        case kOpIdentity: return "Identity";
+        case kOpMul: return "Mul";
+        case kOpSub: return "Sub";
+        case kOpDiv: return "Div";
+        case kOpSigmoid: return "Sigmoid";
+        case kOpTanh: return "Tanh";
+        case kOpTranspose: return "Transpose";
+        case kOpConcat: return "Concat";
+        default: return "op";
+    }
+}
+
 bool run_slice(const Plan& plan, const float* input, uint32_t slice, Mode mode,
                uint32_t threads, bool allow_gpu, ExecStats* stats,
                std::unordered_map<std::string, std::vector<float>>* output_store,
@@ -1318,6 +1345,13 @@ bool run_slice(const Plan& plan, const float* input, uint32_t slice, Mode mode,
             std::fprintf(stderr, "node %zu op=%d out=%s count=%zu ms=%.3f gpu=%d gpu_ms=%.3f\n", ni,
                          node.op, node.outputs[0].c_str(), out->count, elapsed, used_gpu ? 1 : 0,
                          used_gpu ? gpu_node_us / 1000.0 : 0.0);
+        }
+        if (!used_gpu && (mode == Mode::Gpu || mode == Mode::Hybrid)) {
+            // A GPU request must say which nodes ran on the CPU; the CLI and the
+            // app print this list instead of implying the whole graph was on GPU.
+            stats->fallbacks.push_back("node " + std::to_string(ni) + " " +
+                                       op_code_name(node.op) + " ran on CPU (" +
+                                       node.outputs[0] + ")");
         }
         stats->kernel_ms += elapsed;
         if (used_gpu) {

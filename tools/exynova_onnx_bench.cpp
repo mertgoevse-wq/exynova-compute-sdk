@@ -22,7 +22,7 @@ namespace {
 std::vector<float> make_input(size_t count, const std::string& kind) {
     std::vector<float> v(count, 0.0f);
     if (kind == "pattern") {
-        for (size_t i = 0; i < count; ++i) v[i] = (static_cast<float>(i % 17) - 8.0f) / 8.0f;
+        v = exynova::onnx::plan_pattern_input(count);
     } else if (kind != "zeros" && !kind.empty()) {
         std::ifstream in(kind, std::ios::binary | std::ios::ate);
         if (in) {
@@ -33,13 +33,6 @@ std::vector<float> make_input(size_t count, const std::string& kind) {
         }
     }
     return v;
-}
-
-size_t plan_input_count(const exynova::onnx::Plan& plan) {
-    for (const auto& t : plan.tensors()) {
-        if (t.name == plan.inputs()[0]) return t.count();
-    }
-    return 0;
 }
 
 bool mode_wanted(const std::string& requested, const std::string& candidate) {
@@ -87,7 +80,7 @@ int main(int argc, char** argv) {
     report.plan_sha256 = plan.source_sha256();
     report.gpu_available = exynova::onnx::gpu_available(&report.gpu_reason);
 
-    const std::vector<float> input = make_input(plan_input_count(plan), input_kind);
+    const std::vector<float> input = make_input(exynova::onnx::plan_input_count(plan), input_kind);
     const bool hybrid = report.batch >= 2 && report.gpu_available;
 
     struct Request {
@@ -147,6 +140,9 @@ int main(int argc, char** argv) {
                     static_cast<unsigned long long>(r.output_hash), r.argmax);
         if (r.speedup_vs_scalar > 0.0) {
             std::printf("          %.2fx vs scalar\n", r.speedup_vs_scalar);
+        }
+        for (const auto& fb : r.fallbacks) {
+            std::printf("          fallback: %s\n", fb.c_str());
         }
     }
     return 0;

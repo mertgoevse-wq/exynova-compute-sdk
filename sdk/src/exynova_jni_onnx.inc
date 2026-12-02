@@ -22,21 +22,6 @@ const char* onnx_mode_label(exynova::onnx::Mode mode) {
     return "unknown";
 }
 
-std::vector<float> onnx_pattern_input(size_t count) {
-    std::vector<float> v(count);
-    for (size_t i = 0; i < count; ++i) {
-        v[i] = (static_cast<float>(i % 17) - 8.0f) / 8.0f;
-    }
-    return v;
-}
-
-size_t plan_input_count(const exynova::onnx::Plan& plan) {
-    for (const auto& t : plan.tensors()) {
-        if (t.name == plan.inputs()[0]) return t.count();
-    }
-    return 0;
-}
-
 }  // namespace
 
 JNIEXPORT jstring JNICALL
@@ -81,7 +66,8 @@ Java_com_exynova_lab_ExyNovaNative_nativeRunOnnxTurboJson(JNIEnv* env, jclass /*
             << json_escape(plan_path.empty() ? std::string("empty plan path") : load_error) << "\"}";
         return env->NewStringUTF(oss.str().c_str());
     }
-    const std::vector<float> input = onnx_pattern_input(plan_input_count(plan));
+    const std::vector<float> input =
+        exynova::onnx::plan_pattern_input(exynova::onnx::plan_input_count(plan));
 
     exynova::onnx::Mode mode = exynova::onnx::Mode::Cpu;
     if (mode_name == "scalar") mode = exynova::onnx::Mode::Scalar;
@@ -89,8 +75,18 @@ Java_com_exynova_lab_ExyNovaNative_nativeRunOnnxTurboJson(JNIEnv* env, jclass /*
     else if (mode_name == "hybrid") mode = exynova::onnx::Mode::Hybrid;
     std::string gpu_reason;
     const bool gpu = exynova::onnx::gpu_available(&gpu_reason);
-    if (mode == exynova::onnx::Mode::Hybrid && (plan.batch() < 2 || !gpu)) mode = exynova::onnx::Mode::Cpu;
-    if (mode == exynova::onnx::Mode::Gpu && !gpu) mode = exynova::onnx::Mode::Cpu;
+    // No silent downgrade: a requested GPU/hybrid run that cannot be honoured
+    // is reported as an error, so the app can never show a CPU number under a
+    // GPU label.
+    std::string mode_error;
+    if (mode == exynova::onnx::Mode::Hybrid && (plan.batch() < 2 || !gpu)) {
+        mode_error = plan.batch() < 2 ? "hybrid needs a batch >= 2 plan" : gpu_reason;
+    }
+    if (mode == exynova::onnx::Mode::Gpu && !gpu) mode_error = gpu_reason;
+    if (!mode_error.empty()) {
+        oss << "{\"ok\":false,\"error\":\"" << json_escape(mode_error) << "\"}";
+        return env->NewStringUTF(oss.str().c_str());
+    }
 
     exynova::onnx::RunOptions opt;
     opt.mode = mode;
