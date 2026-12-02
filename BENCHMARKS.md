@@ -120,7 +120,7 @@ Gemessen mit `exynova_onnx_bench` und identisch in der App über `nativeRunOnnxB
 | MobileNetV2 b1 | GPU | 344,09 | 322,4–350,8 | 0,37× |
 
 Turbo (ONNX-Plan + Samsung-ENN parallel): 105,6 ms sequenziell → 69,1 ms parallel,
-**1,53×** (Median aus 3 Läufen). Die GPU verliert bei Batch 1 an per-Dispatch-
+**1,44×** (Median aus 3 Läufen, 1,42–1,53×). Die GPU verliert bei Batch 1 an per-Dispatch-
 Submit-Latenz (1,5–5 ms pro Knoten); der device-residente Graph senkte MobileNet
 GPU von 335 auf 220 ms (einzelne Bestmarke), im Median bleiben 344 ms. Ein 2×-Nachweis
 für MobileNet b1 ist mit diesem Shader, dieser Batch-Größe und diesem Gerät nicht

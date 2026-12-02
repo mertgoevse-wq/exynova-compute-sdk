@@ -137,9 +137,9 @@ adb shell am start -n com.exynova.lab/.MainActivity \
   CPU 1,02–1,35× gegenüber scalar; GPU liegt bei 0,41×. Die Behauptung „mindestens
   doppelt“ ist mit diesem Modell, dieser Batch-Größe und diesen Kernen nicht belegbar.
 - **Turbo-Decke:** Für zwei ungleich lange Beine ist der maximale Speedup
-  `1 + min/max`. Bei 31 ms ONNX und 66 ms ENN sind das 1,47× theoretisch, 1,53×
-  gemessen (ENN läuft während der ONNX-Phase bereits). Mehr geht nur, wenn beide
-  Beine gleich lang sind oder ein Bein schneller wird.
+  `1 + min/max`. Bei 31 ms ONNX und 66 ms ENN sind das 1,47× theoretisch, im
+  Median 1,44× gemessen (Einzelbestmarke 1,53×). Mehr geht nur, wenn beide Beine
+  gleich lang sind oder ein Bein schneller wird.
 - **GPU-Hash:** Der Graph-Pfad liefert für MNIST und MobileNet denselben Hash wie
   scalar/CPU (bit-identisch). Der partielle Readback ist deaktiviert, bis die
   Aliasing-Fälle sauber aufgelöst sind.
