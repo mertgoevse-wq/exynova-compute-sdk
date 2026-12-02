@@ -2337,15 +2337,12 @@ bool VulkanComputeBackend::graph_begin(std::string* err) {
         return false;
     }
     // Activation buffers of the previous graph are not valid for this one.
-    for (auto it = d.graph_buffers.begin(); it != d.graph_buffers.end();) {
-        if (!it->second.constant) {
-            d.keep_spare(it->second.buf);
-            it = d.graph_buffers.erase(it);
-        } else {
-            it->second.written = false;
-            ++it;
-        }
-    }
+    // Keep the activation buffers alive until the next graph_begin. A branched
+    // plan may flush to the CPU, let a CPU node run, and then resume on the GPU
+    // using a tensor produced earlier on the device. Recycling here would erase
+    // that device copy, and the resume would re-upload a stale host copy.
+    // graph_begin recycles them into the spare pool for the next inference.
+    for (auto& kv : d.graph_buffers) kv.second.written = false;
     d.graph_allocs = 0;
     d.graph_record_ms = 0.0;
     d.graph_readback_ms = 0.0;

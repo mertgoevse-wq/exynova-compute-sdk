@@ -1100,9 +1100,11 @@ bool run_slice(const Plan& plan, const float* input, uint32_t slice, Mode mode,
     // would compute the rest of the graph from stale host tensors, which is a
     // silent wrong answer, so a graph_end failure aborts the run instead.
     std::string graph_fatal;
-    // graph_end copies every written tensor back: a partial readback by
-    // consumer set returned stale host data for aliased views, and a stale
-    // activation is a silent wrong answer.
+    // graph_end copies back only the tensors the caller lists: the inputs of
+    // the CPU node that runs next (or the plan outputs at the end of the run).
+    // Every tensor owns its buffer, so there are no offset aliases; passing a
+    // wrong set would leave a stale host activation, which is a silent wrong
+    // answer, so the lists are built from the plan's own pointers.
     auto graph_flush = [&](const std::vector<const void*>* needed = nullptr) {
         if (!graph_open) return;
         graph_open = false;

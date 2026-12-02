@@ -107,8 +107,10 @@ Die Tabelle nutzt die neuesten 32-Token-Läufe; frühere Werte (0.5B 4,65–5,10
 
 ## 5. ONNX auf dem Gerät (A56, 2026-12-02)
 
-Gemessen mit `exynova_onnx_bench` und identisch in der App über `nativeRunOnnxBenchJson`
-(siehe [`docs/ONNX_DEVICE.md`](docs/ONNX_DEVICE.md) für Aufbau, Grenzen und Repro-Befehle):
+Gemessen mit `exynova_onnx_bench`; die App ruft denselben Pfad über
+`nativeRunOnnxBenchJson` auf. Die Reproduktion in der installierten App auf dem
+Gerät steht noch aus (USB-Verbindung nach der CLI-Messung verloren); siehe
+[`docs/ONNX_DEVICE.md`](docs/ONNX_DEVICE.md) für Aufbau, Grenzen und Repro-Befehle:
 
 | Modell | Modus | Median ms | min–max | vs. scalar |
 |---|---|---:|---:|---:|

@@ -37,7 +37,7 @@ MaxPool/AveragePool (inkl. `ceil_mode`), elementweise Ops mit Broadcast, Softmax
 (opset-13-Semantik, Achse), BatchNorm, GlobalAveragePool, Transpose und Concat.
 Ausgaben werden als FNV-1a-Hash plus Argmax zurückgegeben.
 
-## 3. Gemessene Werte (A56, 2026-12-02, Median aus 5 Läufen)
+## 3. Gemessene Werte (A56, 2026-12-02, Median aus 5 Iterationen je Modus)
 
 Befehl: `exynova_onnx_bench <plan> --iters N --json`, identisch in der App über
 `nativeRunOnnxBenchJson` (gleiche Hashes je Modus).
@@ -69,9 +69,13 @@ scalar und CPU.
 
 Der Sprung von 161,35 auf 103,34 ms kommt aus drei Änderungen, jede auf dem
 Gerät gemessen: Wiederverwendung der ~100 Aktivierungs-Buffer statt
-`vkAllocateMemory` pro Knoten und Inferenz (161 → 110 ms), Readback nur noch für
-Tensoren, die eine CPU-Node oder der Aufrufer wirklich liest (34 ms → 2 ms), und
-kein Host-Upload für Write-only-Ausgaben. Ein Caching der Descriptor-Sets über
+`vkAllocateMemory` pro Knoten und Inferenz, Readback nur noch für Tensoren, die
+eine CPU-Node oder der Aufrufer wirklich liest, und kein Host-Upload für
+Write-only-Ausgaben. Die Trace-Datei
+[`trace_b1_gpu_run2.txt`](evidence/device_2026-12-02/trace_b1_gpu_run2.txt)
+zeigt das direkt: die erste Inferenz braucht `allocs 206`, die folgenden
+`allocs 0` bzw. `2`, und `read` liegt bei `0,01–0,38 ms` statt beim Kopieren aller
+~100 geschriebenen Tensoren. Ein Caching der Descriptor-Sets über
 Inferenzen hinweg wurde getestet und **verworfen**: es spart unter 1 ms, aber der
 Samsung-Treiber stürzte bei Wiederverwendung ab (SIGSEGV in
 `vulkan.samsung.so`); jetzt wird pro Inferenz ein frischer Satz aus einem
