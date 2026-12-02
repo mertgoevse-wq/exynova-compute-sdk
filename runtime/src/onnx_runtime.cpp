@@ -1091,6 +1091,10 @@ bool run_slice(const Plan& plan, const float* input, uint32_t slice, Mode mode,
     bool graph_ok = gpu_ok && gpu().backend.graph_supported();
     bool graph_open = false;
     std::vector<const void*> graph_written;
+    // A failed readback leaves the recorded outputs on the device. Continuing
+    // would compute the rest of the graph from stale host tensors, which is a
+    // silent wrong answer, so a graph_end failure aborts the run instead.
+    std::string graph_fatal;
     // graph_end copies every written tensor back: a partial readback by
     // consumer set returned stale host data for aliased views, and a stale
     // activation is a silent wrong answer.
@@ -1101,6 +1105,7 @@ bool run_slice(const Plan& plan, const float* input, uint32_t slice, Mode mode,
         std::string flush_err;
         if (!gpu().backend.graph_end(&flush_err)) {
             graph_ok = false;
+            graph_fatal = flush_err;
             if (stats) stats->fallbacks.push_back("graph_end: " + flush_err);
             return;
         }
@@ -1211,6 +1216,10 @@ bool run_slice(const Plan& plan, const float* input, uint32_t slice, Mode mode,
         }
 
         if (!handled && graph_open) graph_flush();
+        if (!graph_fatal.empty()) {
+            if (error) *error = "Vulkan graph readback failed: " + graph_fatal;
+            return false;
+        }
 
         if (!handled && gpu_ok && (node.op == kOpConv || node.op == kOpMatMul || node.op == kOpRelu ||
                        (node.op == kOpAdd && ins.size() == 2 && ins[0]->count == ins[1]->count &&
@@ -1398,6 +1407,10 @@ bool run_slice(const Plan& plan, const float* input, uint32_t slice, Mode mode,
     }
 
     graph_flush();
+    if (!graph_fatal.empty()) {
+        if (error) *error = "Vulkan graph readback failed: " + graph_fatal;
+        return false;
+    }
 
     for (const auto& name : plan.outputs()) {
         auto it = views.find(name);

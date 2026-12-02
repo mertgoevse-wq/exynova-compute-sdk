@@ -137,9 +137,10 @@ Host-Beweis (dieser Lauf, Rohdaten in
 - **echte Ausführung der SPIR-V-Kernel:** `tests/test_host_vulkan_conv.cpp`
   startet einen headless Vulkan-Compute-Context (lädt `vulkan-1.dll` zur Laufzeit,
   kein Import-Lib) und führt beide Kernel auf dem Host-GPU-Gerät aus. Ergebnis
-  dieses Laufs: Intel Iris Xe Graphics (API 1.4.323), alle vier Fälle
-  (Depthwise s1/s2, getileter Conv mit W_out = 5, 1×1) **bit-identisch** zur
-  skalaren Referenz. Das ist ein Desktop-GPU-Beweis für die Shader, keine
+  dieses Laufs: Intel Iris Xe Graphics (API 1.4.323), alle sieben Fälle
+  (Depthwise s1/s2, Depthwise 112×112 mit C=32 wie in MobileNets erstem Block,
+  N=2, getileter Conv mit W_out = 5, 1×1) **bit-identisch** zur skalaren
+  Referenz. Das ist ein Desktop-GPU-Beweis für die Shader, keine
   Adreno-Messung.
 
 Fallback-Einträge nennen die Conv-Art jetzt beim Namen (`Conv(depthwise)`,

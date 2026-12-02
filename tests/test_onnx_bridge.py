@@ -221,8 +221,8 @@ class ModelZooTests(unittest.TestCase):
         self.assertFalse(humanseg["redistributable"])
 
     def test_numpy_executor_table_matches_the_executor(self) -> None:
-        # Two hand-maintained tables describe the same truth; this is the test
-        # that keeps them from drifting silently.
+        # onnx_exec now derives its op set from onnx_ops, so this is the guard
+        # that the handler table still covers exactly that set.
         from compiler.exynova_compile import onnx_exec, onnx_ops
 
         self.assertEqual(set(onnx_ops.NUMPY_EXECUTOR_OPS), set(onnx_exec._OPS))

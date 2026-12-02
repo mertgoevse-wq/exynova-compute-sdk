@@ -1,6 +1,6 @@
 {
-  "schema": "exynova.vulkan_conv_proof.v2",
-  "captured_at": "2026-12-02T22:11:17+00:00",
+  "schema": "exynova.vulkan_conv_proof.v3",
+  "captured_at": "2026-12-02T22:16:12+00:00",
   "phone": null,
   "phone_note": "Galaxy A56 not attached during this run (adb devices empty); no phone numbers claimed",
   "shaders": {
@@ -39,14 +39,17 @@
       "PASS depthwise 3x3 s1 p1 gpu output bit-identical to scalar reference",
       "PASS depthwise 3x3 s2 p1 gpu output bit-identical to scalar reference",
       "PASS general 3x3 s2 p1 W_out=5 gpu output bit-identical to scalar reference",
-      "PASS general 1x1 gpu output bit-identical to scalar reference"
+      "PASS general 1x1 gpu output bit-identical to scalar reference",
+      "PASS depthwise 112x112 C=32 gpu output bit-identical to scalar reference",
+      "PASS depthwise N=2 gpu output bit-identical to scalar reference",
+      "PASS general 3x3 s1 p1 N=2 C=8 gpu output bit-identical to scalar reference"
     ],
     "summary": "ALL PASS (0 failures)",
-    "note": "desktop Vulkan device, not the phone: proves the SPIR-V runs and matches the scalar reference bit-exactly, but says nothing about Adreno timings"
+    "note": "desktop Vulkan device, not the phone: proves the SPIR-V runs and matches the scalar reference bit-exactly for the MobileNet 112x112 depthwise shape too, but says nothing about Adreno timings"
   },
   "what_is_proven": [
     "both shaders compile and pass spirv-val, and the generated header matches the sources",
-    "the compiled SPIR-V runs on a real Vulkan device and is bit-identical to the scalar reference for depthwise (s1/s2), tiled general conv with W_out=5 and 1x1",
+    "the compiled SPIR-V runs on a real Vulkan device and is bit-identical to the scalar reference for 7 cases, including depthwise 112x112 C=32 (the MobileNet shape) and N=2",
     "the tiled/depthwise C++ mirror of the shader math is bit-identical to the scalar reference",
     "every output pixel is owned by exactly one tile and the workgroup count covers all invocations"
   ],

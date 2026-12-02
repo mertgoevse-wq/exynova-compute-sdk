@@ -363,9 +363,9 @@ bool init(Ctx& c) {
         c.gdpa(c.dev, "vkCreatePipelineLayout"));
     create_pipe_layout(c.dev, &pipe_info, nullptr, &c.pipe_layout);
 
-    VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 16};
+    VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 128};
     VkDescriptorPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    pool_info.maxSets = 8;
+    pool_info.maxSets = 32;
     pool_info.poolSizeCount = 1;
     pool_info.pPoolSizes = &pool_size;
     c.create_desc_pool(c.dev, &pool_info, nullptr, &c.desc_pool);
@@ -446,6 +446,11 @@ int main() {
     run_case(c, "general 3x3 s2 p1 W_out=5", {1, 3, 8, 10, 5, 3, 3, 2, 2, 1, 1}, 1, false);
     // 1x1 pointwise.
     run_case(c, "general 1x1", {1, 4, 3, 3, 6, 1, 1, 1, 1, 0, 0}, 1, false);
+    // The shape MobileNet's first depthwise block actually dispatches.
+    run_case(c, "depthwise 112x112 C=32", {1, 32, 112, 112, 32, 3, 3, 1, 1, 1, 1}, 32, true);
+    // Batch 2 and a multi-row general conv, so N and H both vary.
+    run_case(c, "depthwise N=2", {2, 8, 7, 5, 8, 3, 3, 1, 1, 1, 1}, 8, true);
+    run_case(c, "general 3x3 s1 p1 N=2 C=8", {2, 8, 6, 17, 4, 3, 3, 1, 1, 1, 1}, 1, false);
 
     std::printf("%s (%d failure%s)\n", g_failures == 0 ? "ALL PASS" : "FAILED", g_failures,
                 g_failures == 1 ? "" : "s");
