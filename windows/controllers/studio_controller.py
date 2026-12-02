@@ -61,6 +61,28 @@ def skills_state(root_dir: Path) -> dict[str, Any]:
         entry["custom"] = True
         entry["enabled"] = bool(entry.get("enabled", True))
         skills.append(entry)
+    # `extensions/skills/builtin/*/SKILL.md` is the canonical catalog for the
+    # CLI; surface those skills in the desktop too instead of maintaining a
+    # second, silently diverging definition in builtin_skills.json.
+    if (root_dir / "extensions" / "skills" / "builtin").is_dir():
+        known = {s.get("id") for s in skills}
+        for discovered in load_skills(root_dir):
+            if discovered.slug in known:
+                continue
+            known.add(discovered.slug)
+            skills.append(
+                {
+                    "id": discovered.slug,
+                    "name": discovered.name,
+                    "category": "Skill.md",
+                    "description": discovered.description,
+                    "prompt_injection": discovered.body,
+                    "triggers": list(discovered.triggers),
+                    "source": discovered.source,
+                    "custom": False,
+                    "enabled": discovered.slug not in disabled_ids,
+                }
+            )
     return {
         "ok": True,
         "builtin_path": str(builtin_file),

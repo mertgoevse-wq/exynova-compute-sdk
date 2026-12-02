@@ -107,7 +107,7 @@ def _parse_github_source(
         owner = _validate_segment(parts[0], "owner")
         repo_name = parts[1][:-4] if parts[1].endswith(".git") else parts[1]
         repo = _validate_segment(repo_name, "repo")
-        url_ref: str | None = ref
+        url_ref: str | None = _validate_segment(ref, "ref") if ref else None
         url_subpath: list[str] = []
 
         if host in _ALLOWED_RAW_HOSTS:

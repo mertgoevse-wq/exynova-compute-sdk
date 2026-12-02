@@ -1,0 +1,1183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>ExyNova Lab · Desktop</title>
+<style>
+  :root {
+    --canvas: #090D12;
+    --topbar: rgba(7, 10, 14, 0.86);
+    --surface: #111822;
+    --surface-alt: #0E141D;
+    --surface-soft: #16202C;
+    --border: #1F2D3D;
+    --border-strong: #2B3F55;
+    --user-bubble: #13212E;
+    --assistant-bubble: #111822;
+    --composer: #111822;
+    --accent: #00E5FF;
+    --accent-soft: rgba(0, 229, 255, 0.12);
+    --text: #F1F5F9;
+    --muted: #94A3B8;
+    --ok: #34D399;
+    --warn: #FBBF24;
+    --danger: #F87171;
+    --font-ui: "Segoe UI", system-ui, -apple-system, sans-serif;
+    --font-head: "Segoe UI", system-ui, sans-serif;
+    --font-mono: "Cascadia Code", "Consolas", monospace;
+    --radius: 14px;
+    --radius-bubble: 16px;
+    --radius-composer: 16px;
+    --shadow: 0 18px 50px rgba(0, 0, 0, 0.35);
+    --ring: 0 0 0 3px rgba(0, 229, 255, 0.22);
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background:
+      radial-gradient(1100px 520px at 12% -8%, rgba(0, 229, 255, 0.075), transparent 60%),
+      radial-gradient(900px 480px at 95% 0%, rgba(76, 107, 255, 0.07), transparent 55%),
+      var(--canvas);
+    color: var(--text);
+    font-family: var(--font-ui);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    transition: background 200ms ease, color 200ms ease;
+    -webkit-font-smoothing: antialiased;
+  }
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: var(--topbar);
+    backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--border);
+    padding: 12px 22px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .brand-mark {
+    width: 38px; height: 38px; border-radius: 11px;
+    display: grid; place-items: center;
+    background: linear-gradient(145deg, var(--accent), #4C6BFF);
+    color: #04121A; font-weight: 800; font-size: 13px; letter-spacing: 0.04em;
+    box-shadow: 0 8px 24px rgba(0, 229, 255, 0.25);
+    flex: 0 0 auto;
+  }
+  .brand-title { font-family: var(--font-head); font-size: 16px; font-weight: 750; letter-spacing: 0.07em; }
+  .brand-sub { font-size: 11.5px; color: var(--muted); font-family: var(--font-mono); margin-top: 2px; }
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .row.tight { gap: 6px; }
+  .spacer { flex: 1; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 7px;
+    background: var(--surface); border: 1px solid var(--border);
+    color: var(--text); padding: 6px 12px; border-radius: 999px;
+    font-size: 11.5px; font-family: var(--font-mono); white-space: nowrap;
+  }
+  .pill .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: 0 0 auto; }
+  .pill .dot.ok { background: var(--ok); box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.14); }
+  .pill .dot.warn { background: var(--warn); }
+  .pill .dot.bad { background: var(--danger); }
+  .pill.clickable { cursor: pointer; }
+  .pill.clickable:hover { border-color: var(--border-strong); }
+  .segmented {
+    display: inline-flex; background: var(--surface-alt);
+    border: 1px solid var(--border); border-radius: 10px; padding: 3px; gap: 2px;
+  }
+  .segmented button {
+    border: 0; background: transparent; color: var(--muted);
+    padding: 6px 12px; border-radius: 7px; font-size: 12px; font-weight: 650;
+  }
+  .segmented button.active { background: var(--surface-soft); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,0.3); }
+  .tabs {
+    padding: 10px 22px 0; display: flex; gap: 4px; flex-wrap: wrap;
+    border-bottom: 1px solid var(--border); background: transparent;
+  }
+  .tabs button {
+    border: 0; background: transparent; color: var(--muted);
+    padding: 10px 14px 12px; border-radius: 8px 8px 0 0;
+    font-size: 12.5px; font-weight: 650; position: relative;
+  }
+  .tabs button:hover { color: var(--text); }
+  .tabs button.active { color: var(--text); }
+  .tabs button.active::after {
+    content: ""; position: absolute; left: 12px; right: 12px; bottom: -1px;
+    height: 2px; border-radius: 2px; background: var(--accent);
+  }
+  main { flex: 1; width: 100%; max-width: 1180px; margin: 0 auto; padding: 18px 22px 34px; }
+  .panel { animation: rise 180ms ease both; }
+  @keyframes rise { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+  @media (prefers-reduced-motion: reduce) {
+    .panel { animation: none; }
+    * { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+  }
+  .card {
+    background: linear-gradient(180deg, rgba(255,255,255,0.015), transparent 42%), var(--surface);
+    border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 16px 18px; margin-bottom: 14px; box-shadow: 0 1px 0 rgba(255,255,255,0.02) inset;
+  }
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+  .card h3 {
+    margin: 0; font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase;
+    color: var(--accent); font-family: var(--font-head); font-weight: 750;
+  }
+  button, .btn {
+    cursor: pointer; border-radius: 9px; border: 1px solid var(--border);
+    background: var(--surface-soft); color: var(--text);
+    padding: 7px 13px; font-size: 12px; font-weight: 650; font-family: inherit;
+    transition: border-color 140ms ease, background 140ms ease, transform 80ms ease;
+  }
+  button:hover, .btn:hover { border-color: var(--border-strong); }
+  button:active, .btn:active { transform: translateY(1px); }
+  button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, [tabindex]:focus-visible {
+    outline: none; box-shadow: var(--ring); border-color: var(--accent);
+  }
+  button.primary { background: var(--accent); color: #04121A; border-color: transparent; }
+  button.primary:hover { filter: brightness(1.06); }
+  button.ghost { background: transparent; }
+  button.danger { color: var(--danger); }
+  button:disabled { opacity: 0.55; cursor: not-allowed; transform: none; }
+  .icon-btn { padding: 6px 9px; font-size: 13px; line-height: 1; }
+  .persona-strip { display: flex; gap: 7px; flex-wrap: wrap; margin-bottom: 12px; }
+  .persona-pill { border-radius: 999px; padding: 6px 14px; font-size: 12px; background: transparent; color: var(--muted); }
+  .persona-pill.active { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+  .chat-shell { padding: 0; overflow: hidden; }
+  .chat-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 13px 16px; border-bottom: 1px solid var(--border);
+    background: var(--surface-alt); flex-wrap: wrap;
+  }
+  .persona-chip { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .persona-avatar {
+    width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center;
+    background: var(--accent-soft); color: var(--accent); font-weight: 800; font-size: 11px;
+    border: 1px solid var(--border);
+  }
+  .persona-name { font-weight: 700; font-size: 13.5px; }
+  .persona-sub { font-size: 11px; color: var(--muted); font-family: var(--font-mono); }
+  .chat-controls { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .chat-controls select { width: auto; max-width: 240px; }
+  .select-wrap { position: relative; }
+  select, input[type="text"], input[type="password"], textarea {
+    background: var(--surface-alt); color: var(--text); border: 1px solid var(--border);
+    border-radius: 9px; padding: 8px 10px; font-size: 12.5px; font-family: var(--font-mono);
+    width: 100%; transition: border-color 140ms ease, box-shadow 140ms ease;
+  }
+  select { appearance: none; padding-right: 28px; cursor: pointer; }
+  .select-wrap::after {
+    content: "▾"; position: absolute; right: 11px; top: 50%; transform: translateY(-50%);
+    color: var(--muted); pointer-events: none; font-size: 10px;
+  }
+  label.field { display: block; font-size: 11px; color: var(--muted); margin: 10px 0 5px; font-family: var(--font-mono); }
+  .chat-log {
+    display: flex; flex-direction: column; gap: 14px;
+    height: clamp(340px, 52vh, 560px); overflow-y: auto;
+    padding: 18px 18px 10px; scroll-behavior: smooth;
+  }
+  .msg-row { display: flex; gap: 10px; align-items: flex-start; animation: rise 160ms ease both; }
+  .msg-row.user { flex-direction: row-reverse; }
+  .avatar {
+    width: 28px; height: 28px; border-radius: 8px; flex: 0 0 auto;
+    display: grid; place-items: center; font-size: 10px; font-weight: 800;
+    background: var(--surface-soft); border: 1px solid var(--border); color: var(--muted);
+  }
+  .msg-row.assistant .avatar { background: var(--accent-soft); color: var(--accent); }
+  .bubble-wrap { max-width: min(86%, 780px); min-width: 0; }
+  .msg-row.user .bubble-wrap { display: flex; flex-direction: column; align-items: flex-end; }
+  .bubble {
+    border: 1px solid var(--border); border-radius: var(--radius-bubble);
+    padding: 11px 14px; background: var(--assistant-bubble);
+    font-size: 13.5px; line-height: 1.6; overflow-wrap: anywhere;
+  }
+  .msg-row.user .bubble { background: var(--user-bubble); border-color: var(--border-strong); border-bottom-right-radius: 6px; }
+  .msg-row.assistant .bubble { border-bottom-left-radius: 6px; }
+  .bubble p { margin: 0 0 8px; }
+  .bubble p:last-child { margin-bottom: 0; }
+  .bubble strong { color: var(--text); font-weight: 700; }
+  .bubble code {
+    font-family: var(--font-mono); font-size: 12px; background: var(--surface-alt);
+    border: 1px solid var(--border); border-radius: 5px; padding: 1px 5px;
+  }
+  .bubble pre {
+    margin: 8px 0; background: #070B10; border: 1px solid var(--border);
+    border-radius: 9px; padding: 10px 12px; overflow-x: auto;
+    font-family: var(--font-mono); font-size: 12px; line-height: 1.55;
+  }
+  .msg-meta { margin-top: 5px; font-size: 10.5px; color: var(--muted); font-family: var(--font-mono); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .msg-meta .copy { background: none; border: 0; color: var(--muted); padding: 1px 4px; font-size: 10.5px; }
+  .msg-meta .copy:hover { color: var(--accent); }
+  .thought {
+    border-left: 2px solid var(--accent); background: var(--surface-alt);
+    border-radius: 0 7px 7px 0; padding: 7px 10px; margin-bottom: 8px;
+    font-size: 11.5px; color: var(--muted); font-family: var(--font-mono); white-space: pre-wrap;
+  }
+  .welcome {
+    border: 1px dashed var(--border-strong); border-radius: var(--radius);
+    padding: 16px; background: var(--surface-alt); color: var(--muted); font-size: 13px; line-height: 1.6;
+  }
+  .welcome strong { color: var(--text); }
+  .welcome .chips { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 10px; }
+  .welcome .chip { font-size: 11.5px; padding: 5px 10px; border-radius: 999px; background: var(--surface); }
+  .composer-wrap { padding: 12px 14px 14px; border-top: 1px solid var(--border); background: var(--surface-alt); }
+  .composer {
+    display: flex; gap: 10px; align-items: flex-end;
+    background: var(--composer); border: 1px solid var(--border);
+    border-radius: var(--radius-composer); padding: 8px 8px 8px 12px;
+    transition: border-color 140ms ease, box-shadow 140ms ease;
+  }
+  .composer:focus-within { border-color: var(--accent); box-shadow: var(--ring); }
+  .composer textarea {
+    border: 0; background: transparent; resize: none; padding: 7px 2px;
+    min-height: 24px; max-height: 160px; outline: none; box-shadow: none !important;
+    font-family: var(--font-ui); font-size: 13.5px; line-height: 1.5;
+  }
+  .composer .send {
+    width: 38px; height: 38px; border-radius: 11px; padding: 0; flex: 0 0 auto;
+    display: grid; place-items: center; font-size: 15px;
+  }
+  .composer-hint {
+    display: flex; justify-content: space-between; gap: 10px; margin-top: 7px;
+    font-size: 10.5px; color: var(--muted); font-family: var(--font-mono); flex-wrap: wrap;
+  }
+  .composer-hint .copy { background: none; border: 0; color: var(--muted); padding: 0; font-size: 10.5px; font-family: inherit; }
+  .composer-hint .copy:hover { color: var(--accent); border: 0; }
+  .typing { display: inline-flex; gap: 4px; align-items: center; padding: 3px 0; }
+  .typing span {
+    width: 6px; height: 6px; border-radius: 50%; background: var(--accent);
+    animation: blink 1.15s infinite ease-in-out;
+  }
+  .typing span:nth-child(2) { animation-delay: 0.15s; }
+  .typing span:nth-child(3) { animation-delay: 0.3s; }
+  @keyframes blink { 0%, 80%, 100% { opacity: 0.25; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-2px); } }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 14px; }
+  .metric-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+  .metric {
+    background: var(--surface-alt); border: 1px solid var(--border); border-radius: 11px;
+    padding: 11px 13px;
+  }
+  .metric .label { font-size: 10.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.07em; font-family: var(--font-head); }
+  .metric .value { font-size: 20px; font-weight: 750; font-family: var(--font-mono); margin-top: 4px; }
+  .metric .value small { font-size: 11px; color: var(--muted); font-weight: 500; margin-left: 3px; }
+  .metric .sub { font-size: 10.5px; color: var(--muted); margin-top: 3px; font-family: var(--font-mono); }
+  .kv {
+    display: flex; justify-content: space-between; gap: 12px; padding: 6px 0;
+    border-bottom: 1px dashed var(--border); font-size: 12.5px;
+  }
+  .kv:last-child { border-bottom: 0; }
+  .kv span:first-child { color: var(--muted); }
+  .kv span:last-child { font-family: var(--font-mono); text-align: right; }
+  pre {
+    background: var(--surface-alt); border: 1px solid var(--border); border-radius: 10px;
+    padding: 11px 12px; font-family: var(--font-mono); font-size: 11.5px;
+    overflow-x: auto; color: var(--text); margin: 0; max-height: 360px;
+  }
+  .skills-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 12px; }
+  .skill-card {
+    background: var(--surface-alt); border: 1px solid var(--border); border-radius: 12px;
+    padding: 13px 14px; display: flex; flex-direction: column; gap: 7px;
+  }
+  .skill-card.off { opacity: 0.62; }
+  .skill-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .skill-name { font-weight: 700; font-size: 13px; }
+  .skill-id { font-family: var(--font-mono); font-size: 10.5px; color: var(--accent); }
+  .skill-summary { font-size: 12px; color: var(--muted); line-height: 1.5; }
+  .skill-prompt {
+    font-family: var(--font-mono); font-size: 10.5px; color: var(--muted);
+    background: var(--surface); border: 1px solid var(--border); border-radius: 7px;
+    padding: 7px 9px; max-height: 92px; overflow: auto; white-space: pre-wrap;
+  }
+  .switch { position: relative; width: 36px; height: 20px; flex: 0 0 auto; }
+  .switch input { opacity: 0; width: 0; height: 0; position: absolute; }
+  .switch span {
+    position: absolute; inset: 0; background: var(--border-strong); border-radius: 999px;
+    transition: background 150ms ease; cursor: pointer;
+  }
+  .switch span::after {
+    content: ""; position: absolute; width: 14px; height: 14px; left: 3px; top: 3px;
+    background: #fff; border-radius: 50%; transition: transform 150ms ease;
+  }
+  .switch input:checked + span { background: var(--accent); }
+  .switch input:checked + span::after { transform: translateX(16px); background: #04121A; }
+  .switch input:focus-visible + span { box-shadow: var(--ring); }
+  .hidden { display: none !important; }
+  dialog {
+    background: var(--surface); color: var(--text); border: 1px solid var(--border-strong);
+    border-radius: 14px; padding: 20px; max-width: 500px; width: 92%; box-shadow: var(--shadow);
+  }
+  dialog::backdrop { background: rgba(2, 6, 10, 0.74); backdrop-filter: blur(3px); }
+  dialog h3 { margin: 0 0 4px; font-size: 15px; }
+  dialog .hint { color: var(--muted); font-size: 11.5px; margin-bottom: 10px; }
+  .toasts { position: fixed; right: 18px; bottom: 18px; display: flex; flex-direction: column; gap: 8px; z-index: 60; max-width: min(420px, 90vw); }
+  .toast {
+    background: var(--surface); border: 1px solid var(--border-strong); border-left: 3px solid var(--accent);
+    border-radius: 10px; padding: 10px 13px; font-size: 12.5px; box-shadow: var(--shadow);
+    animation: rise 160ms ease both;
+  }
+  .toast.ok { border-left-color: var(--ok); }
+  .toast.err { border-left-color: var(--danger); }
+  .hint { color: var(--muted); font-size: 12px; }
+  .mono { font-family: var(--font-mono); }
+  .empty { color: var(--muted); font-size: 12px; padding: 6px 0; }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; border: 3px solid transparent; background-clip: content-box; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  @media (max-width: 720px) {
+    .topbar, .tabs, main { padding-left: 13px; padding-right: 13px; }
+    .brand-sub { display: none; }
+    .chat-log { height: 58vh; }
+    .bubble-wrap { max-width: 92%; }
+  }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-mark">EX</div>
+    <div>
+      <div class="brand-title">EXYNOVA LAB</div>
+      <div class="brand-sub" id="subHeader">Galaxy A56 · Exynos 1580 / Xclipse 540 · ENN 2.3.30</div>
+    </div>
+  </div>
+  <div class="row">
+    <span class="pill clickable" id="hwPill" title="Backend status" onclick="switchTab('device')">
+      <span class="dot" id="hwDot"></span><span id="hwText">Connecting…</span>
+    </span>
+    <div class="segmented" role="group" aria-label="Interface mode">
+      <button id="btnEinfach" class="active" onclick="setMode(false)">Einfach</button>
+      <button id="btnPro" onclick="setMode(true)">Professionell</button>
+    </div>
+  </div>
+</header>
+
+<nav class="tabs" role="tablist" aria-label="Sections">
+  <button id="tab-chat" role="tab" aria-selected="true" class="active" onclick="switchTab('chat')">Chat</button>
+  <button id="tab-converter" role="tab" aria-selected="false" onclick="switchTab('converter')">Converter</button>
+  <button id="tab-skills" role="tab" aria-selected="false" onclick="switchTab('skills')">Skills</button>
+  <button id="tab-device" role="tab" aria-selected="false" class="pro-only hidden" onclick="switchTab('device')">Galaxy A56</button>
+</nav>
+
+<main>
+  <!-- CHAT -->
+  <section id="panel-chat" class="panel" role="tabpanel">
+    <div class="persona-strip" id="personaStrip"></div>
+    <div class="card chat-shell">
+      <div class="chat-head">
+        <div class="persona-chip">
+          <div class="persona-avatar" id="personaAvatar">AG</div>
+          <div>
+            <div class="persona-name" id="personaLabel">Antigravity</div>
+            <div class="persona-sub" id="personaSub">local telemetry · no cloud</div>
+          </div>
+          <span class="pill clickable" id="chatSkillBadge" onclick="switchTab('skills')">0 skills</span>
+        </div>
+        <div class="chat-controls">
+          <div class="segmented" role="group" aria-label="Chat mode">
+            <button id="modeLocalBtn" class="active" onclick="setChatMode('local')">Telemetry</button>
+            <button id="modeExyBtn" onclick="setChatMode('exyllm')">Local .exyllm</button>
+            <button id="modeProviderBtn" onclick="setChatMode('provider')">Provider</button>
+            <button id="modeGwBtn" onclick="setChatMode('gateway')">Gateway</button>
+          </div>
+          <div class="select-wrap hidden" id="modelWrap">
+            <select id="exyllmSelect" aria-label="Local model"></select>
+          </div>
+          <div class="select-wrap hidden" id="providerWrap">
+            <select id="providerSelect" aria-label="Provider"></select>
+          </div>
+          <button class="icon-btn" title="Export chat as Markdown" aria-label="Export chat" onclick="exportChat()">⭳</button>
+          <button class="icon-btn" title="Gateway / provider settings" aria-label="API settings" onclick="document.getElementById('gwDialog').showModal()">⚙</button>
+        </div>
+      </div>
+
+      <div class="chat-log" id="chatLog" aria-live="polite"></div>
+
+      <div class="composer-wrap">
+        <div class="composer">
+          <span id="cliPromptPrefix" class="hidden mono" style="color:var(--accent);font-weight:700;">freebuff&gt;</span>
+          <textarea id="chatInput" rows="1" placeholder="Ask ExyNova Lab… (skills are injected)" aria-label="Message"></textarea>
+          <button class="primary send" id="sendBtn" onclick="sendChat()" aria-label="Send message">➤</button>
+        </div>
+        <div class="composer-hint">
+          <span>Enter sends · Shift+Enter new line · Ctrl+K focuses</span>
+          <span><span id="charCount">0</span> chars · <button class="copy" onclick="clearChat()">clear chat</button></span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- CONVERTER -->
+  <section id="panel-converter" class="panel hidden" role="tabpanel">
+    <div class="grid2">
+      <div class="card">
+        <div class="card-head"><h3>TFLite (TFL3) → Samsung ENNC (.nnc)</h3></div>
+        <label class="field" for="convIn">Input .tflite path (leave empty to generate a synthetic TFL3)</label>
+        <input id="convIn" type="text" placeholder="local_artifacts/selftest_input.tflite">
+        <label class="field" for="convOut">Output .nnc path</label>
+        <input id="convOut" type="text" value="local_artifacts/converted_desktop.nnc">
+        <div class="row" style="margin-top:12px;">
+          <button class="primary" onclick="convertNnc(false)">Convert</button>
+          <button onclick="convertNnc(true)">Generate test &amp; convert</button>
+        </div>
+        <pre id="convResult" style="margin-top:12px;">No conversion run yet.</pre>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h3>Inspect .nnc container</h3>
+          <button class="ghost" onclick="loadStatusAndSkills()">Refresh list</button>
+        </div>
+        <div class="row" style="margin-bottom:10px;">
+          <div class="select-wrap" style="flex:1;"><select id="nncSelect" aria-label="NNC file"></select></div>
+          <button class="primary" onclick="inspectNnc()">Inspect</button>
+        </div>
+        <pre id="inspectResult">Select an .nnc file and click Inspect.</pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- SKILLS -->
+  <section id="panel-skills" class="panel hidden" role="tabpanel">
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h3>ExyNova agent skills</h3>
+          <div class="hint" style="margin-top:5px;">Enabled skills are injected into every chat mode as engineering rules.</div>
+        </div>
+        <div class="row">
+          <input id="skillFilter" type="text" placeholder="Filter skills…" aria-label="Filter skills" oninput="filterSkills()" style="width:180px;">
+          <button class="primary" onclick="document.getElementById('skillDialog').showModal()">+ Install skill</button>
+        </div>
+      </div>
+      <div id="skillsList" class="skills-grid"></div>
+    </div>
+  </section>
+
+  <!-- DEVICE -->
+  <section id="panel-device" class="panel hidden" role="tabpanel">
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h3>Live Galaxy A56 telemetry</h3>
+          <div class="hint" style="margin-top:5px;">Read-only ADB samples: battery, thermal HAL and memory. No values are invented.</div>
+        </div>
+        <div class="row tight">
+          <span class="pill" id="telemetryStamp">not sampled</span>
+          <button onclick="refreshTelemetry(true)">Refresh</button>
+        </div>
+      </div>
+      <div class="metric-grid" id="telemetryGrid"></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h3>USB control</h3></div>
+      <div class="row" style="margin-bottom:10px;">
+        <button class="primary" onclick="runAdb('devices')">adb devices -l</button>
+        <button onclick="runAdb('pull_report')">Pull app report</button>
+        <button onclick="pushSelectedNnc()">Push .nnc to /data/local/tmp</button>
+        <button onclick="runAdb('host_tests')">Run host CTest</button>
+      </div>
+      <pre id="adbOutput">Click a command above.</pre>
+    </div>
+    <div class="grid2">
+      <div class="card">
+        <h3>exynova_app_report.json</h3>
+        <div id="appReportKv" style="margin-top:10px;"></div>
+      </div>
+      <div class="card">
+        <h3>a56_bench_results.json</h3>
+        <div id="benchReportKv" style="margin-top:10px;"></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<dialog id="gwDialog">
+  <h3>Gateway &amp; provider settings</h3>
+  <div class="hint">Keys stay in this browser tab only; they are never written to localStorage.</div>
+  <label class="field" for="gwUrl">Gateway URL</label>
+  <input id="gwUrl" type="text" value="http://127.0.0.1:8080/v1/chat/completions">
+  <label class="field" for="gwKey">API key</label>
+  <input id="gwKey" type="password" placeholder="sk-…" autocomplete="off">
+  <label class="field" for="gwModel">Model</label>
+  <input id="gwModel" type="text" value="gpt-4o-mini">
+  <div class="row" style="justify-content:flex-end;margin-top:14px;">
+    <button onclick="document.getElementById('gwDialog').close()">Close</button>
+    <button class="primary" onclick="saveGatewayConfig()">Save</button>
+  </div>
+</dialog>
+
+<dialog id="skillDialog">
+  <h3>Install custom skill</h3>
+  <div class="hint">Stored in local_artifacts/user_skills.json and injected into chats.</div>
+  <label class="field" for="newSkId">Skill ID</label>
+  <input id="newSkId" type="text" placeholder="q8-kv-cache-tuner">
+  <label class="field" for="newSkName">Display name</label>
+  <input id="newSkName" type="text" placeholder="Q8 KV Cache Tuner">
+  <label class="field" for="newSkCat">Category</label>
+  <input id="newSkCat" type="text" placeholder="Vulkan / LLM">
+  <label class="field" for="newSkPrompt">Prompt instruction</label>
+  <textarea id="newSkPrompt" rows="3" placeholder="Engineering rules injected into chat…"></textarea>
+  <div class="row" style="justify-content:flex-end;margin-top:14px;">
+    <button onclick="document.getElementById('skillDialog').close()">Cancel</button>
+    <button class="primary" onclick="installSkill()">Install</button>
+  </div>
+</dialog>
+
+<div class="toasts" id="toasts"></div>
+
+<script>
+const PERSONAS = {
+  codex: { label: "Codex", avatar: "CX", sub: "concise engineering mode", vars: {
+    "--canvas": "#212121", "--topbar": "rgba(23,23,23,0.88)", "--surface": "#2A2A2A", "--surface-alt": "#1B1B1B", "--surface-soft": "#333333",
+    "--border": "#383838", "--border-strong": "#4A4A4A", "--user-bubble": "#2F2F2F", "--assistant-bubble": "#262626", "--composer": "#2F2F2F",
+    "--accent": "#10A37F", "--accent-soft": "rgba(16,163,127,0.14)", "--text": "#ECECEC", "--muted": "#A3A3A3",
+    "--font-ui": '"Segoe UI", system-ui, sans-serif', "--font-head": '"Segoe UI", system-ui, sans-serif',
+    "--radius-bubble": "16px", "--radius-composer": "18px" }, thought: false, cli: false },
+  claude: { label: "Claude Code", avatar: "CL", sub: "careful reviewer mode", vars: {
+    "--canvas": "#191815", "--topbar": "rgba(31,29,25,0.88)", "--surface": "#26241F", "--surface-alt": "#1E1C18", "--surface-soft": "#302C25",
+    "--border": "#3A352D", "--border-strong": "#514A3E", "--user-bubble": "#2E2A23", "--assistant-bubble": "#26241F", "--composer": "#26241F",
+    "--accent": "#D97757", "--accent-soft": "rgba(217,119,87,0.14)", "--text": "#F4F0E8", "--muted": "#B6AEA0",
+    "--font-ui": '"Segoe UI", system-ui, sans-serif', "--font-head": 'Georgia, "Times New Roman", serif',
+    "--radius-bubble": "14px", "--radius-composer": "14px" }, thought: false, cli: false },
+  deepseek: { label: "DeepSeek", avatar: "DS", sub: "reasoning trace mode", vars: {
+    "--canvas": "#0B101E", "--topbar": "rgba(9,13,25,0.88)", "--surface": "#151F38", "--surface-alt": "#10172A", "--surface-soft": "#1C2A4D",
+    "--border": "#243359", "--border-strong": "#34497A", "--user-bubble": "#1C2A4D", "--assistant-bubble": "#151F38", "--composer": "#151F38",
+    "--accent": "#4D6BFE", "--accent-soft": "rgba(77,107,254,0.16)", "--text": "#E8EEFF", "--muted": "#94A8D8",
+    "--font-ui": '"Segoe UI", system-ui, sans-serif', "--font-head": '"Segoe UI", system-ui, sans-serif',
+    "--radius-bubble": "14px", "--radius-composer": "14px" }, thought: true, cli: false },
+  antigravity: { label: "Antigravity", avatar: "AG", sub: "device-aware lab mode", vars: {
+    "--canvas": "#090D12", "--topbar": "rgba(7,10,14,0.86)", "--surface": "#111822", "--surface-alt": "#0E141D", "--surface-soft": "#16202C",
+    "--border": "#1F2D3D", "--border-strong": "#2B3F55", "--user-bubble": "#13212E", "--assistant-bubble": "#111822", "--composer": "#111822",
+    "--accent": "#00E5FF", "--accent-soft": "rgba(0,229,255,0.12)", "--text": "#F1F5F9", "--muted": "#94A3B8",
+    "--font-ui": '"Segoe UI", system-ui, sans-serif', "--font-head": '"Segoe UI", system-ui, sans-serif',
+    "--radius-bubble": "16px", "--radius-composer": "16px" }, thought: false, cli: false },
+  freebuff: { label: "Freebuff CLI", avatar: "FB", sub: "terminal-style mode", vars: {
+    "--canvas": "#080D08", "--topbar": "rgba(5,9,5,0.9)", "--surface": "#0F190F", "--surface-alt": "#0A120A", "--surface-soft": "#152415",
+    "--border": "#1C3A1C", "--border-strong": "#2A552A", "--user-bubble": "#122412", "--assistant-bubble": "#0F190F", "--composer": "#0F190F",
+    "--accent": "#22C55E", "--accent-soft": "rgba(34,197,94,0.14)", "--text": "#DCFCE7", "--muted": "#86EFAC",
+    "--font-ui": '"Cascadia Code", Consolas, monospace', "--font-head": '"Cascadia Code", Consolas, monospace',
+    "--radius-bubble": "8px", "--radius-composer": "8px" }, thought: false, cli: true }
+};
+
+const EXYNOVA_CSRF = "__EXYNOVA_CSRF_TOKEN__";
+let currentPersona = localStorage.getItem("exynova_persona") || "codex";
+let proMode = localStorage.getItem("exynova_pro") === "1";
+let chatMode = "local";
+let busy = false;
+let busyTimer = null;
+let busySince = 0;
+let telemetryTimer = null;
+let lastTelemetry = null;
+let providers = [];
+let autoSelectedModel = false;
+let chatMessages = loadChat();
+
+function escHtml(v) {
+  return String(v ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+}
+function $(id) { return document.getElementById(id); }
+
+function toast(message, kind = "") {
+  const box = $("toasts");
+  const el = document.createElement("div");
+  el.className = "toast " + kind;
+  el.textContent = message;
+  box.appendChild(el);
+  setTimeout(() => { el.style.opacity = "0"; el.style.transition = "opacity 220ms"; }, 4200);
+  setTimeout(() => el.remove(), 4600);
+}
+
+async function api(url, options = {}) {
+  const res = await fetch(url, options);
+  let data = null;
+  try { data = await res.json(); } catch (err) { data = { ok: false, error: "Invalid JSON response" }; }
+  if (!res.ok && data && data.error) return data;
+  return data;
+}
+function postJson(url, body) {
+  return api(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-ExyNova-Token": EXYNOVA_CSRF },
+    body: JSON.stringify(body)
+  });
+}
+
+function loadChat() {
+  try {
+    const raw = sessionStorage.getItem("exynova_chat");
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (Array.isArray(parsed) && parsed.length) {
+      return parsed.map(m => m.pending ? { ...m, pending: false, body: "_(the previous request was interrupted by a reload)_", meta: "interrupted" } : m);
+    }
+  } catch (err) { /* ignore corrupted storage */ }
+  return [];
+}
+function persistChat() {
+  try { sessionStorage.setItem("exynova_chat", JSON.stringify(chatMessages.slice(-40))); } catch (err) { /* quota */ }
+}
+
+function applyPersona(id) {
+  currentPersona = PERSONAS[id] ? id : "antigravity";
+  localStorage.setItem("exynova_persona", currentPersona);
+  const p = PERSONAS[currentPersona];
+  Object.entries(p.vars).forEach(([k, v]) => document.documentElement.style.setProperty(k, v));
+  $("personaLabel").textContent = p.label;
+  $("personaAvatar").textContent = p.avatar;
+  $("personaSub").textContent = p.sub;
+  $("cliPromptPrefix").classList.toggle("hidden", !p.cli);
+  renderPersonas();
+  renderChat();
+}
+
+function renderPersonas() {
+  const strip = $("personaStrip");
+  strip.innerHTML = "";
+  Object.entries(PERSONAS).forEach(([id, p]) => {
+    const b = document.createElement("button");
+    b.className = "persona-pill" + (id === currentPersona ? " active" : "");
+    b.textContent = p.label;
+    b.setAttribute("aria-pressed", id === currentPersona ? "true" : "false");
+    b.onclick = () => applyPersona(id);
+    strip.appendChild(b);
+  });
+}
+
+function setMode(isPro) {
+  proMode = isPro;
+  localStorage.setItem("exynova_pro", proMode ? "1" : "0");
+  $("btnEinfach").classList.toggle("active", !proMode);
+  $("btnPro").classList.toggle("active", proMode);
+  document.querySelectorAll(".pro-only").forEach(el => el.classList.toggle("hidden", !proMode));
+  if (!proMode && !$("panel-device").classList.contains("hidden")) switchTab("chat");
+}
+
+function switchTab(tab) {
+  if (tab === "device" && !proMode) tab = "chat";
+  const tabs = ["chat", "converter", "skills", "device"];
+  tabs.forEach(t => {
+    const panel = $("panel-" + t);
+    const btn = $("tab-" + t);
+    const on = t === tab;
+    panel.classList.toggle("hidden", !on);
+    btn.classList.toggle("active", on);
+    btn.setAttribute("aria-selected", on ? "true" : "false");
+  });
+  history.replaceState(null, "", "#" + tab);
+  if (tab === "device") refreshTelemetry(false);
+  if (tab === "chat") $("chatInput").focus();
+}
+
+function setChatMode(mode) {
+  chatMode = mode;
+  const buttons = { local: "modeLocalBtn", exyllm: "modeExyBtn", provider: "modeProviderBtn", gateway: "modeGwBtn" };
+  Object.entries(buttons).forEach(([m, id]) => $(id).classList.toggle("active", m === mode));
+  $("modelWrap").classList.toggle("hidden", mode !== "exyllm");
+  $("providerWrap").classList.toggle("hidden", mode !== "provider");
+}
+
+function renderMarkdown(text) {
+  const frag = document.createDocumentFragment();
+  const parts = String(text ?? "").split("```");
+  parts.forEach((part, index) => {
+    if (index % 2 === 1) {
+      const pre = document.createElement("pre");
+      pre.textContent = part.replace(/^\w*\n/, "").replace(/\n$/, "");
+      frag.appendChild(pre);
+      return;
+    }
+    const paragraphs = part.split(/\n{2,}/);
+    paragraphs.forEach(chunk => {
+      if (!chunk.trim()) return;
+      const p = document.createElement("p");
+      const escaped = escHtml(chunk).replace(/\n/g, "<br>");
+      p.innerHTML = escaped
+        .replace(/`([^`]+)`/g, "<code>$1</code>")
+        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+      frag.appendChild(p);
+    });
+  });
+  return frag;
+}
+
+function addCopyButton(meta, text) {
+  const btn = document.createElement("button");
+  btn.className = "copy";
+  btn.textContent = "copy";
+  btn.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      btn.textContent = "copied";
+      setTimeout(() => { btn.textContent = "copy"; }, 1400);
+    } catch (err) {
+      toast("Clipboard is not available in this browser context.", "err");
+    }
+  };
+  meta.appendChild(btn);
+}
+
+function renderChat() {
+  const log = $("chatLog");
+  const atBottom = !log.childElementCount || (log.scrollHeight - log.scrollTop - log.clientHeight < 90);
+  log.innerHTML = "";
+  if (!chatMessages.length) {
+    const welcome = document.createElement("div");
+    welcome.className = "welcome";
+    welcome.innerHTML = "<strong>ExyNova Lab is ready.</strong><br>" +
+      "Pick a persona, a mode and ask. Telemetry mode answers from the real A56 reports; " +
+      "Local .exyllm runs the compiled model on this host. Nothing here invents benchmark numbers.";
+    const chips = document.createElement("div");
+    chips.className = "chips";
+    ["Show A56 status", "What can the NPU run?", "Explain the .exyllm format"].forEach(q => {
+      const chip = document.createElement("button");
+      chip.className = "chip";
+      chip.textContent = q;
+      chip.onclick = () => { $("chatInput").value = q; sendChat(); };
+      chips.appendChild(chip);
+    });
+    welcome.appendChild(chips);
+    log.appendChild(welcome);
+  }
+  chatMessages.forEach((m, index) => {
+    const row = document.createElement("div");
+    row.className = "msg-row " + (m.user ? "user" : "assistant");
+    const avatar = document.createElement("div");
+    avatar.className = "avatar";
+    avatar.textContent = m.user ? "YOU" : (PERSONAS[currentPersona] ? PERSONAS[currentPersona].avatar : "EX");
+    const wrap = document.createElement("div");
+    wrap.className = "bubble-wrap";
+    const bubble = document.createElement("div");
+    bubble.className = "bubble";
+    if (!m.user && m.thought && PERSONAS[currentPersona].thought !== false && currentPersona === "deepseek" && m.thought) {
+      const thought = document.createElement("div");
+      thought.className = "thought";
+      thought.textContent = "Thought Process:\n" + m.thought;
+      bubble.appendChild(thought);
+    }
+    if (m.pending) {
+      bubble.innerHTML = '<span class="typing" aria-label="working"><span></span><span></span><span></span></span>';
+      const label = document.createElement("span");
+      label.className = "hint";
+      label.style.marginLeft = "9px";
+      label.id = "busyLabel";
+      label.textContent = "working… 0:00";
+      bubble.appendChild(label);
+    } else {
+      bubble.appendChild(renderMarkdown(m.body));
+    }
+    wrap.appendChild(bubble);
+    if (!m.pending && (m.meta || m.thought && currentPersona !== "deepseek")) {
+      const meta = document.createElement("div");
+      meta.className = "msg-meta";
+      const parts = [];
+      if (m.meta) parts.push(m.meta);
+      if (!m.user && m.thought && currentPersona !== "deepseek") parts.push(m.thought);
+      if (m.at) parts.push(m.at);
+      meta.textContent = parts.join(" · ");
+      if (!m.user && m.body) addCopyButton(meta, m.body);
+      wrap.appendChild(meta);
+    }
+    row.appendChild(avatar);
+    row.appendChild(wrap);
+    log.appendChild(row);
+  });
+  const last = chatMessages[chatMessages.length - 1];
+  if (atBottom || (last && (last.user || last.pending))) log.scrollTop = log.scrollHeight;
+  persistChat();
+}
+
+function exportChat() {
+  if (!chatMessages.length) { toast("Nothing to export yet.", ""); return; }
+  const lines = ["# ExyNova Lab chat", "", `Persona: ${currentPersona} · exported ${new Date().toISOString()}`, ""];
+  chatMessages.filter(m => !m.pending).forEach(m => {
+    lines.push(`## ${m.user ? "You" : PERSONAS[currentPersona].label}${m.at ? " · " + m.at : ""}`, "", m.body || "", "");
+    if (m.meta) lines.push(`_${m.meta}_`, "");
+  });
+  const blob = new Blob([lines.join("\n")], { type: "text/markdown" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = `exynova-chat-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.md`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 2000);
+  toast("Transcript exported.", "ok");
+}
+
+function formatTime() {
+  return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function tickBusy() {
+  const label = $("busyLabel");
+  if (!label || !busySince) return;
+  const s = Math.max(0, Math.floor((Date.now() - busySince) / 1000));
+  label.textContent = `working… ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+async function sendChat() {
+  if (busy) { toast("A request is already running.", ""); return; }
+  const input = $("chatInput");
+  const prompt = input.value.trim();
+  if (!prompt) return;
+  input.value = "";
+  updateCharCount();
+  chatMessages.push({ user: true, body: prompt, at: formatTime() });
+  const pending = { user: false, pending: true, at: formatTime() };
+  chatMessages.push(pending);
+  renderChat();
+  busy = true;
+  busySince = Date.now();
+  $("sendBtn").disabled = true;
+  busyTimer = setInterval(tickBusy, 500);
+  tickBusy();
+
+  const payload = {
+    prompt,
+    persona: currentPersona,
+    mode: chatMode,
+    model_path: $("exyllmSelect").value || "",
+    provider_id: $("providerSelect").value || "openrouter",
+    gateway_url: localStorage.getItem("exynova_gw_url") || $("gwUrl").value,
+    gateway_key: $("gwKey").value,
+    gateway_model: localStorage.getItem("exynova_gw_model") || $("gwModel").value
+  };
+  try {
+    const res = await postJson("/api/chat", payload);
+    const index = chatMessages.indexOf(pending);
+    if (index >= 0) chatMessages.splice(index, 1);
+    if (res && res.ok) {
+      chatMessages.push({ user: false, thought: res.thought || "", body: res.reply || "(empty reply)", meta: res.meta || "", at: formatTime() });
+    } else {
+      chatMessages.push({ user: false, body: "**Request failed.** " + ((res && res.error) || "Unknown error"), meta: "error", at: formatTime() });
+      toast((res && res.error) || "Request failed", "err");
+    }
+  } catch (err) {
+    const index = chatMessages.indexOf(pending);
+    if (index >= 0) chatMessages.splice(index, 1);
+    chatMessages.push({ user: false, body: "**Network error.** " + err.message, meta: "error", at: formatTime() });
+    toast(String(err.message || err), "err");
+  } finally {
+    busy = false;
+    busySince = 0;
+    clearInterval(busyTimer);
+    busyTimer = null;
+    $("sendBtn").disabled = false;
+    renderChat();
+    $("chatInput").focus();
+  }
+}
+
+function clearChat() {
+  chatMessages = [];
+  persistChat();
+  renderChat();
+  toast("Chat cleared.", "ok");
+}
+
+function updateCharCount() {
+  $("charCount").textContent = String($("chatInput").value.length);
+}
+
+function saveGatewayConfig() {
+  localStorage.setItem("exynova_gw_url", $("gwUrl").value.trim());
+  localStorage.setItem("exynova_gw_model", $("gwModel").value.trim());
+  localStorage.removeItem("exynova_gw_key");
+  $("gwDialog").close();
+  toast("Gateway settings saved for this browser.", "ok");
+}
+
+async function loadStatusAndSkills() {
+  try {
+    const [st, sk, health] = await Promise.all([
+      api("/api/status"),
+      api("/api/skills"),
+      api("/api/health")
+    ]);
+    if (!st || !st.ok) throw new Error((st && st.error) || "status unavailable");
+    const nncSel = $("nncSelect");
+    nncSel.innerHTML = "";
+    (st.nnc_files || []).forEach(f => {
+      const opt = document.createElement("option");
+      opt.value = f; opt.textContent = f;
+      nncSel.appendChild(opt);
+    });
+    const esel = $("exyllmSelect");
+    const prev = esel.value;
+    esel.innerHTML = "";
+    (st.exyllm_models || []).forEach(m => {
+      const opt = document.createElement("option");
+      opt.value = m.path; opt.textContent = `${m.name} · ${m.size_mb} MB`;
+      esel.appendChild(opt);
+    });
+    if (prev) esel.value = prev;
+    if (!autoSelectedModel && st.has_cli && (st.exyllm_models || []).length) {
+      autoSelectedModel = true;
+      setChatMode("exyllm");
+    }
+    if (!(st.exyllm_models || []).length) setChatMode("local");
+
+    $("hwText").textContent = `${st.has_cli ? "CLI ready" : "no CLI"} · ${(st.exyllm_models || []).length} models · ${(st.nnc_files || []).length} nnc`;
+    $("hwDot").className = "dot " + (st.has_cli ? "ok" : "warn");
+    $("chatSkillBadge").textContent = `${sk.active_count} skills`;
+    $("subHeader").textContent = `${(health && health.name) || "ExyNova Lab"} v${(health && health.version) || "2.1"} · uptime ${Math.round((health && health.uptime_s) || 0)}s`;
+    allSkills = sk.skills || [];
+    renderSkills(allSkills);
+    renderReports(st.live_report || st.app_report, st.bench_results);
+  } catch (err) {
+    $("hwText").textContent = "backend offline";
+    $("hwDot").className = "dot bad";
+    toast("Backend not reachable: " + err.message, "err");
+  }
+}
+
+async function loadProviders() {
+  try {
+    const res = await api("/api/providers");
+    providers = (res && res.providers) || [];
+    const sel = $("providerSelect");
+    sel.innerHTML = "";
+    providers.forEach(p => {
+      const opt = document.createElement("option");
+      opt.value = p.provider_id || p.id || p.name;
+      opt.textContent = `${p.display_name || p.name || opt.value}${p.requires_key ? " 🔑" : ""}`;
+      sel.appendChild(opt);
+    });
+    if (!providers.length) {
+      const opt = document.createElement("option");
+      opt.value = "openrouter"; opt.textContent = "openrouter (no registry entries)";
+      sel.appendChild(opt);
+    }
+  } catch (err) { /* providers are optional */ }
+}
+
+let allSkills = [];
+function filterSkills() {
+  const query = $("skillFilter").value.trim().toLowerCase();
+  renderSkills(allSkills.filter(s => !query || `${s.name} ${s.id} ${s.category} ${s.summary}`.toLowerCase().includes(query)));
+}
+
+function renderSkills(skills) {
+  const box = $("skillsList");
+  box.innerHTML = "";
+  if (!skills.length) {
+    box.innerHTML = '<div class="empty">No skills found in skills/builtin_skills.json.</div>';
+    return;
+  }
+  skills.forEach(s => {
+    const card = document.createElement("div");
+    card.className = "skill-card" + (s.enabled ? "" : " off");
+    const top = document.createElement("div");
+    top.className = "skill-top";
+    const name = document.createElement("div");
+    name.className = "skill-name";
+    name.textContent = s.name || s.id || "";
+    const sw = document.createElement("label");
+    sw.className = "switch";
+    const cb = document.createElement("input");
+    cb.type = "checkbox"; cb.checked = !!s.enabled;
+    cb.setAttribute("aria-label", "Enable " + (s.name || s.id));
+    cb.onchange = () => toggleSkill(s.id, cb.checked);
+    const track = document.createElement("span");
+    sw.appendChild(cb); sw.appendChild(track);
+    top.appendChild(name); top.appendChild(sw);
+    card.appendChild(top);
+    const id = document.createElement("div");
+    id.className = "skill-id";
+    id.textContent = `${s.id || ""}${s.category ? " · " + s.category : ""}${s.custom ? " · custom" : ""}`;
+    card.appendChild(id);
+    const sum = document.createElement("div");
+    sum.className = "skill-summary";
+    sum.textContent = s.summary || "";
+    card.appendChild(sum);
+    if (s.prompt_injection) {
+      const pre = document.createElement("div");
+      pre.className = "skill-prompt";
+      pre.textContent = s.prompt_injection;
+      card.appendChild(pre);
+    }
+    box.appendChild(card);
+  });
+}
+
+async function toggleSkill(id, enabled) {
+  const res = await postJson("/api/skills", { action: "toggle", id, enabled });
+  if (!res || !res.ok) toast((res && res.error) || "Could not update skill", "err");
+  await loadStatusAndSkills();
+}
+
+async function installSkill() {
+  const payload = {
+    action: "install",
+    id: $("newSkId").value,
+    name: $("newSkName").value,
+    category: $("newSkCat").value,
+    prompt_injection: $("newSkPrompt").value
+  };
+  const res = await postJson("/api/skills", payload);
+  if (res && res.ok) {
+    $("skillDialog").close();
+    $("newSkId").value = ""; $("newSkName").value = ""; $("newSkCat").value = ""; $("newSkPrompt").value = "";
+    toast("Skill installed.", "ok");
+  } else {
+    toast((res && res.error) || "Install failed", "err");
+  }
+  await loadStatusAndSkills();
+}
+
+async function convertNnc(generateTest) {
+  const out = $("convResult");
+  out.textContent = "Converting…";
+  const res = await postJson("/api/convert-nnc", {
+    input_path: $("convIn").value.trim(),
+    output_path: $("convOut").value.trim(),
+    generate_test: generateTest
+  });
+  out.textContent = JSON.stringify(res, null, 2);
+  toast(res && res.ok ? "Container written: " + res.output_path : (res && res.error) || "Conversion failed", res && res.ok ? "ok" : "err");
+  await loadStatusAndSkills();
+}
+
+async function inspectNnc() {
+  const res = await postJson("/api/inspect-nnc", { path: $("nncSelect").value });
+  $("inspectResult").textContent = JSON.stringify(res, null, 2);
+  if (!res || !res.ok) toast((res && res.error) || "Inspection failed", "err");
+}
+
+async function runAdb(action, extra = {}) {
+  $("adbOutput").textContent = "Running " + action + "…";
+  const res = await postJson("/api/adb", { action, ...extra });
+  $("adbOutput").textContent = JSON.stringify(res, null, 2);
+  if (!res || !res.ok) toast((res && res.error) || "ADB action failed", "err");
+  if (res && (res.app_report || res.live_report)) await loadStatusAndSkills();
+}
+
+function pushSelectedNnc() {
+  runAdb("push_nnc", { nnc_path: $("nncSelect").value });
+}
+
+function metric(label, value, sub, tone) {
+  return `<div class="metric"><div class="label">${escHtml(label)}</div>` +
+    `<div class="value" style="color:${tone || "var(--text)"}">${escHtml(value)}</div>` +
+    `<div class="sub">${escHtml(sub || "")}</div></div>`;
+}
+
+function renderTelemetry(t) {
+  const grid = $("telemetryGrid");
+  if (!t || !t.available) {
+    grid.innerHTML = metric("A56", "offline", (t && t.error) || "adb not found or no device", "var(--warn)");
+    $("telemetryStamp").textContent = "no device";
+    return;
+  }
+  lastTelemetry = t;
+  const battery = t.battery || {};
+  const thermal = t.thermal || {};
+  const mem = t.memory || {};
+  const temps = thermal.temperatures || {};
+  const tempLine = Object.entries(temps).map(([k, v]) => `${k} ${v}°`).join(" · ");
+  const availGb = mem.available_kb ? (mem.available_kb / 1048576).toFixed(2) + " GB" : "–";
+  const totalGb = mem.total_kb ? (mem.total_kb / 1048576).toFixed(2) + " GB" : "–";
+  const batteryTone = (battery.temperature_c || 0) >= 42 ? "var(--warn)" : "var(--text)";
+  grid.innerHTML = [
+    metric("Model", t.model || "SM-A566B", t.source === "adb" ? "live via adb" : "", ""),
+    metric("Battery", battery.level_percent != null ? battery.level_percent + "%" : "–", battery.temperature_c != null ? battery.temperature_c + " °C" : "temperature unavailable", batteryTone),
+    metric("Thermal status", thermal.status != null ? String(thermal.status) : "–", tempLine || "HAL temperatures unavailable", (thermal.status || 0) >= 3 ? "var(--warn)" : "var(--text)"),
+    metric("Memory", availGb, `available of ${totalGb}`, mem.available_kb && mem.available_kb < 900000 ? "var(--warn)" : "var(--text)")
+  ].join("");
+  $("telemetryStamp").textContent = t.cached ? "cached · " + new Date().toLocaleTimeString() : "live · " + new Date().toLocaleTimeString();
+}
+
+async function refreshTelemetry(force) {
+  try {
+    const t = await api("/api/telemetry" + (force ? "?force=1" : ""));
+    renderTelemetry(t);
+  } catch (err) {
+    renderTelemetry({ available: false, error: err.message });
+  }
+}
+
+function renderReports(app, bench) {
+  const appEl = $("appReportKv");
+  if (!app) {
+    appEl.innerHTML = '<div class="empty">No local_artifacts/live_report.json or exynova_app_report.json found.</div>';
+  } else if (app.quant_bench && app.sister_probe) {
+    const qb = (app.quant_bench.results || []).slice(-1)[0] || {};
+    const sis = (app.sister_probe.models || []).filter(m => m.executed).length;
+    const tot = (app.sister_probe.models || []).length;
+    const flGpu = ((app.games_bench || {}).flappy || []).find(m => m.mode === "GPU") || {};
+    appEl.innerHTML = [
+      ["Device", app.quant_bench.device || "Samsung Xclipse 540"],
+      ["Q4_0 MatVec", `${qb.p50_us || "–"} us (${qb.speedup || "–"}x speedup)`],
+      ["Sister .nnc probe", `${sis}/${tot} executed on /dev/vertex10`],
+      ["NPU dynamic proof", (app.npu_dynamic || {}).outputs_differ ? "outputs_differ=true" : "–"],
+      ["Flappy GPU", `${flGpu.mean_total_ms || "–"} ms (${flGpu.hz || "–"} Hz)`],
+      ["Bild Studio", (app.studio_humanseg || {}).summary_de || "–"]
+    ].map(([k, v]) => `<div class="kv"><span>${escHtml(k)}</span><span>${escHtml(v)}</span></div>`).join("");
+  } else {
+    const vk = (app.probe && app.probe.vulkan) || {};
+    const gb = app.gpu_bench || {};
+    const npu = app.npu_test || {};
+    appEl.innerHTML = [
+      ["Device / SDK", `${app.device_model || "–"} (API ${app.android_sdk || "–"})`],
+      ["Vulkan GPU", `${vk.device || "–"} (sub=${vk.subgroup_size || "–"}, LDS=${vk.shared_mem_bytes || "–"}B)`],
+      ["GPU MatMul 256", `${gb.gpu_p50_us || "–"} us (${gb.gpu_gflops || "–"} GFLOPS)`],
+      ["ENN NPU", `${npu.version || "–"} · ${npu.ret_name || "–"} (${npu.exec_ms || "–"} ms)`],
+      ["Compiler fallback", `${app.compiler_demo ? app.compiler_demo.any_fallback : "–"}`]
+    ].map(([k, v]) => `<div class="kv"><span>${escHtml(k)}</span><span>${escHtml(v)}</span></div>`).join("");
+  }
+  const benchEl = $("benchReportKv");
+  if (!bench) {
+    benchEl.innerHTML = '<div class="empty">No local_artifacts/a56_bench_results.json found.</div>';
+  } else {
+    benchEl.innerHTML = Object.entries(bench)
+      .map(([k, v]) => `<div class="kv"><span>${escHtml(k)}</span><span>${escHtml(v)}</span></div>`).join("");
+  }
+}
+
+// ---- wiring ----
+const input = $("chatInput");
+input.addEventListener("input", () => {
+  updateCharCount();
+  input.style.height = "auto";
+  input.style.height = Math.min(input.scrollHeight, 160) + "px";
+});
+input.addEventListener("keydown", event => {
+  if (event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    sendChat();
+  }
+});
+document.addEventListener("keydown", event => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    switchTab("chat");
+    input.focus();
+  }
+  if (event.key === "Escape") {
+    document.querySelectorAll("dialog[open]").forEach(d => d.close());
+  }
+});
+document.querySelectorAll("dialog").forEach(d => {
+  d.addEventListener("click", event => { if (event.target === d) d.close(); });
+});
+
+$("gwUrl").value = localStorage.getItem("exynova_gw_url") || $("gwUrl").value;
+$("gwModel").value = localStorage.getItem("exynova_gw_model") || $("gwModel").value;
+setMode(proMode);
+applyPersona(currentPersona);
+const initialTab = (location.hash || "#chat").slice(1);
+switchTab(["chat", "converter", "skills", "device"].includes(initialTab) ? initialTab : "chat");
+loadStatusAndSkills();
+loadProviders();
+refreshTelemetry(false);
+telemetryTimer = setInterval(() => {
+  if (document.visibilityState === "visible" && !$("panel-device").classList.contains("hidden")) {
+    refreshTelemetry(false);
+  }
+}, 30000);
+</script>
+</body>
+</html>

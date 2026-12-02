@@ -64,6 +64,40 @@ class SkillsStateTests(unittest.TestCase):
             self.assertIn("Unknown skills action", res["error"])
 
 
+class BuiltinCatalogTests(unittest.TestCase):
+    def test_skill_md_catalog_is_surfaced_and_injected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(
+                root / "skills" / "builtin_skills.json",
+                {"schema_version": 1, "skills": []},
+            )
+            # The loader reads the real repo built-ins; the empty directory only
+            # opts this temp root into the merge, so toggles stay in the temp dir.
+            (root / "extensions" / "skills" / "builtin").mkdir(parents=True)
+            state = skills_state(root)
+            skill = next(s for s in state["skills"] if s["id"] == "llm-runtime-tuner")
+            self.assertEqual(skill["name"], "Q8 KV & mmap Tuner")
+            self.assertTrue(skill["enabled"])
+            self.assertIn("--kv-q8", skill["prompt_injection"])
+            self.assertIn("--mmap-advice sequential", skill["prompt_injection"])
+            self.assertIn("MADV_RANDOM", skill["prompt_injection"])
+            off = save_user_skills_action(
+                {"action": "toggle", "id": "llm-runtime-tuner", "enabled": False}, root
+            )
+            skill = next(s for s in off["skills"] if s["id"] == "llm-runtime-tuner")
+            self.assertFalse(skill["enabled"])
+            skill_md = (
+                Path(__file__).resolve().parents[1]
+                / "extensions"
+                / "skills"
+                / "builtin"
+                / "llm-runtime-tuner"
+                / "SKILL.md"
+            )
+            self.assertTrue(skill_md.is_file())
+
+
 class DesktopChatTests(unittest.TestCase):
     def _services(self, root: Path, *, cli: Path | None = None) -> DesktopChatServices:
         return DesktopChatServices(

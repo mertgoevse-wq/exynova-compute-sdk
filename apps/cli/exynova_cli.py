@@ -263,6 +263,25 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_rea(args: argparse.Namespace) -> int:
+    from tools.rea_inspect import format_rea_markdown, inspect_artifact
+
+    rep = inspect_artifact(args.path, verify=bool(args.verify))
+    rendered = (
+        format_rea_markdown(rep)
+        if args.out_format == "markdown"
+        else json.dumps(rep, indent=2, ensure_ascii=False, default=str)
+    )
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered, encoding="utf-8")
+        print(f"Wrote REA {args.out_format} report to {out_path}")
+    else:
+        print(rendered)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="exynova", description="ExyNova Universal Agent Harness CLI")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -306,6 +325,12 @@ def build_parser() -> argparse.ArgumentParser:
     sb = sub.add_parser("benchmark", help="Run host + A56 hardware ablation audit")
     sb.set_defaults(is_bench=True)
 
+    srea = sub.add_parser("rea", help="Reverse-engineer and inspect .gguf, .safetensors, .exyllm, or .nnc artifacts")
+    srea.add_argument("path", help="Path to model/container file or directory")
+    srea.add_argument("--format", dest="out_format", choices=["json", "markdown"], default="json", help="Report format")
+    srea.add_argument("-o", "--out", default=None, help="Optional output file path")
+    srea.add_argument("--verify", action="store_true", help="Verify .exyllm v4 SHA-256 and section CRCs")
+
     sub.add_parser(
         "compile",
         add_help=False,
@@ -339,6 +364,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_resume(args)
     if args.cmd == "serve":
         return _cmd_serve(args)
+    if args.cmd == "rea":
+        return _cmd_rea(args)
     if args.cmd == "benchmark":
         proc = subprocess.run([sys.executable, str(ROOT / "tools" / "phase0_hardware_audit.py")], cwd=str(ROOT))
         return proc.returncode

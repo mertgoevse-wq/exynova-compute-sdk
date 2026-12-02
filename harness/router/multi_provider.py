@@ -79,6 +79,7 @@ class ProviderEndpoint:
                 chosen_model = resolved_model
 
             if stream and "streaming" in spec.capabilities:
+                deadline = time.perf_counter() + float(timeout_s)
                 res = adapter.chat(
                     messages,
                     model=chosen_model or None,
@@ -90,6 +91,8 @@ class ProviderEndpoint:
                     chunks: list[str] = []
                     usage: dict[str, Any] = {}
                     for chunk in res:
+                        if time.perf_counter() > deadline:
+                            raise TimeoutError(f"stream exceeded {timeout_s:.2f}s deadline")
                         delta = getattr(chunk, "delta_text", "") or ""
                         if delta:
                             chunks.append(delta)
@@ -121,6 +124,42 @@ class ProviderEndpoint:
             cost_tier=cost_tier,
             stream_complete=_invoke,
         )
+
+    @classmethod
+    def from_openai_url(
+        cls,
+        provider_id: str,
+        base_url: str,
+        model_id: str,
+        *,
+        api_key: str | None = None,
+        local: bool = False,
+        stream: bool = False,
+        supports_tools: bool = True,
+        max_tokens: int = 256,
+    ) -> "ProviderEndpoint":
+        """Build a real HTTP OpenAI-compatible endpoint targeting ``base_url``."""
+        from providers.adapters.openai_compat import OpenAICompatAdapter
+        from providers.registry.catalog import ProviderSpec
+
+        caps = ["tools"] if supports_tools else []
+        if stream:
+            caps.append("streaming")
+        spec = ProviderSpec(
+            provider_id=provider_id,
+            display_name=provider_id,
+            protocol="openai_chat",
+            transport="http",
+            base_url=base_url.rstrip("/"),
+            models_url=f"{base_url.rstrip('/')}/models",
+            auth_modes=("none",) if not api_key else ("bearer_token",),
+            capabilities=tuple(caps),
+            privacy_tier="local_offline" if local else "cloud_standard",
+            verification_status="EXPERIMENTAL",
+            default_model=model_id,
+        )
+        adapter = OpenAICompatAdapter(spec, base_url=base_url, api_key=api_key)
+        return cls.from_adapter(adapter, model_id=model_id, max_tokens=max_tokens, stream=stream)
 
 
 @dataclass
@@ -346,7 +385,7 @@ class MultiProviderCoordinator:
     ) -> list[tuple[Subtask, ProviderEndpoint | None]]:
         original = self.router.constraints
         assignments: list[tuple[Subtask, ProviderEndpoint | None]] = []
-        used: list[str] = []
+        used: set[tuple[str, str]] = set()
         try:
             for task in tasks:
                 require_tools = task.requires_tools or original.require_tools
@@ -366,15 +405,23 @@ class MultiProviderCoordinator:
                     require_tools=require_tools,
                 )
                 ranked_ids = [item["provider_id"] for item in self.router.rank_models(task.complexity)]
-                by_id = {endpoint.provider_id: endpoint for endpoint in allowed}
-                ordered = [by_id[pid] for pid in ranked_ids if pid in by_id]
-                ordered += [endpoint for endpoint in allowed if endpoint not in ordered]
+                by_id: dict[str, list[ProviderEndpoint]] = {}
+                for endpoint in allowed:
+                    by_id.setdefault(endpoint.provider_id, []).append(endpoint)
+                ordered: list[ProviderEndpoint] = []
+                for pid in ranked_ids:
+                    for ep in by_id.get(pid, []):
+                        if ep not in ordered:
+                            ordered.append(ep)
+                for endpoint in allowed:
+                    if endpoint not in ordered:
+                        ordered.append(endpoint)
                 chosen = next(
-                    (endpoint for endpoint in ordered if endpoint.provider_id not in used),
+                    (endpoint for endpoint in ordered if (endpoint.provider_id, endpoint.model_id) not in used),
                     ordered[0],  # reuse the best compatible endpoint if all are busy
                 )
                 assignments.append((task, chosen))
-                used.append(chosen.provider_id)
+                used.add((chosen.provider_id, chosen.model_id))
         finally:
             self.router.constraints = original
         return assignments
@@ -449,15 +496,57 @@ class MultiProviderCoordinator:
                     else None
                 )
                 usage: dict[str, Any] = {}
+                inner_pool = ThreadPoolExecutor(max_workers=1)
                 if endpoint.stream_complete is not None:
-                    output, usage = endpoint.stream_complete(task.prompt, timeout_s, chunk_cb)
+                    fut = inner_pool.submit(endpoint.stream_complete, task.prompt, timeout_s, chunk_cb)
+                    wall_cap = max(0.02, timeout_s + 0.1)
                 else:
-                    inner_pool = ThreadPoolExecutor(max_workers=1)
                     fut = inner_pool.submit(endpoint.complete, task.prompt)
-                    try:
-                        output = fut.result(timeout=timeout_s)
-                    finally:
-                        inner_pool.shutdown(wait=False, cancel_futures=True)
+                    wall_cap = max(0.01, timeout_s)
+                try:
+                    deadline = time.perf_counter() + wall_cap
+                    while True:
+                        if cancel_event is not None and cancel_event.is_set():
+                            return SubtaskResult(
+                                task,
+                                endpoint.provider_id,
+                                endpoint.model_id,
+                                error="Cancelled during execution",
+                                error_kind="cancelled",
+                                latency_ms=(time.perf_counter() - started) * 1000.0,
+                                attempts=attempts,
+                                cancelled=True,
+                                cost_tier=endpoint.cost_tier,
+                            )
+                        remaining = deadline - time.perf_counter()
+                        if remaining <= 0.0:
+                            raise FuturesTimeoutError(f"exceeded {timeout_s:.2f}s deadline")
+                        slice_wait = min(remaining, 0.05) if cancel_event is not None else remaining
+                        try:
+                            raw_res = fut.result(timeout=slice_wait)
+                            break
+                        except FuturesTimeoutError:
+                            if cancel_event is not None and cancel_event.is_set():
+                                return SubtaskResult(
+                                    task,
+                                    endpoint.provider_id,
+                                    endpoint.model_id,
+                                    error="Cancelled during execution",
+                                    error_kind="cancelled",
+                                    latency_ms=(time.perf_counter() - started) * 1000.0,
+                                    attempts=attempts,
+                                    cancelled=True,
+                                    cost_tier=endpoint.cost_tier,
+                                )
+                            if time.perf_counter() >= deadline:
+                                raise
+                finally:
+                    inner_pool.shutdown(wait=False, cancel_futures=True)
+
+                if endpoint.stream_complete is not None:
+                    output, usage = raw_res
+                else:
+                    output = raw_res
                     if chunk_cb is not None and output:
                         chunk_cb(output)
                 return SubtaskResult(
@@ -475,7 +564,22 @@ class MultiProviderCoordinator:
                 last_timed_out = isinstance(exc, (TimeoutError, FuturesTimeoutError)) or getattr(exc, "error_kind", None) == "timeout"
                 if attempt < max_retries and cls._is_retryable(exc):
                     if retry_backoff_s > 0.0:
-                        time.sleep(retry_backoff_s * (attempt + 1))
+                        delay = retry_backoff_s * (attempt + 1)
+                        if cancel_event is not None:
+                            if cancel_event.wait(delay):
+                                return SubtaskResult(
+                                    task,
+                                    endpoint.provider_id,
+                                    endpoint.model_id,
+                                    error="Cancelled during retry backoff",
+                                    error_kind="cancelled",
+                                    latency_ms=(time.perf_counter() - started) * 1000.0,
+                                    attempts=attempts,
+                                    cancelled=True,
+                                    cost_tier=endpoint.cost_tier,
+                                )
+                        else:
+                            time.sleep(delay)
                     continue
                 break
 

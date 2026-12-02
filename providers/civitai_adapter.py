@@ -10,9 +10,12 @@ Honesty boundary:
 from __future__ import annotations
 
 import hashlib
+import http.client
+import importlib.util
 import json
 import os
 import re
+import shutil
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -25,6 +28,8 @@ from contracts.v1 import check_workspace_path_safe
 CIVITAI_API_BASE = "https://civitai.com/api/v1"
 DEFAULT_MAX_DOWNLOAD_BYTES = 12 * 1024 * 1024 * 1024  # 12 GiB safety cap
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9_.-]+")
+_CONTENT_RANGE_RE = re.compile(r"^bytes\s+(?:(\d+)-(\d+)|\*)/(\d+|\*)$", re.IGNORECASE)
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
 class CivitAIError(RuntimeError):
@@ -119,8 +124,61 @@ def parse_civitai_items(payload: dict[str, Any], *, sfw_only: bool = True) -> li
     return results
 
 
+def _parse_content_range(header_val: str | None) -> tuple[int | None, int | None, int | None]:
+    if not header_val:
+        return None, None, None
+    m = _CONTENT_RANGE_RE.match(header_val.strip())
+    if not m:
+        return None, None, None
+    start = int(m.group(1)) if m.group(1) is not None else None
+    end = int(m.group(2)) if m.group(2) is not None else None
+    total = int(m.group(3)) if m.group(3) != "*" else None
+    return start, end, total
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(4 * 1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest().lower()
+
+
+def probe_local_image_backend() -> dict[str, Any]:
+    """Honestly report whether a local SDXL/Flux image runtime is installed."""
+    has_diffusers = importlib.util.find_spec("diffusers") is not None
+    sd_bin = shutil.which("sd-cli") or shutil.which("sd") or shutil.which("stable-diffusion")
+    if sd_bin:
+        return {
+            "available": True,
+            "backend": "sd.cpp",
+            "binary": sd_bin,
+            "execution_mode": "local_sd_cli",
+            "execution_status": "local_sd_cli",
+            "supported_formats": ["safetensors", "ckpt", "gguf"],
+        }
+    if has_diffusers:
+        return {
+            "available": True,
+            "backend": "diffusers",
+            "execution_mode": "local_diffusers",
+            "execution_status": "local_diffusers",
+            "supported_formats": ["safetensors", "ckpt"],
+        }
+    return {
+        "available": False,
+        "backend": None,
+        "execution_mode": "download_and_inspect_only",
+        "execution_status": "download_and_inspect_only",
+        "supported_formats": ["safetensors", "ckpt"],
+        "reason": "No local SDXL/Flux image generation runtime (diffusers/sd.cpp) detected; CivitAI checkpoints are download-and-inspect only.",
+    }
+
+
 class CivitAIAdapter:
     """Legal, bounded, SHA-256 verified CivitAI catalog & checkpoint downloader."""
+
+    probe_local_image_backend = staticmethod(probe_local_image_backend)
 
     def __init__(
         self,
@@ -128,10 +186,26 @@ class CivitAIAdapter:
         *,
         base_url: str = CIVITAI_API_BASE,
         timeout_s: float = 20.0,
+        allow_loopback: bool = False,
     ) -> None:
         self.api_key = api_key or os.environ.get("CIVITAI_API_KEY")
         self.base_url = base_url.rstrip("/")
         self.timeout_s = float(timeout_s)
+        self.allow_loopback = bool(allow_loopback)
+
+    def _is_allowed_download_url(self, download_url: str) -> bool:
+        parsed = urllib.parse.urlsplit(download_url)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme == "https" and (host == "civitai.com" or host.endswith(".civitai.com")):
+            return True
+        if parsed.scheme in ("http", "https") and host in _LOOPBACK_HOSTS:
+            base_parsed = urllib.parse.urlsplit(self.base_url)
+            if self.allow_loopback or (
+                (base_parsed.hostname or "").lower() in _LOOPBACK_HOSTS
+                and base_parsed.netloc == parsed.netloc
+            ):
+                return True
+        return False
 
     def _headers(self) -> dict[str, str]:
         headers = {"Accept": "application/json", "User-Agent": "ExyNova/1.0"}
@@ -174,7 +248,7 @@ class CivitAIAdapter:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
         return parse_civitai_items(data, sfw_only=sfw_only)
 
-    def download_verified(
+    def download_model_asset(
         self,
         download_url: str,
         dest_dir: str | Path,
@@ -183,12 +257,13 @@ class CivitAIAdapter:
         expected_sha256: str | None = None,
         max_bytes: int = DEFAULT_MAX_DOWNLOAD_BYTES,
         workspace_root: str | Path | None = None,
+        force: bool = False,
     ) -> dict[str, Any]:
-        """Stream a model file safely to disk with byte-cap and SHA-256 verification."""
-        parsed = urllib.parse.urlsplit(download_url)
-        if parsed.scheme != "https" or not parsed.netloc.endswith("civitai.com"):
+        """Stream a model asset to disk with HTTP Range resume, byte-cap, and SHA-256 verification."""
+        if not self._is_allowed_download_url(download_url):
             raise CivitAIError(f"Refusing non-CivitAI HTTPS URL: {download_url!r}")
 
+        parsed = urllib.parse.urlsplit(download_url)
         target_dir = Path(dest_dir).resolve()
         if workspace_root is not None:
             safe, resolved = check_workspace_path_safe(workspace_root, target_dir)
@@ -199,44 +274,161 @@ class CivitAIAdapter:
         out_name = _sanitize_filename(filename or Path(parsed.path).name or "model.safetensors")
         out_path = target_dir / out_name
         tmp_path = out_path.with_suffix(out_path.suffix + ".part")
+        if force:
+            tmp_path.unlink(missing_ok=True)
 
-        req = urllib.request.Request(download_url, headers=self._headers(), method="GET")
-        hasher = hashlib.sha256()
-        total = 0
-        try:
+        notes: list[str] = []
+        existing_bytes = tmp_path.stat().st_size if tmp_path.is_file() else 0
+        if existing_bytes > max_bytes:
+            tmp_path.unlink(missing_ok=True)
+            raise CivitAIError(f"Existing partial download exceeds byte limit ({existing_bytes} > {max_bytes})")
+
+        def _fetch(use_range: bool) -> tuple[int, int, str]:
+            nonlocal existing_bytes
+            headers = self._headers()
+            cur_existing = existing_bytes if (use_range and existing_bytes > 0) else 0
+            if cur_existing > 0:
+                headers["Range"] = f"bytes={cur_existing}-"
+            req = urllib.request.Request(download_url, headers=headers, method="GET")
             with urllib.request.urlopen(req, timeout=max(self.timeout_s, 60.0)) as resp:
+                status = getattr(resp, "status", None) or resp.getcode() or 200
+                cr_start, _cr_end, cr_total = _parse_content_range(resp.headers.get("Content-Range"))
+                if cr_total is not None and cr_total > max_bytes:
+                    raise CivitAIError(f"Content-Range total {cr_total} exceeds limit {max_bytes}")
+
                 cl_raw = resp.headers.get("Content-Length")
-                if cl_raw:
+                expected_resp_len: int | None = None
+                if cl_raw is not None:
                     try:
-                        if int(cl_raw) > max_bytes:
-                            raise CivitAIError(f"Content-Length {cl_raw} exceeds limit {max_bytes}")
+                        expected_resp_len = int(cl_raw)
                     except ValueError:
-                        pass
-                with tmp_path.open("wb") as handle:
+                        expected_resp_len = None
+
+                if cur_existing > 0 and status == 206 and (cr_start is None or cr_start == cur_existing):
+                    resumed = cur_existing
+                    mode = "ab"
+                    hasher = hashlib.sha256()
+                    with tmp_path.open("rb") as prev:
+                        for chunk in iter(lambda: prev.read(4 * 1024 * 1024), b""):
+                            hasher.update(chunk)
+                else:
+                    resumed = 0
+                    mode = "wb"
+                    hasher = hashlib.sha256()
+
+                if expected_resp_len is not None and (resumed + expected_resp_len) > max_bytes:
+                    raise CivitAIError(
+                        f"Content-Length {resumed + expected_resp_len} exceeds limit {max_bytes}"
+                    )
+
+                total = resumed
+                bytes_this_req = 0
+                with tmp_path.open(mode) as handle:
                     while True:
                         chunk = resp.read(1024 * 1024)
                         if not chunk:
                             break
                         total += len(chunk)
+                        bytes_this_req += len(chunk)
                         if total > max_bytes:
                             raise CivitAIError(f"Download exceeded byte limit ({total} > {max_bytes})")
                         handle.write(chunk)
                         hasher.update(chunk)
-            actual_sha = hasher.hexdigest().lower()
-            if expected_sha256 and actual_sha != expected_sha256.strip().lower():
-                raise CivitAIError(
-                    f"SHA-256 mismatch for {out_name}: expected {expected_sha256}, got {actual_sha}"
-                )
-            tmp_path.replace(out_path)
-        except BaseException:
-            tmp_path.unlink(missing_ok=True)
-            raise
 
+                if expected_resp_len is not None and bytes_this_req < expected_resp_len:
+                    raise CivitAIError(
+                        f"Download interrupted for {out_name}: received {bytes_this_req} of {expected_resp_len} bytes"
+                    )
+                return resumed, total, hasher.hexdigest().lower()
+
+        resumed_from_bytes = 0
+        total = 0
+        actual_sha = ""
+        try:
+            resumed_from_bytes, total, actual_sha = _fetch(use_range=True)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 416 and existing_bytes > 0:
+                _s, _e, cr_total = _parse_content_range(exc.headers.get("Content-Range") if exc.headers else None)
+                exc.close()
+                if cr_total is not None and existing_bytes > cr_total:
+                    tmp_path.unlink(missing_ok=True)
+                    existing_bytes = 0
+                    try:
+                        resumed_from_bytes, total, actual_sha = _fetch(use_range=False)
+                    except Exception as retry_exc:
+                        raise CivitAIError(f"CivitAI download failed: {retry_exc}") from retry_exc
+                else:
+                    resumed_from_bytes = existing_bytes
+                    total = existing_bytes
+                    actual_sha = _sha256_file(tmp_path)
+                    notes.append("server returned 416 Range Not Satisfiable; verified existing .part file")
+            else:
+                exc.close()
+                raise CivitAIError(f"CivitAI HTTP {exc.code}: {exc.reason}") from exc
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+            # Keep .part intact so subsequent download_model_asset calls can resume via Range
+            raise CivitAIError(f"CivitAI download interrupted: {exc}") from exc
+
+        if expected_sha256 and actual_sha != expected_sha256.strip().lower():
+            tmp_path.unlink(missing_ok=True)
+            raise CivitAIError(
+                f"SHA-256 mismatch for {out_name}: expected {expected_sha256}, got {actual_sha}"
+            )
+        tmp_path.replace(out_path)
+
+        backend = probe_local_image_backend()
         return {
             "ok": True,
             "path": str(out_path),
             "bytes": total,
+            "resumed_from_bytes": resumed_from_bytes,
             "sha256": actual_sha,
             "sha256_verified": bool(expected_sha256),
-            "execution_status": "download_and_inspect_only",
+            "execution_status": backend["execution_status"],
+            "execution_mode": backend["execution_mode"],
+            "notes": notes,
         }
+
+    def download_verified(
+        self,
+        download_url: str,
+        dest_dir: str | Path,
+        *,
+        filename: str | None = None,
+        expected_sha256: str | None = None,
+        max_bytes: int = DEFAULT_MAX_DOWNLOAD_BYTES,
+        workspace_root: str | Path | None = None,
+    ) -> dict[str, Any]:
+        """Backwards-compatible alias for :meth:`download_model_asset`."""
+        return self.download_model_asset(
+            download_url,
+            dest_dir,
+            filename=filename,
+            expected_sha256=expected_sha256,
+            max_bytes=max_bytes,
+            workspace_root=workspace_root,
+        )
+
+
+def download_model_asset(
+    download_url: str,
+    dest_dir: str | Path,
+    *,
+    filename: str | None = None,
+    expected_sha256: str | None = None,
+    max_bytes: int = DEFAULT_MAX_DOWNLOAD_BYTES,
+    workspace_root: str | Path | None = None,
+    api_key: str | None = None,
+    allow_loopback: bool = False,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Download or resume a CivitAI model asset with Range resume and SHA-256 verification."""
+    return CivitAIAdapter(api_key=api_key, allow_loopback=allow_loopback).download_model_asset(
+        download_url,
+        dest_dir,
+        filename=filename,
+        expected_sha256=expected_sha256,
+        max_bytes=max_bytes,
+        workspace_root=workspace_root,
+        force=force,
+    )
