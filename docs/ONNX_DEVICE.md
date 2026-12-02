@@ -105,9 +105,8 @@ bandbreitengebunden, sodass zusätzliche Threads nichts bringen.
 MobileNetV2 (`mobilenetv2-7.onnx`) hat 54 Conv-Knoten, davon **17** mit
 `group > 1` und `group == C_in == C_out` (Depthwise). Nachgezählt mit dem
 Repo-Parser, Rohdaten in
-[`docs/evidence/mobilenetv2_depthwise_count.json`](evidence/mobilenetv2_depthwise_count.json) —
-die früher genannte Zahl 19 war die Zahl der CPU-Conv-Knoten eines Laufs, nicht
-die Depthwise-Zahl des Modells. Der allgemeine Conv-Kernel indiziert Gewichte als
+[`docs/evidence/mobilenetv2_depthwise_count.json`](evidence/mobilenetv2_depthwise_count.json).
+Eine frühere Angabe von 19 war schlicht falsch und ist hier korrigiert. Der allgemeine Conv-Kernel indiziert Gewichte als
 `[C_out][C_in][KH][KW]`; ein Depthwise-Layer speichert aber einen Filter pro
 Kanal (`[C][1][KH][KW]`). Deshalb fielen diese 17 Knoten bisher aus dem
 GPU-Graph und liefen auf der CPU.
@@ -134,7 +133,14 @@ Host-Beweis (dieser Lauf, Rohdaten in
   skalaren Referenz: Depthwise 3×3 s1/s2, allgemein 3×3 s2 (W_out = 5, also
   nicht durch 4 teilbar) und 1×1,
 - jede Ausgabepixel-Position gehört genau einem Tile, und die Workgroup-Zahl
-  deckt alle Invocations ab (inklusive 112×112-Depthwise).
+  deckt alle Invocations ab (inklusive 112×112-Depthwise),
+- **echte Ausführung der SPIR-V-Kernel:** `tests/test_host_vulkan_conv.cpp`
+  startet einen headless Vulkan-Compute-Context (lädt `vulkan-1.dll` zur Laufzeit,
+  kein Import-Lib) und führt beide Kernel auf dem Host-GPU-Gerät aus. Ergebnis
+  dieses Laufs: Intel Iris Xe Graphics (API 1.4.323), alle vier Fälle
+  (Depthwise s1/s2, getileter Conv mit W_out = 5, 1×1) **bit-identisch** zur
+  skalaren Referenz. Das ist ein Desktop-GPU-Beweis für die Shader, keine
+  Adreno-Messung.
 
 Fallback-Einträge nennen die Conv-Art jetzt beim Namen (`Conv(depthwise)`,
 `Conv(group=N)`, sonst nur `Conv`), damit die Zielvorgabe „kein Depthwise-Conv im
@@ -142,6 +148,10 @@ Fallback-Einträge nennen die Conv-Art jetzt beim Namen (`Conv(depthwise)`,
 `t != b` oder `l != r`) bleiben bewusst auf der CPU: beide Shader nehmen einen
 Pad-Wert pro Achse, ein anderer Output-Rahmen würde sonst über den Puffer
 schreiben.
+
+Der Host-Test braucht Vulkan-Header (`VULKAN_SDK` oder
+`build-host/vkheaders`, siehe CMake-Kommentar); ohne Gerät/Header beendet er
+sich mit `SKIP` und Exit 0, damit ctest auf fremden Rechnern grün bleibt.
 
 Noch offen: ein Lauf auf dem A56, der belegt, dass eine GPU-Anfrage für
 MobileNetV2 **keinen** Depthwise-Conv mehr im `fallbacks`-Array meldet und dass

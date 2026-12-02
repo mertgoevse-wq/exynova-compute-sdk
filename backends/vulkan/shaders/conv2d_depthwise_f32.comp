@@ -1,8 +1,8 @@
 #version 450
 // Depthwise convolution in NCHW, one invocation per output element.
 //
-// MobileNetV2 spends 19 of its 102 convs on depthwise 3x3 layers with
-// group == C_in == C_out. The general conv kernel indexes weights as
+// MobileNetV2 (mobilenetv2-7.onnx) has 54 conv nodes, 17 of them depthwise
+// (group == C_in == C_out); docs/evidence/mobilenetv2_depthwise_count.json. The general conv kernel indexes weights as
 // [C_out][C_in][KH][KW]; a depthwise layer stores one filter per channel
 // ([C][1][KH][KW]), so it needs its own weight stride and channel mapping.
 // Arithmetic order matches the scalar reference exactly: bias, then ic, kh, kw.

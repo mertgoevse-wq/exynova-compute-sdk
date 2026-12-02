@@ -10,6 +10,7 @@ use the depthwise and tiled entry points.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import unittest
@@ -19,9 +20,31 @@ ROOT = Path(__file__).resolve().parent.parent
 SHADER_DIR = ROOT / "backends" / "vulkan" / "shaders"
 HEADER = ROOT / "backends" / "vulkan" / "generated" / "shaders_spv.h"
 
-GLSLC_CANDIDATES = [
-    Path(r"C:\Users\Win11 Pro\Android\Sdk\ndk\27.2.12479018\shader-tools\windows-x86_64\glslc.exe"),
-]
+def glslc_candidates() -> list[Path]:
+    candidates: list[Path] = []
+    env = os.environ.get("GLSLC")
+    if env:
+        candidates.append(Path(env))
+    ndk_home = os.environ.get("ANDROID_NDK_HOME")
+    if ndk_home:
+        candidates.append(Path(ndk_home) / "shader-tools" / "windows-x86_64" / "glslc.exe")
+    # SDK roots from the environment or local.properties, then the newest NDK
+    sdks: list[Path] = []
+    for key in ("ANDROID_SDK_ROOT", "ANDROID_HOME"):
+        if os.environ.get(key):
+            sdks.append(Path(os.environ[key]))
+    props = ROOT / "local.properties"
+    if props.is_file():
+        for line in props.read_text(encoding="utf-8").splitlines():
+            if line.startswith("sdk.dir="):
+                sdks.append(Path(line.split("=", 1)[1].replace("\\", "/")))
+    for sdk in sdks:
+        candidates.extend(sorted((sdk / "ndk").glob("*/shader-tools/windows-x86_64/glslc.exe"),
+                                 reverse=True))
+    return candidates
+
+
+GLSLC_CANDIDATES = glslc_candidates()
 
 
 def glslc_available() -> bool:

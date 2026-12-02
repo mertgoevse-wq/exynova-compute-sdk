@@ -108,6 +108,29 @@ if(EXYNOVA_BUILD_HOST_TOOLS)
     target_link_libraries(test_conv_kernels PRIVATE exynova_host_runtime)
     add_test(NAME test_conv_kernels COMMAND test_conv_kernels)
 
+    # Real GPU execution of the two conv kernels on this host, when it has a
+    # Vulkan device and headers are available. vulkan-1.dll is loaded at
+    # runtime, so no import library is needed. The test skips with exit 0 on
+    # hosts without a Vulkan device.
+    if(WIN32)
+        set(_exynova_vk_include "")
+        # Only host-capable headers count: the NDK's vulkan.h pulls in
+        # android/api-level.h and does not compile with MSVC.
+        foreach(_cand
+                "$ENV{VULKAN_SDK}/Include"
+                "${CMAKE_BINARY_DIR}/vkheaders")
+            if(EXISTS "${_cand}/vulkan/vulkan.h")
+                set(_exynova_vk_include "${_cand}")
+                break()
+            endif()
+        endforeach()
+        if(_exynova_vk_include)
+            add_executable(test_host_vulkan_conv tests/test_host_vulkan_conv.cpp)
+            target_include_directories(test_host_vulkan_conv PRIVATE "${_exynova_vk_include}")
+            add_test(NAME test_host_vulkan_conv COMMAND test_host_vulkan_conv)
+        endif()
+    endif()
+
     add_executable(test_llm_engine
         tests/test_llm_engine.cpp
     )
