@@ -42,7 +42,7 @@ Ausgaben werden als FNV-1a-Hash plus Argmax zurückgegeben.
 Befehl: `exynova_onnx_bench <plan> --iters N --json`, identisch in der App über
 `nativeRunOnnxBenchJson` (gleiche Hashes je Modus).
 
-| Modell | Modus | Median ms | min–max | Speedup vs. scalar |
+| Modell | Modus | ms (Median; neue Zeilen best/mean) | min–max | Speedup vs. scalar |
 |---|---|---:|---:|---:|
 | MNIST-12 b8 (30 Iter.) | scalar | 2,55 | 2,41–2,83 | 1,00× |
 | MNIST-12 b8 | CPU (Threads) | 2,66 | 2,31–3,06 | 0,96× |
@@ -50,10 +50,20 @@ Befehl: `exynova_onnx_bench <plan> --iters N --json`, identisch in der App über
 | MNIST-12 b8 | Hybrid | 8,42 | 7,18–11,21 | 0,30× |
 | MobileNetV2 b1 (5 Iter.) | scalar | 122,05 | 117,1–138,6 | 1,00× |
 | MobileNetV2 b1 | CPU | 166,63 | 157,0–177,0 | 0,75× |
-| MobileNetV2 b1 | GPU | 344,09 | 322,4–350,8 | 0,37× |
+| MobileNetV2 b1 | GPU, alter Pfad | 344,09 | 322,4–350,8 | 0,37× |
+| MobileNetV2 b1 (5 Iter., 2.12., neuer Graph) | scalar | 115,99 (best) / 126,70 (mean) | – | 1,00× |
+| MobileNetV2 b1, neuer Graph | CPU | 121,52 / 144,60 | – | 0,95× |
+| MobileNetV2 b1, neuer Graph | GPU | 161,35 / 182,06 | – | 0,72× |
+
+Rohdaten des neuen Laufs:
+[`docs/evidence/device_2026-12-02/`](evidence/device_2026-12-02/summary.json)
+(`b1_{scalar,cpu,gpu}.json`, je 5 Iterationen, gekühlt, 45 s Pause zwischen den
+Modi). Der GPU-Lauf meldet `nodes_gpu=100`, `nodes_cpu=2` und als Fallbacks nur
+`GlobalAveragePool` und `Reshape` — **kein** Depthwise-Conv. Hash
+`0207dc6c3149d3d4`, argmax `881`, identisch zu scalar und CPU.
 
 Eine spätere Nachmessung (Audit 2) lag 5–12 % höher — MNIST hybrid 9,41 ms,
-MobileNet GPU 325 ms — also Thermal-/Scheduler-Drift bei gleichem Codepfad, keine
+MobileNet GPU 325 ms (alter Pfad) — also Thermal-/Scheduler-Drift bei gleichem Codepfad, keine
 andere Messmethode. Die Streuung ist Teil des Ergebnisses, nicht ein Ausreißer.
 
 Turbo (ONNX-Plan und Samsung-ENN parallel), 10 Iterationen, 3 Läufe:
@@ -92,15 +102,23 @@ argmax 7881 in allen Modi):
 |---|---:|---:|---:|
 | scalar | 560,7 | 622,9 | 1,00× |
 | CPU (Threads) | 558,2 | 598,9 | 1,00× |
-| GPU (Vulkan) | 1315,5 | 1377,2 | 0,43× |
+| GPU (Vulkan), alter Pfad | 1315,5 | 1377,2 | 0,43× |
+| scalar (2.12., neuer Graph) | 958,60 | 1040,41 | 1,00× |
+| CPU (Threads), neuer Graph | 893,52 | 936,78 | 1,07× |
+| GPU (Vulkan), neuer Graph | 1095,74 | 1244,00 | 0,87× |
 
-Batch 8 amortisiert die Dispatch-Kosten nicht: die GPU bleibt per-Dispatch und
-durch den naiven Conv-Shader langsamer, und die CPU ist bereits
-bandbreitengebunden, sodass zusätzliche Threads nichts bringen.
+Der neue GPU-Lauf (Rohdaten
+[`b8_gpu.json`](evidence/device_2026-12-02/b8_gpu.json)) meldet `nodes_gpu=100`,
+`nodes_cpu=2`, Fallbacks nur `GlobalAveragePool` und `Reshape`, Hash
+`086db718c181f5d7`, argmax `7881` — identisch zu scalar und CPU. Gegenüber dem
+alten Pfad ist b8-GPU um 17 % schneller (1315,5 → 1095,7 ms), bleibt aber
+langsamer als die CPU. Die absoluten Werte liegen höher als im ersten Lauf
+(560,7 ms), weil das Gerät bei diesem Lauf wärmer war; verglichen wird deshalb
+innerhalb desselben Laufs.
 
 ### 3.2 Vulkan-Kernel: Depthwise und Tiling
 
-**Status: Code und Host-Beweis fertig — Messung ausstehend, Gerät nicht verbunden.**
+**Status: auf dem A56 gemessen (2.12.), Host-Beweis zusätzlich vorhanden.**
 
 MobileNetV2 (`mobilenetv2-7.onnx`) hat 54 Conv-Knoten, davon **17** mit
 `group > 1` und `group == C_in == C_out` (Depthwise). Nachgezählt mit dem
@@ -154,10 +172,25 @@ Der Host-Test braucht Vulkan-Header (`VULKAN_SDK` oder
 `build-host/vkheaders`, siehe CMake-Kommentar); ohne Gerät/Header beendet er
 sich mit `SKIP` und Exit 0, damit ctest auf fremden Rechnern grün bleibt.
 
-Noch offen: ein Lauf auf dem A56, der belegt, dass eine GPU-Anfrage für
-MobileNetV2 **keinen** Depthwise-Conv mehr im `fallbacks`-Array meldet und dass
-Hash und argmax identisch zum Skalar-Pfad sind. Die GPU-Zahlen in §3 stammen
-vom alten Kernel und sind für den neuen Pfad nicht aussagekräftig.
+Gerätemessung (A56, 5 Iterationen, gekühlt, Rohdaten
+[`docs/evidence/device_2026-12-02/`](evidence/device_2026-12-02/summary.json)):
+
+- b1-GPU: **161,35 ms best / 182,06 ms mean**, 0,72× gegenüber scalar; b8-GPU:
+  **1095,74 ms best / 1244,00 ms mean**, 0,87×.
+- Beide GPU-Läufe melden **keinen Depthwise-Conv** im `fallbacks`-Array; übrig
+  bleiben nur `GlobalAveragePool` und `Reshape` (2 von 102 Knoten).
+- Hash und argmax sind in allen Modi identisch (b1 `0207dc6c3149d3d4`/881,
+  b8 `086db718c181f5d7`/7881).
+- Die GPU bleibt auf diesem Modell **langsamer als die CPU**. Sie wird deshalb
+  nicht als Gewinn verkauft; der Nutzen dieses Slices ist, dass der Graph nicht
+  mehr am Depthwise-Filter zerbricht (b8 1315,5 → 1095,7 ms) und die Ausgabe
+  exakt bleibt. Der Standardpfad für MobileNetV2 bleibt die CPU.
+
+Nebenbefund, der den alten GPU-Zahlen zugrunde lag: der Vulkan-Graph hatte
+einen Descriptor-Pool für nur 8 Knoten. MobileNetV2 hat 102, also brach der
+Graph bei Knoten 8 ab und der Rest lief per Einzel-Dispatch. Der Pool ist jetzt
+für volle Graphen dimensioniert (`graph_begin` resettet ihn vor jeder
+Aufnahme).
 
 ## 4. Warum die GPU (noch) nicht gewinnt — und was dagegen gebaut wurde
 

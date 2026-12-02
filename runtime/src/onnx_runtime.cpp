@@ -1145,6 +1145,7 @@ bool run_slice(const Plan& plan, const float* input, uint32_t slice, Mode mode,
         if (graph_ok && !handled) {
             bool attempted = true;
             bool recorded = false;
+            std::string gpu_node_err;
             if (node.op == kOpConv && ins.size() >= 2 && ins[0]->dims.size() == 4 &&
                 ins[1]->dims.size() == 4) {
                 const int64_t group = static_cast<int64_t>(node.attr_or(kAttrGroup, 0, 1));
@@ -1172,7 +1173,7 @@ bool run_slice(const Plan& plan, const float* input, uint32_t slice, Mode mode,
                         static_cast<uint32_t>(node.attr_or(kAttrStrides, 0, 1)),
                         static_cast<uint32_t>(node.attr_or(kAttrStrides, 1, 1)),
                         static_cast<uint32_t>(node.attr_or(kAttrPads, 0, 0)),
-                        static_cast<uint32_t>(node.attr_or(kAttrPads, 1, 0)), nullptr);
+                        static_cast<uint32_t>(node.attr_or(kAttrPads, 1, 0)), &gpu_node_err);
                     attempted = true;
                 } else if (group == 1 && dh == 1 && dw == 1 && graph_pads_ok && graph_open_ok()) {
                     recorded = gpu().backend.graph_conv(
@@ -1182,26 +1183,26 @@ bool run_slice(const Plan& plan, const float* input, uint32_t slice, Mode mode,
                         static_cast<uint32_t>(node.attr_or(kAttrStrides, 0, 1)),
                         static_cast<uint32_t>(node.attr_or(kAttrStrides, 1, 1)),
                         static_cast<uint32_t>(node.attr_or(kAttrPads, 0, 0)),
-                        static_cast<uint32_t>(node.attr_or(kAttrPads, 1, 0)), nullptr);
+                        static_cast<uint32_t>(node.attr_or(kAttrPads, 1, 0)), &gpu_node_err);
                     attempted = true;
                 } else {
                     attempted = false;
                 }
             } else if (node.op == kOpRelu && ins.size() == 1 && graph_open_ok()) {
                 recorded = gpu().backend.graph_relu(ins[0]->data, out->out,
-                                                    static_cast<size_t>(ins[0]->count), nullptr);
+                                                    static_cast<size_t>(ins[0]->count), &gpu_node_err);
             } else if (node.op == kOpAdd && ins.size() == 2 && ins[0]->count == ins[1]->count &&
                        graph_open_ok()) {
                 recorded = gpu().backend.graph_add(ins[0]->data, ins[1]->data, out->out,
-                                                   static_cast<size_t>(ins[0]->count), nullptr);
+                                                   static_cast<size_t>(ins[0]->count), &gpu_node_err);
             } else if (node.op == kOpMatMul && ins.size() == 2 && ins[0]->dims.size() == 2 &&
                        ins[1]->dims.size() == 2 && graph_open_ok()) {
                 recorded = gpu().backend.graph_matmul(ins[0]->data, ins[1]->data, out->out,
                                                       ins[0]->dims[0], ins[1]->dims[1],
-                                                      ins[0]->dims[1], true, nullptr);
+                                                      ins[0]->dims[1], true, &gpu_node_err);
             } else if (node.op == kOpSoftmax && ins[0]->dims.size() == 2 && graph_open_ok()) {
                 recorded = gpu().backend.graph_softmax(ins[0]->data, out->out, ins[0]->dims[0],
-                                                       ins[0]->dims[1], nullptr);
+                                                       ins[0]->dims[1], &gpu_node_err);
             } else {
                 attempted = false;
             }
@@ -1210,6 +1211,10 @@ bool run_slice(const Plan& plan, const float* input, uint32_t slice, Mode mode,
                 used_gpu = true;
                 graph_written.push_back(out->out);
             } else if (attempted) {
+                if (std::getenv("EXYNOVA_ONNX_TRACE") != nullptr) {
+                    std::fprintf(stderr, "graph node %zu op=%d failed: %s\n", ni, node.op,
+                                 gpu_node_err.empty() ? "(no error text)" : gpu_node_err.c_str());
+                }
                 graph_flush();
                 graph_ok = false;
             }

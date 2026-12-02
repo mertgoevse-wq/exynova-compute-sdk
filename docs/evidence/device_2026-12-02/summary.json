@@ -1,0 +1,87 @@
+{
+  "schema": "exynova.onnx.device_run.v1",
+  "captured": "2026-12-02",
+  "device": "SM-A566B (Galaxy A56), Android 17",
+  "iters": 5,
+  "note": "one cooled run per mode, 45-60 s pause between runs; best and mean as reported by the CLI",
+  "runs": {
+    "b1_cpu": {
+      "batch": 1,
+      "mode": "cpu",
+      "best_ms": 121.522,
+      "mean_ms": 144.595,
+      "argmax": 881,
+      "output_hash": "0207dc6c3149d3d4",
+      "nodes_gpu": 0,
+      "nodes_cpu": 102,
+      "fallbacks": [],
+      "plan_sha256": "2545d8c54ff240ce6ae18473d4aa4b9d9dbffc757a2512429593911667bc3109"
+    },
+    "b1_gpu": {
+      "batch": 1,
+      "mode": "gpu",
+      "best_ms": 161.35,
+      "mean_ms": 182.059,
+      "argmax": 881,
+      "output_hash": "0207dc6c3149d3d4",
+      "nodes_gpu": 100,
+      "nodes_cpu": 2,
+      "fallbacks": [
+        "node 99 GlobalAveragePool ran on CPU (mobilenetv20_features_pool0_fwd)",
+        "node 101 Reshape ran on CPU (mobilenetv20_output_flatten0_reshape0)"
+      ],
+      "plan_sha256": "2545d8c54ff240ce6ae18473d4aa4b9d9dbffc757a2512429593911667bc3109"
+    },
+    "b1_scalar": {
+      "batch": 1,
+      "mode": "scalar",
+      "best_ms": 115.989,
+      "mean_ms": 126.703,
+      "argmax": 881,
+      "output_hash": "0207dc6c3149d3d4",
+      "nodes_gpu": 0,
+      "nodes_cpu": 102,
+      "fallbacks": [],
+      "plan_sha256": "2545d8c54ff240ce6ae18473d4aa4b9d9dbffc757a2512429593911667bc3109"
+    },
+    "b8_cpu": {
+      "batch": 8,
+      "mode": "cpu",
+      "best_ms": 893.52,
+      "mean_ms": 936.782,
+      "argmax": 7881,
+      "output_hash": "086db718c181f5d7",
+      "nodes_gpu": 0,
+      "nodes_cpu": 102,
+      "fallbacks": [],
+      "plan_sha256": "50e0554dfe974d430b58536f59d9cf375741fa159be2812dd2fcfcf3693fda9e"
+    },
+    "b8_gpu": {
+      "batch": 8,
+      "mode": "gpu",
+      "best_ms": 1095.744,
+      "mean_ms": 1243.996,
+      "argmax": 7881,
+      "output_hash": "086db718c181f5d7",
+      "nodes_gpu": 100,
+      "nodes_cpu": 2,
+      "fallbacks": [
+        "node 99 GlobalAveragePool ran on CPU (mobilenetv20_features_pool0_fwd)",
+        "node 101 Reshape ran on CPU (mobilenetv20_output_flatten0_reshape0)"
+      ],
+      "plan_sha256": "50e0554dfe974d430b58536f59d9cf375741fa159be2812dd2fcfcf3693fda9e"
+    },
+    "b8_scalar": {
+      "batch": 8,
+      "mode": "scalar",
+      "best_ms": 958.604,
+      "mean_ms": 1040.408,
+      "argmax": 7881,
+      "output_hash": "086db718c181f5d7",
+      "nodes_gpu": 0,
+      "nodes_cpu": 102,
+      "fallbacks": [],
+      "plan_sha256": "50e0554dfe974d430b58536f59d9cf375741fa159be2812dd2fcfcf3693fda9e"
+    }
+  }
+}

@@ -1487,13 +1487,17 @@ bool VulkanComputeBackend::initialize(std::string* err) {
         return false;
     }
 
+    // graph_record allocates one descriptor set per node, and a MobileNet graph
+    // has ~100 nodes. The old 8-set pool silently stopped the graph at node 8,
+    // so the whole rest of the model ran per dispatch. Size the pool for full
+    // graphs; graph_begin resets it before every recording.
     VkDescriptorPoolSize pool_size{};
     pool_size.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    pool_size.descriptorCount = 32;
+    pool_size.descriptorCount = 4096;
 
     VkDescriptorPoolCreateInfo dp_info{};
     dp_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    dp_info.maxSets = 8;
+    dp_info.maxSets = 1024;
     dp_info.poolSizeCount = 1;
     dp_info.pPoolSizes = &pool_size;
 
