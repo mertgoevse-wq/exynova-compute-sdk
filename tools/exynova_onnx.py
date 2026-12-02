@@ -9,6 +9,7 @@ Commands
 inspect <model.onnx>   decode the graph and print a summary (+ static shapes)
 plan    <model.onnx>   partition onto NPU / GPU / CPU and print the plan
 compile <model.onnx>   write a deterministic ``.exynn`` plan container
+exec    <model.onnx>   run the supported subset with the numpy reference executor
 zoo                    list the curated permissive ONNX model zoo
 
 Examples
@@ -16,20 +17,29 @@ Examples
     python tools/exynova_onnx.py inspect mobilenetv3.onnx --json
     python tools/exynova_onnx.py plan mobilenetv3.onnx --json --out plan.exynn
     python tools/exynova_onnx.py compile mobilenetv3.onnx -o mobilenetv3.exynn
+    python tools/exynova_onnx.py exec student.onnx --zeros --json
     python tools/exynova_onnx.py zoo --json
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from pathlib import Path
+
+import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from compiler.exynova_compile.onnx_exec import (  # noqa: E402
+    OnnxExecError,
+    execute_onnx,
+    unsupported_nodes,
+)
 from compiler.exynova_compile.onnx_bridge import (  # noqa: E402
     OnnxError,
     build_plan,
@@ -114,6 +124,54 @@ def cmd_compile(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_exec(args: argparse.Namespace) -> int:
+    model = read_onnx(args.model)
+    missing = unsupported_nodes(model)
+    if missing:
+        detail = ", ".join(f"#{i} {op}" for i, op in missing[:8])
+        print(f"error: unsupported op(s): {detail}", file=sys.stderr)
+        return 1
+    feeds: dict[str, np.ndarray] = {}
+    for spec in args.feed or []:
+        name, _, raw = spec.partition("=")
+        if not name or not raw:
+            print(f"error: --feed expects name=[...], got {spec!r}", file=sys.stderr)
+            return 2
+        feeds[name] = np.asarray(json.loads(raw), dtype=np.float32)
+    if args.zeros:
+        for info in model.inputs:
+            if info.name in model.initializers:
+                continue
+            shape = [int(d) if d is not None else 1 for d in (info.shape or [1])]
+            feeds.setdefault(info.name, np.zeros(shape, dtype=np.float32))
+    outputs = execute_onnx(model, feeds)
+    payload = {
+        "schema": "exynova.onnx.exec.v1",
+        "file": model.source_name,
+        "sha256": model.sha256,
+        "ops": sorted({node.op_type for node in model.nodes}),
+        "outputs": {
+            name: {
+                "shape": list(array.shape),
+                "dtype": str(array.dtype),
+                "finite": bool(np.isfinite(array).all()),
+                "sha256": hashlib.sha256(np.ascontiguousarray(array, dtype="<f4").tobytes()).hexdigest(),
+                "values_sample": [round(float(v), 6) for v in array.reshape(-1)[:8]],
+            }
+            for name, array in outputs.items()
+        },
+        "executor": "numpy_reference_host",
+        "on_device": False,
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        print(f"executed {model.source_name} on the numpy host reference")
+        for name, info in payload["outputs"].items():
+            print(f"  {name}: shape={info['shape']} finite={info['finite']} sample={info['values_sample']}")
+    return 0 if all(info["finite"] for info in payload["outputs"].values()) else 1
+
+
 def cmd_zoo(args: argparse.Namespace) -> int:
     models = load_model_zoo()
     errors = validate_model_zoo(models)
@@ -169,6 +227,13 @@ def main(argv: list[str] | None = None) -> int:
     add_json(p_compile)
     p_compile.set_defaults(func=cmd_compile)
 
+    p_exec = sub.add_parser("exec", help="run the supported ONNX subset with numpy")
+    p_exec.add_argument("model")
+    p_exec.add_argument("--feed", action="append", help="name=[JSON array]; repeatable")
+    p_exec.add_argument("--zeros", action="store_true", help="fill unspecified inputs with zeros")
+    add_json(p_exec)
+    p_exec.set_defaults(func=cmd_exec)
+
     p_zoo = sub.add_parser("zoo", help="list the curated model zoo")
     add_json(p_zoo)
     p_zoo.set_defaults(func=cmd_zoo)
@@ -176,7 +241,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
-    except (OnnxError, OSError) as exc:
+    except (OnnxError, OnnxExecError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

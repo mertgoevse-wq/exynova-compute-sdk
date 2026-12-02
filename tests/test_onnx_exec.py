@@ -1,0 +1,125 @@
+"""Numerical tests for the host ONNX reference executor (no onnxruntime)."""
+
+from __future__ import annotations
+
+import unittest
+
+import numpy as np
+
+from compiler.exynova_compile.onnx_bridge import (
+    encode_model,
+    encode_node,
+    encode_tensor,
+    encode_value_info,
+    read_onnx,
+)
+from compiler.exynova_compile.onnx_exec import (
+    OnnxExecError,
+    execute_onnx,
+    unsupported_nodes,
+)
+
+
+class OnnxExecTest(unittest.TestCase):
+    def test_mlp_matches_hand_computed_values(self) -> None:
+        raw = encode_model(
+            "mlp",
+            [
+                encode_node("MatMul", ["x", "w"], ["mm"]),
+                encode_node("Add", ["mm", "b"], ["biased"]),
+                encode_node("Relu", ["biased"], ["act"]),
+                encode_node("Softmax", ["act"], ["probs"]),
+            ],
+            [
+                encode_tensor("w", np.asarray([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32)),
+                encode_tensor("b", np.asarray([1.0, -1.0], dtype=np.float32)),
+            ],
+            [encode_value_info("x", [2])],
+            [encode_value_info("probs", [2])],
+        )
+        model = read_onnx(raw)
+        out = execute_onnx(model, {"x": np.asarray([1.0, 1.0], dtype=np.float32)})
+        # [1,1] @ [[1,2],[3,4]] = [4,6]; +[1,-1] = [5,5]; relu keeps; softmax = [0.5,0.5]
+        np.testing.assert_allclose(out["probs"], np.asarray([0.5, 0.5]), atol=1e-6)
+
+    def test_conv_2d_valid_matches_expected(self) -> None:
+        raw = encode_model(
+            "conv",
+            [encode_node("Conv", ["x", "w"], ["y"])],
+            [encode_tensor("w", np.ones((1, 1, 2, 2), dtype=np.float32))],
+            [encode_value_info("x", [1, 1, 3, 3])],
+            [encode_value_info("y", [1, 1, 2, 2])],
+        )
+        model = read_onnx(raw)
+        out = execute_onnx(model, {"x": np.ones((1, 1, 3, 3), dtype=np.float32)})
+        np.testing.assert_allclose(out["y"], np.full((1, 1, 2, 2), 4.0), atol=1e-6)
+
+    def test_conv_with_padding_and_stride(self) -> None:
+        raw = encode_model(
+            "conv_pad",
+            [encode_node("Conv", ["x", "w"], ["y"], attrs=None)],
+            [encode_tensor("w", np.ones((1, 1, 2, 2), dtype=np.float32))],
+            [encode_value_info("x", [1, 1, 2, 2])],
+            [encode_value_info("y", [1, 1, 3, 3])],
+        )
+        model = read_onnx(raw)
+        # Patch the pads attribute the way the decoder stores ints.
+        model.nodes[0].attrs["pads"] = [1, 1, 1, 1]
+        out = execute_onnx(model, {"x": np.ones((1, 1, 2, 2), dtype=np.float32)})
+        # 4x4 zero-padded map, 2x2 ones kernel: edge windows sum 1-2, centre sums 4.
+        expected = np.asarray([[1.0, 2.0, 1.0], [2.0, 4.0, 2.0], [1.0, 2.0, 1.0]])
+        np.testing.assert_allclose(out["y"], expected.reshape(1, 1, 3, 3), atol=1e-6)
+
+    def test_gemm_transpose(self) -> None:
+        raw = encode_model(
+            "gemm",
+            [encode_node("Gemm", ["x", "w"], ["y"], attrs=None)],
+            [encode_tensor("w", np.asarray([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32))],
+            [encode_value_info("x", [2])],
+            [encode_value_info("y", [2])],
+        )
+        model = read_onnx(raw)
+        model.nodes[0].attrs["transB"] = 1
+        out = execute_onnx(model, {"x": np.asarray([1.0, 1.0], dtype=np.float32)})
+        # x @ W^T = [1*1 + 1*2, 1*3 + 1*4] = [3, 7]
+        np.testing.assert_allclose(out["y"], np.asarray([3.0, 7.0]), atol=1e-6)
+
+    def test_unsupported_op_is_named_not_ignored(self) -> None:
+        raw = encode_model(
+            "odd",
+            [encode_node("Einsum", ["x"], ["y"])],
+            [],
+            [encode_value_info("x", [2])],
+            [encode_value_info("y", [2])],
+        )
+        model = read_onnx(raw)
+        self.assertEqual(unsupported_nodes(model), [(0, "Einsum")])
+        with self.assertRaises(OnnxExecError) as ctx:
+            execute_onnx(model, {"x": np.asarray([1.0, 2.0], dtype=np.float32)})
+        self.assertIn("Einsum", str(ctx.exception))
+
+    def test_missing_feed_is_rejected(self) -> None:
+        raw = encode_model(
+            "id",
+            [encode_node("Identity", ["x"], ["y"])],
+            [],
+            [encode_value_info("x", [2])],
+            [encode_value_info("y", [2])],
+        )
+        with self.assertRaises(OnnxExecError):
+            execute_onnx(read_onnx(raw), {})
+
+    def test_wrong_feed_shape_is_rejected(self) -> None:
+        raw = encode_model(
+            "id",
+            [encode_node("Identity", ["x"], ["y"])],
+            [],
+            [encode_value_info("x", [2, 3])],
+            [encode_value_info("y", [2, 3])],
+        )
+        with self.assertRaises(OnnxExecError):
+            execute_onnx(read_onnx(raw), {"x": np.zeros((3, 2), dtype=np.float32)})
+
+
+if __name__ == "__main__":
+    unittest.main()

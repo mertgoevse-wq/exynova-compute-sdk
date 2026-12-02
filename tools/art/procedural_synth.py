@@ -296,6 +296,21 @@ def synth_png(
     return save_png(synth(prompt, width, height, style=style, seed=seed), out_path)
 
 
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+
+    ap = argparse.ArgumentParser(description="Deterministic procedural prompt-to-image generator")
+    ap.add_argument("--prompt", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--size", type=int, default=512, help="square edge in pixels (default 512)")
+    ap.add_argument("--style", default="aurora", choices=sorted(STYLES))
+    ap.add_argument("--seed", type=int, default=0)
+    args = ap.parse_args(argv)
+    path = synth_png(args.prompt, args.out, args.size, args.size, style=args.style, seed=args.seed)
+    print(f"wrote {path} ({args.size}x{args.size}, style={args.style}, seed={args.seed})")
+    return 0
+
+
 __all__ = [
     "SCHEMA_VERSION",
     "STYLES",
@@ -306,4 +321,9 @@ __all__ = [
     "synth_frames",
     "synth_png",
     "value_noise",
+    "main",
 ]
+
+
+if __name__ == "__main__":  # pragma: no cover - CLI path
+    raise SystemExit(main())

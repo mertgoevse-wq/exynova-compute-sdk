@@ -120,7 +120,15 @@ class ShapeAndPartitionTests(unittest.TestCase):
         self.assertEqual(plan["status"]["blocker"], "BLK-05")
         # Nothing may run on an NPU backend today.
         self.assertNotIn("NPU_ENN", plan["summary"]["nodes_by_runtime_backend"])
-        self.assertTrue(plan["summary"]["partition_feasible"])
+        # Kernels exist, but no graph executor is wired into the runtime yet:
+        # the plan must not claim the model is runnable today.
+        self.assertTrue(all(n["kernel_available"] for n in plan["nodes"]))
+        self.assertFalse(any(n["runnable_today"] for n in plan["nodes"]))
+        self.assertFalse(plan["summary"]["partition_feasible"])
+        self.assertTrue(plan["summary"]["structural_partition_complete"])
+        self.assertFalse(plan["status"]["gpu_executable"])
+        self.assertFalse(plan["status"]["cpu_executable"])
+        self.assertEqual(plan["status"]["executor"], "none")
 
     def test_dynamic_shape_rejects_npu_assignment(self) -> None:
         plan = build_plan(read_onnx(_tiny_cnn(dynamic_hw=True)))

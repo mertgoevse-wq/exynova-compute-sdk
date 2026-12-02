@@ -1380,7 +1380,11 @@ def build_plan(model: OnnxModel) -> dict[str, Any]:
                 "input_dtype": dtype,
                 "target_pu": target,
                 "runtime_backend": runtime,
-                "runnable_today": runtime != "NPU_ENN",
+                # A kernel exists for this op, but no ONNX graph executor is wired
+                # into the runtime yet. Do not claim it runs.
+                "kernel_available": True,
+                "runnable_today": False,
+                "reason_execution": "structural plan only: no ONNX graph executor is wired into the runtime in this build",
                 "flops": flops,
                 "output_shapes": [s for s in shapes],
                 "reason": reason,
@@ -1451,14 +1455,21 @@ def build_plan(model: OnnxModel) -> dict[str, Any]:
             "npu_structural_flop_share": round(npu_flops / total_flops, 4) if total_flops else 0.0,
             "estimated_activation_bytes": activation_bytes,
             "estimated_peak_bytes": model.initializer_bytes() + activation_bytes,
-            "partition_feasible": bool(total_nodes) and all(n["runnable_today"] for n in nodes),
+            "structural_partition_complete": bool(total_nodes),
+            "partition_feasible": False,
             "full_npu_partition": bool(total_nodes) and npu_nodes == total_nodes,
         },
         "status": {
             "npu_executable": False,
             "isa_verified": False,
-            "gpu_executable": True,
-            "cpu_executable": True,
+            # Kernels exist (Vulkan matmul/add/relu/softmax, CPU NEON), but the
+            # graph executor is not part of this build. Host validation happens
+            # through compiler/exynova_compile/onnx_exec.py, never silently.
+            "gpu_executable": False,
+            "cpu_executable": False,
+            "host_reference_executable": True,
+            "executor": "none",
+            "executor_reason": "no ONNX graph executor in runtime/sdk/android; use tools/exynova_onnx.py exec for host reference output",
             "blocker": "BLK-05",
             "reason": _BLOCKER_REASON,
             "npu_structural_nodes": npu_nodes,
