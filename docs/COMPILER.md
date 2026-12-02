@@ -108,7 +108,7 @@ still names the kernels that dispatch actually uses:
 | **Galaxy A56 GPU, Qwen2.5-3B** | **1.67 tok/s** (32 tokens), TTFT 4.95 s, 2.72 GiB RSS |
 | Galaxy A56 CPU, Qwen2.5-3B | 0.35 tok/s → **4.8× GPU win** |
 | **Galaxy A56 CPU, Qwen2.5-7B** | **0.07 tok/s** (4 tokens), load 53.7 s, TTFT 116.6 s, **4.95 GB RSS**, coherent `" Paris. The capital"` |
-| Galaxy A56 GPU, Qwen2.5-7B | **not verified**: load attempt produced no stdout/stderr, exit 255; cause not isolated; 5.39 GiB model vs ~2.5 GB `MemAvailable` in an earlier check |
+| Galaxy A56 GPU, Qwen2.5-7B | **verified**: 4 and 8 tokens, 0.28/0.24 tok/s, peak RSS 1568–1647 MB, Q8 KV, 256 MB GPU cache, `--mmap-advice sequential`; the earlier exit-255 attempt and the 45-minute no-output run remain documented as failures (cause: `MADV_RANDOM`) |
 | v3 baseline (same device, 64 tokens) | 6.3–9.1 tok/s under the same thermal variance; no v4-specific regression attributable |
 | `repack` of the 197.4 MB v3 SmolLM2 model | CORE copied byte-for-byte; identical token IDs/text; quantization metadata derived from the v3 flags (Q4 body, F32 embedding, Q4 head) |
 | Host/device determinism | 24 generated token IDs identical on Windows CPU and A56 GPU |
@@ -120,7 +120,7 @@ still names the kernels that dispatch actually uses:
 | Plan truth | FLOPs and kernels asserted in tests; repack quant flags asserted |
 | Sharded GGUF | llama.cpp `-00001-of-00002.gguf` families are resolved and merged tensor-by-tensor; missing siblings and mismatched architecture/version are rejected. 7B Q4_K_M ships as two shards, so this path is required for the 7B goal. |
 | Streaming container writer | Header/manifest/payload are written to the temp file with one incremental SHA-256 and one chunked verification pass; no `BytesIO` duplicate, so 3B compiled with the same pipeline and 7B is not blocked by a 3–4× memory peak. |
-| Python compiler tests | 31/31 PASS (`tests/test_compiler_compile.py`); full Python suite 109/109, `sync_benchmark_docs.py --check` green |
+| Python compiler tests | 34/34 PASS (`tests/test_compiler_compile.py`); full Python suite 128/128, `sync_benchmark_docs.py --check` green |
 | C++ v4 tests | 5/5 PASS (`tests/test_exyllm_v4.cpp`) |
 
 `GPU/CPU 0.8–0.94×` is reported honestly for SmolLM2-135M: small matvecs are
@@ -178,6 +178,14 @@ python tools/exynova_compile.py compile \
 
 # migrate an existing v3 model into one file
 python tools/exynova_compile.py repack old.exyllm -o new.exyllm --tokenizer old.exyllm.tok
+
+# generate an inspectable TFLite v3 subgraph of NPU-decomposed ops (BLK-05 stays BLOCKED)
+python tools/exynova_compile.py compile ./SmolLM2-135M-Instruct \
+  -o smollm2.exyllm --npu-tflite smollm2_npu_sub.tflite
+
+# bundle verified vendor .nnc / .tflite payloads into a single hybrid .exyllm v4
+python tools/exynova_compile.py npu-bundle smollm2.exyllm model.nnc \
+  -o smollm2_hybrid.exyllm --json
 
 # inspect / verify
 python tools/exynova_compile.py inspect model.exyllm

@@ -74,22 +74,29 @@ deshalb stehen beide Werte nebeneinander. Evidenz:
 | Qwen2.5-0.5B | 621.46 MiB | **15,07 tok/s** | 3,74 tok/s | **4,0×** | — |
 | Qwen2.5-1.5B | 1.44 GiB | **6,92 tok/s** | 1,20 tok/s | **5,8×** | — |
 | Qwen2.5-3B | 2.52 GiB | **1,21 tok/s** | 0,53 tok/s | **2,3×** | — |
-| Qwen2.5-7B | 5.39 GiB | **nicht verifiziert (Exit 255)** | 0,07 tok/s | — | 0,14 tok/s |
+| Qwen2.5-7B | 5.39 GiB | **0,28 tok/s** | 0,07 tok/s | **4,0×** | 0,14 tok/s |
 <!-- ssot:runtime4:end -->
 
 <!-- ssot:a56_gpu:begin -->
-| Modell | Tokens | Decode | Peak-RSS | Bedingung |
+| Modell | Tokens | Decode | Peak-RSS (CLI / Sampler) | Bedingung |
 |---|---:|---:|---:|---|
+| Qwen2.5-7B | 8 | 0,24 tok/s | 1567,66 MB | 8 tokens, max-seq-len 64, gpu-cache 256 MB, Q8 KV cache, mmap sequential (MADV_SEQUENTIAL + readahead), A56 (SM-A566B), 2026-12-02 |
+| Qwen2.5-0.5B | 16 | 5,45 tok/s | 451,73 MB | 16 tokens, max-seq-len 128, gpu-cache 256 MB, Q8 KV cache, file-backed CORE, mmap random (page cache fits), A56 (SM-A566B), 2026-12-02 |
+| Qwen2.5-0.5B | 16 | 2,64 tok/s | 280,29 MB | 16 tokens, max-seq-len 128, gpu-cache 256 MB, Q8 KV cache, file-backed CORE, mmap sequential (drops cached pages), A56 (SM-A566B), 2026-12-02 |
 | Qwen2.5-0.5B | 8 | 7,69 tok/s | 454,37 MB | 8 tokens, max-seq-len 128, gpu-cache 256 MB, mmap weights, A56 (SM-A566B), 2026-12-02 |
 | Qwen2.5-1.5B | 8 | 2,16 tok/s | 1130,23 MB | 8 tokens, max-seq-len 128, gpu-cache 256 MB, mmap weights, A56 (SM-A566B), 2026-12-02 |
+| Qwen2.5-3B | 16 | 0,47 tok/s | 1845,16 / 1869,05 MB | 16 tokens, max-seq-len 128, gpu-cache 256 MB, Q8 KV cache, file-backed CORE, mmap sequential (drops cached pages), A56 (SM-A566B), 2026-12-02 |
+| Qwen2.5-3B | 16 | 0,31 tok/s | 1814,56 / 1868,12 MB | 16 tokens, max-seq-len 128, gpu-cache 256 MB, Q8 KV cache, file-backed CORE, mmap random (2.7 GB does not stay cached), A56 (SM-A566B), 2026-12-02 |
 | Qwen2.5-3B | 6 | 1,24 tok/s | 1884,97 MB | 6 tokens, max-seq-len 64, gpu-cache 192 MB, mmap weights, A56 (SM-A566B), 2026-12-02 |
 <!-- ssot:a56_gpu:end -->
 
-Die Tabelle nutzt die neuesten 32-Token-Läufe; frühere Werte (0.5B 4,65–5,10/2,12–2,14; 1.5B 3,25–3,49/0,70; 3B 0,84 kalt) sind thermisch bedingte Abweichungen. 7B wurde aus zwei GGUF-Shards gemerged. Der A56-GPU-Ladeversuch lieferte keinen Output (Exit 255) und wird nicht als GPU-Erfolg gezählt; `MemAvailable` lag bei einem früheren Versuch bei ~2,5 GB bei 5,39 GiB Modellgröße. 7B-CPU lief mit 4,95 GB Peak-RSS und kohärentem Text; Host 5,66 GB.
+Die Tabelle nutzt die neuesten 32-Token-Läufe; frühere Werte (0.5B 4,65–5,10/2,12–2,14; 1.5B 3,25–3,49/0,70; 3B 0,84 kalt) sind thermisch bedingte Abweichungen. 7B wurde aus zwei GGUF-Shards gemerged. **Der A56-GPU-Lauf ist jetzt verifiziert:** 4 Tokens mit 25,7 s TTFT und 8 Tokens mit 24,5 s TTFT, 0,24–0,28 tok/s Decode, Peak-RSS 1568–1647 MB, Q8-KV-Cache, 256 MB GPU-Cache, `max-seq-len 64`. Der entscheidende Fix war `MADV_SEQUENTIAL` statt `MADV_RANDOM` im mmap-Loader: Read-Ahead plus `POSIX_FADV_SEQUENTIAL` verwandelten den 45-Minuten-Lauf ohne Token in einen abgeschlossenen Lauf. Der 8-Token-Lauf hat 7 gültige Telemetrie-Samples (`VmRSS` max 1.489.912 kB, `MemAvailable` min 2.874.300 kB, AP 49,6 °C, Akku 34,4 °C); der erste 4-Token-Erfolg entstand vor dem Sampler-Quoting-Fix und hat deshalb 0 gültige Samples, sein CLI-JSON ist aber vollständig. 7B-CPU lief mit 4,95 GB Peak-RSS und kohärentem Text; Host 5,66 GB.
 
-**7B-Speicherversuche vom `2026-12-02` (ehrlich, nicht als Erfolg gezählt):**
+**16-Token-Streaming mit file-backed CORE (A56-GPU, Q8-KV):** 0.5B erreicht mit `--mmap-advice random` **5,45 tok/s** (Peak-RSS 451,73 MB), mit `sequential` nur **2,64 tok/s** (280,29 MB), weil der Read-Ahead die Seiten hinter sich verwirft und das 619-MB-Modell sonst im Page-Cache bleibt. 3B ist umgekehrt: 2,7 GB bleiben nicht im Cache, deshalb gewinnt `sequential` mit **0,47** gegen **0,31 tok/s** (`random`, 1814,56 MB). Für Modelle, die in den Page-Cache passen, ist `random` die bessere Wahl; 3B und das 5,4-GiB-7B brauchen `sequential`.
 
-- **A56-GPU, zweiter Versuch:** 45 Minuten ohne jeden Output, abwechselnd `R`/`D` (I/O-blockiert), `VmRSS ≈ 0,9 GiB`, Sys-CPU-Zeit ≈ 175 s, vom Agenten beendet. Telemetrie: `local_artifacts/evidence/qwen25_7b_a56_gpu_4tok.telemetry.json`.
+**7B-Speicherversuche vom `2026-12-02` (die fehlgeschlagenen Läufe bleiben als Evidenz stehen):**
+
+- **A56-GPU, erster Versuch:** 45 Minuten ohne jeden Output, abwechselnd `R`/`D` (I/O-blockiert), `VmRSS ≈ 0,9 GiB`, Sys-CPU-Zeit ≈ 175 s, vom Agenten beendet. Telemetrie: `local_artifacts/evidence/qwen25_7b_a56_gpu_4tok.telemetry.json`. Dieser Lauf ist durch den erfolgreichen Sequential-Lauf ersetzt, nicht umgedeutet.
 - **A56-CPU mit mmap:** `VmRSS` blieb bei **1,35–1,38 GiB** statt des Heap-Peaks von **4,95 GiB** (**−72 %**), aber das On-Demand-Paging machte den Lauf disk-gebunden: in 42 Minuten kein einziges Token. Vom Agenten beendet. Telemetrie: `local_artifacts/evidence/qwen25_7b_a56_cpu_mmap_4tok.telemetry.json`. Das belegt den RSS-Vorteil von mmap, **nicht** einen abgeschlossenen 7B-CPU-Lauf; der verifizierte 7B-CPU-Wert bleibt der Heap-Lauf (`0,07 tok/s`).
 - **NPU+GPU-Hybrid aus der CLI:** `blocked`, weil `EnnInitialize` aus `u:r:shell:s0` mit `ENN_RET_FAILED(1)` scheitert (`/dev/vertex10` `rw=NO`). Im APK-Kontext (`untrusted_app`) läuft dasselbe `.nnc` live (siehe §1.1). Evidenz: `local_artifacts/evidence/npu_gpu_hybrid_a56.json`.
 

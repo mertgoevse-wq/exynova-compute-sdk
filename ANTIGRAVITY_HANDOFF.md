@@ -17,18 +17,18 @@ ExyNova ist eine lokale KI-Plattform für Windows und Samsung Exynos (Galaxy A56
 **Real erreicht:**
 
 - Qwen2.5 **0.5B, 1.5B, 3B und 7B** aus realen Q4_K_M-GGUFs kompiliert; 7B aus zwei Shards gemerged.
-- 0.5B/1.5B/3B laufen auf der A56 **auf GPU und CPU**; 7B läuft auf Host und A56-**CPU**, nicht auf A56-GPU.
+- 0.5B/1.5B/3B/7B laufen auf der A56 **auf GPU und CPU**; 7B zusätzlich auf dem Host. Der 7B-GPU-Lauf ist mit 4/8 Tokens, Q8-KV und `--mmap-advice sequential` belegt.
 - Q4_K/Q6_K/Q5_0-Dequantisierung byte-identisch zu `gguf.quants.dequantize` (`max_abs_err=0.0`).
 - NPU-**Bildmodell** läuft im Android-App-Kontext real; NPU-**LLM** ist ohne Samsungs NCP-v26-Compiler blockiert.
 - 16 Provider im Katalog; Multi-Provider-Fan-out ist als Callable-Schicht getestet, aber **noch nicht** an echte Provider produktiv verdrahtet.
-- **Benchmark-SSOT:** `benchmarks/ssot_metrics.json` ist die einzige Zahlenquelle; `python tools/sync_benchmark_docs.py --check` prüft README (EN + DE/FR/ES/ZH-CN/HI), BENCHMARKS und 16 Evidenzdateien. Die Tabellen werden per `--write` erzeugt.
+- **Benchmark-SSOT:** `benchmarks/ssot_metrics.json` ist die einzige Zahlenquelle; `python tools/sync_benchmark_docs.py --check` prüft README (EN + DE/FR/ES/ZH-CN/HI), BENCHMARKS und 26 Evidenz-/Telemetriedateien. Die Tabellen werden per `--write` erzeugt.
 - **Doku-Sprachen:** Primäre englische `README.md` plus vollständige Übersetzungen in `docs/i18n/` (DE, FR, ES, ZH-CN, HI).
 - Öffentliches NPU-Repo: <https://github.com/mertgoevse-wq/exynova-npu> (Apache-2.0; GitHub zeigt Lizenz als „Other“, weil die LICENSE eigene Zusätze enthält).
 
 **Nicht erreicht:**
 
 - Kein NPU-LLM. Kein NCP-v26-Emitter, kein gelieferter Vendor-Compiler für S5E8855.
-- Kein verifizierter 7B-GPU-Lauf auf der A56 (Exit 255, kein Output; Speicherdruck ist plausibel, aber nicht bewiesen).
+- Kein 7B-Lauf mit mehr als 8 Tokens auf der A56-GPU; 4 und 8 Tokens sind verifiziert, ein 32-Token-Lauf steht aus.
 - Kein CivitAI-Provider, keine produktive Multi-Provider-Anfrage über zwei echte Provider.
 - UI ist funktional, aber nicht der finale „simpel wie ChatGPT, umfangreich wie Claude“-Umbau.
 - Roadmap-Phasen 5–13 sind überwiegend `planned`.
@@ -75,7 +75,7 @@ ExyNova ist eine lokale KI-Plattform für Windows und Samsung Exynos (Galaxy A56
 | Qwen2.5-0.5B | 1,67 tok/s | 6,36 tok/s | 1,83 tok/s | 3,5× | 737 MB |
 | Qwen2.5-1.5B | 0,45 tok/s | 2,70 tok/s | 0,76 tok/s | 3,6× | 1627 MB |
 | Qwen2.5-3B | 0,25 tok/s | 1,67 tok/s | 0,35 tok/s | 4,8× | 2720 MB |
-| **Qwen2.5-7B** | **0,14 tok/s** | **nicht verifiziert** (Exit 255; 2. Versuch 45 min I/O-Thrashing ohne Output) | **0,07 tok/s** | n/a | **4947 MB** |
+| **Qwen2.5-7B** | **0,14 tok/s** | **0,24–0,28 tok/s** (4/8 Tokens, Q8-KV, sequential mmap) | **0,07 tok/s** | 4,0× | **1568 MB** |
 
 **7B-A56-CPU-Lauf (echte Ausgabe, 4 Tokens):**
 
@@ -91,7 +91,9 @@ ExyNova ist eine lokale KI-Plattform für Windows und Samsung Exynos (Galaxy A56
 - Text: `" Paris. The capital"`, Token-IDs `[12095,13,576,6722]`
 - Evidenz: `local_artifacts/evidence/qwen7b_host_cpu_4tok.json`.
 
-**7B-A56-GPU:** Ladeversuch lieferte **keine JSON-Ausgabe**, Prozess endete mit **Exit 255**; stdout und stderr waren leer. Das ist **kein** GPU-Erfolg. Die A56 hatte bei einem früheren Versuch ca. 2,5 GB `MemAvailable` bei 5,39 GiB Modellgröße; Speicherdruck ist plausibel, aber **nicht bewiesen**. Evidenz: `local_artifacts/evidence/qwen7b_a56_gpu.json` (leer), `.err` (leer), `.exit` (`255`). Nicht als bewiesenes OOM dokumentieren.
+**7B-A56-GPU (Erfolg, `2026-12-02`):** 8 Tokens, `decode 0,24 tok/s`, `peak_rss 1567,66 MB`, TTFT 24,5 s, Q8-KV (1.849.344 B), 256 MB GPU-Cache, `--mmap-advice sequential`, Text „ Paris. The capital of Spain is Madrid“. Der 4-Token-Lauf lieferte 0,28 tok/s. Evidenz: `local_artifacts/evidence/qwen25_7b_a56_gpu_seq_8tok.json` und `.telemetry.json` (7 Samples, AP 49,6 °C, Akku 34,4 °C).
+
+**7B-A56-GPU (frühere Fehlschläge):** Der erste Ladeversuch endete mit **Exit 255** und leerem JSON/stdout/stderr; der zweite lief 45 min mit `R`/`D`-Wechsel und ohne Output. Beides bleibt als Evidenz dokumentiert (`qwen7b_a56_gpu.json`, `qwen25_7b_a56_gpu_4tok.telemetry.json`). Die Ursache des zweiten Fehlschlags war `MADV_RANDOM` (Read-Ahead aus); `MADV_SEQUENTIAL` behebt ihn.
 
 **Zweiter GPU-Versuch + mmap-CPU-Vergleich (`2026-12-02`):**
 
@@ -119,9 +121,10 @@ Evidenz: `local_artifacts/evidence/a56_apk_ui_verification_2026-12-02.json`, Scr
 | 0.5B/1.5B/3B A56 CPU+GPU | `adb shell "... 32 --backend cpu\|gpu --json"` | `local_artifacts/evidence/qwen2.5_{0.5b,1.5b,3b}_v4_a56_{cpu,gpu}_32tok.json` |
 | 7B Host 0,14 tok/s | `exynova_cli.exe llm ... 4 --backend cpu --json` | `local_artifacts/evidence/qwen7b_host_cpu_4tok.json` |
 | 7B A56-CPU 0,07 tok/s | `adb shell "... 4 --backend cpu --json"` | `local_artifacts/evidence/qwen7b_a56_cpu_4tok.json` |
-| 7B A56-GPU Exit 255 | `adb shell "... 1 --backend gpu --json"` | `local_artifacts/evidence/qwen7b_a56_gpu.json` + `.exit` |
+| 7B A56-GPU 0,24–0,28 tok/s | `adb shell "... 8 --backend gpu --max-seq-len 64 --gpu-cache-mb 256 --kv-q8 --mmap-advice sequential --json"` | `local_artifacts/evidence/qwen25_7b_a56_gpu_seq_8tok.json` + `.telemetry.json`; 4-Token-Lauf `..._seq_4tok.json` |
+| 7B A56-GPU früher Exit 255 | `adb shell "... 1 --backend gpu --json"` | `local_artifacts/evidence/qwen7b_a56_gpu.json` + `.exit` (Fehlschlag, nicht umgedeutet) |
 | 7B Paket-SHA | A56 `package` | `local_artifacts/evidence/qwen7b_a56_package.txt`, Content-SHA `50edd0dd…f1602`, `EXIT:0` |
-| Tests | Python/CTest/Cargo/SSOT | letzte Läufe: 109/109, 7/7, 8/8, SSOT-Check grün |
+| Tests | Python/CTest/Cargo/SSOT | letzte Läufe: 128/128, CTest 7/7, Cargo 8/8, SSOT-Check grün (26 Evidenzdateien) |
 
 **Hinweis:** Die Tabelle nutzt die neuesten 32-Token-Läufe. Frühere Messungen lagen bei 0.5B 4,65–5,10 GPU/2,12–2,14 CPU, 1.5B 3,25–3,49/0,70 und 3B 0,84 kalt; das sind thermische Abweichungen, keine anderen Builds. Die JSON-Logs unter `local_artifacts/evidence/` sind die Wahrheit.
 
@@ -140,7 +143,7 @@ Evidenz: `local_artifacts/evidence/a56_apk_ui_verification_2026-12-02.json`, Scr
 | Multi-Provider | `harness/router/multi_provider.py` | Fan-out, Splitter, local-first/Privacy, Parallelität, Fehlerisolierung | `HOST_TESTED`, 6 Tests; **keine echte Provider-Registry** |
 | CLI/API | `apps/cli/`, `api/server.py` | `doctor`, `chat`, `code`, `serve`, Bearer + Origin-Block + CSP-Artifacts | `HOST_TESTED` |
 | Node-MCP-Bridge | `apps/node_bridge/` | Stdio-JSON-RPC, 0 npm-Abhängigkeiten | `HOST_TESTED` |
-| Compiler | `compiler/exynova_compile/` | HF/GGUF → IR → Plan → `.exyllm v4`; K-Quants, Shards, Streaming-Writer, `repack` | `HARDWARE_VERIFIED` (0.5B/1.5B/3B GPU; 7B Host/CPU) |
+| Compiler | `compiler/exynova_compile/` | HF/GGUF → IR → Plan → `.exyllm v4`; K-Quants, Shards, Streaming-Writer, `repack` | `HARDWARE_VERIFIED` (0.5B/1.5B/3B/7B GPU; 7B auch Host/CPU) |
 | C++ Runtime | `runtime/`, `tools/exynova_cli.cpp` | v3/v4-Loader, SHA-Verify, Q4_0/Q8_0/F16, KV-Cache, LLM-Engine | `HARDWARE_VERIFIED` |
 | Vulkan | `backends/vulkan/` | Xclipse-540-Kernels, Wave64 `matvec_q4_0_tiled4`, batched QKV/Gate+Up, 2D-Dispatch | `HARDWARE_VERIFIED` |
 | ENN/NPU | `backends/npu_enn/`, `android/` | ENN 2.3.30, HumanSeg-`.nnc`, NPU-Studio | Bildmodell `VERIFIED`; LLM-Lowering `BLOCKED` |
@@ -257,7 +260,7 @@ Enthält `ennc_inspect.py` (ENNC/NCP-Header, Tensoren, Ops, NPU-Optionen), `mode
 | 1 Minimal-Harness | `done (host_tested)` | Agent-Loop, Tools, Sessions, Checkpoints, Cancellation |
 | 2 Provider Engine | `done (host_tested)` | 16 Provider, DPAPI, PKCE, Router; Cloud-Chat mit Nutzerkeys offen |
 | 3 Coding/CLI/Artifacts | `done (hardware_verified)` | CLI, API, Artifact-Viewer, kleine Coding-Aufgabe |
-| 3.5 Model Compiler | `hardware_verified` (0.5B/1.5B/3B GPU; 7B Host+CPU) | 7B-A56-GPU und NPU-LLM blockiert |
+| 3.5 Model Compiler | `hardware_verified` (0.5B/1.5B/3B/7B GPU; 7B auch Host+CPU) | NPU-LLM blockiert |
 | 4 Lokale Inferenz & Qwen3.5 | `in_progress` | Native Qwen 0.5B–7B; llama.cpp-Adapter; Qwen3.5-4B, Cloud-Adapter, Multi-Provider-Produkt fehlen |
 | 5 Android/Windows-Vereinheitlichung | `planned` | Prototypen existieren; Security- und UI-Refactor offen |
 | 6 Gedächtnis/MCP/Skills | `planned` | Verzeichnisse/Ansätze vorhanden, nicht produktiv |
@@ -284,19 +287,16 @@ Enthält `ennc_inspect.py` (ENNC/NCP-Header, Tensoren, Ops, NPU-Optionen), `mode
 - Abnahme: Manifest enthält alle Shards; ein manipulierter zweiter Shard ändert den Source-Fingerprint; 7B neu kompilieren **oder** ausdrücklich dokumentieren, dass das vorhandene 7B-Artefakt noch den alten Fingerprint trägt.
 - **Nicht** den Runtime-Content-SHA mit dem Source-Fingerprint verwechseln.
 
-**P0-2: 7B-A56-GPU ehrlich abschließen**
+**P0-2: 7B-A56-GPU abgeschlossen (`2026-12-02`)**
 
-- Ziel: entweder ein echter GPU-Lauf mit Text und `decode_tok_s` oder ein reproduzierbar dokumentierter Blocker.
-- Hebel: mmap/file-backed Gewichte, Vulkan-Staging-Limit, kleinere Sequenz, KV-Cache-Quantisierung, Speichertelemetrie vor dem Laden.
-- Abnahme: ein Lauf mit JSON-Ausgabe und `backend=gpu`; sonst `dmesg`/`logcat`/Exitcode + `MemAvailable` + RSS dokumentieren. **Kein Erfolg ohne Text.**
-- 7B-CPU bleibt der verifizierte Fallback; nicht als GPU-Erfolg umetikettieren.
-- **Zweiter GPU-Versuch (2026-12-02):** `MemAvailable` startete bei 3,8 GB, der Prozess lief ~45 Minuten ohne jeden Output, war abwechselnd `R`/`D` (I/O-blockiert), `VmRSS≈0,9 GiB`, Sys-CPU-Zeit ≈175 s. Vom Agenten beendet. Telemetrie: `local_artifacts/evidence/qwen25_7b_a56_gpu_4tok.telemetry.json`. Das ist ein dokumentierter Speicher-/I/O-Blocker, kein Erfolg.
+- **Erfolg:** 4 Tokens `0,28 tok/s` (TTFT 25,7 s) und 8 Tokens `0,24 tok/s` (TTFT 24,5 s), Peak-RSS 1567,66 MB, Q8-KV 1.849.344 B, 256 MB GPU-Cache, Text „ Paris. The capital of Spain is Madrid“. Evidenz: `qwen25_7b_a56_gpu_seq_{4,8}tok.json`; der 8-Token-Lauf hat 7 gültige Telemetrie-Samples.
+- **Ursache der früheren Fehlschläge:** `MADV_RANDOM` deaktivierte den Read-Ahead; `--mmap-advice sequential` (`MADV_SEQUENTIAL` + `POSIX_FADV_SEQUENTIAL`) behebt das. Der 45-Minuten-Lauf ohne Output bleibt als Evidenz dokumentiert.
+- Abnahme erfüllt: JSON mit `backend=gpu`, Text und `decode_tok_s`; kein Erfolg behauptet, bevor diese Werte vorlagen.
 
-**P0-3: File-backed CORE-Emitter**
+**P0-3: File-backed CORE-Emitter (erledigt)**
 
-- Problem: Der Writer streamt, aber `build_core_stream()` hält den CORE weiterhin im RAM.
-- Aufgabe: CORE tensorweise in eine temporäre Datei schreiben, dann in den Container streamen; Peak-RSS messen.
-- Abnahme: bestehende Container-/Reproduzierbarkeits-/Tamper-Tests grün; 7B-Compile-Peak-RSS sinkt messbar; Datei-SHA bleibt korrekt.
+- CORE wird tensorweise in `*.core.tmp` geschrieben und per `path=` in den Container gestreamt; `manifest.core_emitter.file_backed=true`.
+- A56-Messung: 0.5B 5,45/2,64 tok/s (`random`/`sequential`), 3B 0,47/0,31 tok/s, jeweils 16 Tokens mit Q8-KV und Telemetrie.
 
 **P0-4: Multi-Provider produktiv verdrahten**
 
@@ -335,7 +335,7 @@ Enthält `ennc_inspect.py` (ENNC/NCP-Header, Tensoren, Ops, NPU-Optionen), `mode
 
 - Benchmark-SSOT: eine JSON/CSV-Quelle erzeugt README-/COMPILER-Tabellen; keine handgepflegten Duplikate.
 - Docs-Drift: nach jedem Lauf `PROJECT_STATE.md`, `HANDOFF_CONTEXT.md`, `docs/COMPILER.md`, `BENCHMARKS.md`, `.exynova/tasks.json` aktualisieren.
-- 4-Bit-/Q8-KV-Cache für 7B; Perplexity-/Textabweichung und RSS messen.
+- ~~4-Bit-/Q8-KV-Cache für 7B~~ **erledigt:** `--kv-q8`, Host-Parität und A56-Werte (7B 1.849.344 B, 3B 2.396.160 B, 0.5B 811.008 B); eine Perplexity-Abweichung ist noch nicht gemessen.
 - Phase 6–13 nur nach den jeweiligen Abnahmekriterien in `ROADMAP.md` starten.
 
 ---
@@ -353,7 +353,7 @@ ctest --test-dir build-host -C Release   # nur ExyNova: 7/7
 
 **Nicht** `ctest --test-dir build-host` für `exynova-kernels` verwenden: dieses Schwester-Repo/build liegt nicht in diesem Workspace. Die **3/3** stammen aus dem separaten Kernel-Repo und sind hier nicht reproduzierbar; für einen Nachweis den dortigen Build/Testbefehl verwenden.
 
-Erwarteter Stand in diesem Tree: Python **109/109**, Compiler **29/29**, CTest **7/7**, Cargo **8/8**, NPU-Repo **5/5**, `sync_benchmark_docs.py --check` grün. `exynova-kernels` **3/3** nur im Schwester-Repo.
+Erwarteter Stand in diesem Tree: Python **128/128**, Compiler **34/34**, CTest **7/7**, Cargo **8/8**, NPU-Repo **5/5**, `sync_benchmark_docs.py --check` grün. `exynova-kernels` **3/3** nur im Schwester-Repo.
 
 ### NPU-Repo (öffentlich, separat)
 
@@ -452,7 +452,7 @@ Zwei Builds mit identischem `SOURCE_DATE_EPOCH` müssen byte-identisch sein; Dat
 | 20 | `M` | `docs/PROJECT_STATUS.md` | historischer Stand markiert |
 | 21 | `M` | `harness/router/__init__.py` | Router-Export |
 | 22 | `M` | `harness/router/router.py` | Router |
-| 23 | `M` | `tests/test_compiler_compile.py` | 29 Compiler-Tests |
+| 23 | `M` | `tests/test_compiler_compile.py` | 34 Compiler-Tests |
 | 24 | `M` | `windows/exynova_desktop.py` | pre-existing Legacy-UI |
 | 25 | `??` | `ANTIGRAVITY_HANDOFF.md` | **dieses Dokument** |
 | 26 | `??` | `docs/FOLLOW_UPS.md` | priorisierte Liste |
@@ -562,4 +562,4 @@ git add -A, nicht resetten, nicht ungefragt committen.
 | NPU-Wahrheit | `docs/NPU_REVERSE_ENGINEERING.md`, öffentliches `exynova-npu`-Repo |
 | Benchmarks | `BENCHMARKS.md`, `HARDWARE_CAPABILITIES.md` |
 
-**Kurzfazit:** Der Compiler- und 0.5B–3B-GPU-Pfad ist die stärkste, real belegte Achse. 7B ist kompiliert und auf Host/CPU bewiesen, aber nicht auf A56-GPU. NPU-LLM bleibt extern blockiert. Die nächsten sinnvollen Arbeiten sind Split-Fingerprint, file-backed CORE, ehrlicher 7B-GPU-Test und die Produktverdrahtung des Multi-Provider-Routers — nicht weitere Behauptungen.
+**Kurzfazit:** Der Compiler- und 0.5B–7B-GPU-Pfad ist die stärkste, real belegte Achse; 7B läuft jetzt auch auf der A56-GPU (4/8 Tokens, 0,24–0,28 tok/s). NPU-LLM bleibt extern blockiert. Die nächsten sinnvollen Arbeiten sind der NCP-v26-Diff, Prefix-/KV-Reuse und die Produktverdrahtung des Multi-Provider-Routers — nicht weitere Behauptungen.

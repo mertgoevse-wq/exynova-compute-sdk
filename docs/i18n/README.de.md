@@ -102,24 +102,24 @@ Source-Fingerprint ändert.
 > erzeugt (`python tools/sync_benchmark_docs.py --check`). SmolLM2-135M ist
 > submit-bound: 6.0–7.1 tok/s auf der A56 GPU gegenüber 7.52 tok/s auf der A56 CPU;
 > diese Ranges sind nicht durch eine JSON-Evidenzdatei belegt und deshalb nicht Teil
-> der SSOT-Tabelle. 7B wurde nur mit 4 Tokens ausgeführt, daher enthält diese
-> 32-Token-Tabelle keine 7B-Zeile; die 4-Token-Tabelle steht in
+> der SSOT-Tabelle. 7B hat jetzt verifizierte 4- und 8-Token-GPU-Läufe; diese
+> 32-Token-Tabelle enthält noch keine 7B-Zeile. Die 4-Token-Tabelle steht in
 > [`BENCHMARKS.md`](../../BENCHMARKS.md) §3.1.
 
 Alle Qwen-Ausgaben sind kohärent („Paris, and the capital of France is also called…“
 und „Paris. The capital of Spain is Madrid…“). 0.5B/1.5B/3B wurden gegen den
-HF-/llama.cpp-Referenzpfad geprüft; 7B ist kohärent, aber in den gespeicherten
-4-Token-Läufen **nicht** vollständig referenzgeprüft. Der GPU-Vorteil ist bei allen
-Qwen-Größen positiv, aber thermisch beeinflusst, während SmolLM2-135M ehrlich als
-submit-bound ausgewiesen bleibt. Die Tabelle nutzt die neuesten 32-Token-Läufe;
-frühere Messungen lagen bei 0.5B 4.65–5.10/2.12–2.14 (GPU/CPU), 1.5B 3.25–3.49/0.70
-und 3B 0.84 kalt/1.65 warm/0.35. Thermik und Laufzeit beeinflussen die Werte; die
-gespeicherten JSON-Logs unter `local_artifacts/evidence/` sind die Wahrheit. **7B**
-wurde aus zwei GGUF-Shards gemerged und auf dem Host (0.14 tok/s, 5.66 GB RSS) sowie
-auf der A56-CPU (0.07 tok/s, 4.95 GB RSS) ausgeführt. Der A56-GPU-Ladeversuch endete
-mit Exit 255 ohne Output und wird **nicht** als GPU-Erfolg gezählt; die Ursache ist
-nicht isoliert, und die A56 hatte bei einem früheren Versuch nur ~2.5 GB freies RAM bei
-5.4 GB Modellgröße.
+HF-/llama.cpp-Referenzpfad geprüft; 7B ist auf der A56-GPU kohärent, aber **nicht**
+vollständig referenzgeprüft. Der GPU-Vorteil ist bei allen Qwen-Größen positiv, aber
+thermisch beeinflusst, während SmolLM2-135M ehrlich als submit-bound ausgewiesen
+bleibt. Die Tabelle nutzt die neuesten 32-Token-Läufe; frühere Messungen lagen bei
+0.5B 4.65–5.10/2.12–2.14 (GPU/CPU), 1.5B 3.25–3.49/0.70 und 3B 0.84 kalt/1.65
+warm/0.35. Thermik und Laufzeit beeinflussen die Werte; die gespeicherten JSON-Logs
+unter `local_artifacts/evidence/` sind die Wahrheit. **7B** wurde aus zwei
+GGUF-Shards gemerged und auf dem Host (0.14 tok/s, 5.66 GB RSS), der A56-CPU
+(0.07 tok/s, 4.95 GB RSS) und der **A56-GPU** ausgeführt: 4/8 Tokens, 0,24–0,28
+tok/s, Peak-RSS 1568–1647 MB, Q8-KV-Cache und `--mmap-advice sequential`. Die
+früheren Fehlschläge (Exit 255; 45 min ohne Output) bleiben als Evidenz dokumentiert;
+die Ursache des zweiten war `MADV_RANDOM`, nicht fehlender RAM.
 
 Die oben genannten `SHA-256`-Werte sind **Content-Digests** über alle Bytes vor dem
 abschließenden 32-Byte-Digest. Der echte Datei-Hash wird von

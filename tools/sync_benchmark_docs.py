@@ -105,7 +105,7 @@ LOCALE = {
         "gpu_model": "Modell",
         "gpu_tokens": "Tokens",
         "gpu_decode": "Decode",
-        "gpu_rss": "Peak-RSS",
+        "gpu_rss": "Peak-RSS (CLI / Sampler)",
         "gpu_condition": "Bedingung",
     },
     "en": {
@@ -128,7 +128,7 @@ LOCALE = {
         "gpu_model": "Model",
         "gpu_tokens": "Tokens",
         "gpu_decode": "Decode",
-        "gpu_rss": "Peak RSS",
+        "gpu_rss": "Peak RSS (CLI / sampler)",
         "gpu_condition": "Condition",
     },
 }
@@ -381,6 +381,23 @@ def render_games_table(ssot: dict[str, Any], locale: str) -> str:
     return "\n".join(lines)
 
 
+def _rss_cell(entry: dict[str, Any], locale: str) -> str:
+    """Show the CLI peak and, when it differs, the sampler's peak.
+
+    The 1 Hz sampler can miss a short malloc spike (0.5B) or see a peak the
+    CLI's own accounting missed (3B); showing both keeps the table honest.
+    """
+    cli = entry.get("peak_rss_mb")
+    sampled = entry.get("sampled_peak_rss_mb")
+    if (
+        isinstance(cli, (int, float))
+        and isinstance(sampled, (int, float))
+        and float(sampled) > float(cli) + 1.0
+    ):
+        return f"{_fmt(cli, locale)} / {_fmt(sampled, locale)} MB"
+    return f"{_fmt(cli, locale)} MB"
+
+
 def render_a56_gpu_table(ssot: dict[str, Any], locale: str) -> str:
     """Render the real A56 GPU runs (smaller models) with their conditions."""
     words = LOCALE[locale]
@@ -393,7 +410,7 @@ def render_a56_gpu_table(ssot: dict[str, Any], locale: str) -> str:
         lines.append(
             f"| {entry.get('model', '')} | {entry.get('tokens', '')} | "
             f"{_tok_s(entry.get('decode_tok_s'), locale)} | "
-            f"{_fmt(entry.get('peak_rss_mb'), locale)} MB | {entry.get('condition', '')} |"
+            f"{_rss_cell(entry, locale)} | {entry.get('condition', '')} |"
         )
     return "\n".join(lines)
 
@@ -573,6 +590,31 @@ def verify_evidence(
             tolerance = 1e-2 if field == "peak_rss_mb" else 5e-3
             if abs(float(expected) - float(actual)) > tolerance:
                 problems.append(f"{rel}: {field} {actual!r} != SSOT {expected!r}")
+        sampled = entry.get("sampled_peak_rss_mb")
+        telemetry = entry.get("telemetry")
+        if sampled is not None:
+            if not telemetry:
+                problems.append(f"{rel}: sampled peak needs its telemetry link")
+            else:
+                telemetry_path = root / telemetry
+                if not telemetry_path.is_file():
+                    problems.append(f"{rel}: sampled peak telemetry {telemetry} is missing")
+                else:
+                    try:
+                        telemetry_record = json.loads(telemetry_path.read_text(encoding="utf-8"))
+                    except json.JSONDecodeError as exc:
+                        problems.append(f"{telemetry}: invalid JSON ({exc})")
+                    else:
+                        observed = telemetry_record.get("observed") or {}
+                        vmrss_kb = observed.get("vmrss_kb_max")
+                        if not isinstance(vmrss_kb, (int, float)) or not vmrss_kb:
+                            problems.append(f"{telemetry}: sampled peak has no vmrss_kb_max")
+                        else:
+                            derived = float(vmrss_kb) * 1024.0 / 1_000_000.0
+                            if abs(derived - float(sampled)) > 1.0:
+                                problems.append(
+                                    f"{rel}: sampled peak {sampled} MB != {derived:.2f} MB from {telemetry}"
+                                )
     return problems, checked
 
 

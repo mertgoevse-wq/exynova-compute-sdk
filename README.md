@@ -96,40 +96,44 @@ manipulated second shard changes the source fingerprint.
 <!-- ssot:runtime32:end -->
 
 <!-- ssot:a56_gpu:begin -->
-| Model | Tokens | Decode | Peak RSS | Condition |
+| Model | Tokens | Decode | Peak RSS (CLI / sampler) | Condition |
 |---|---:|---:|---:|---|
+| Qwen2.5-7B | 8 | 0.24 tok/s | 1567.66 MB | 8 tokens, max-seq-len 64, gpu-cache 256 MB, Q8 KV cache, mmap sequential (MADV_SEQUENTIAL + readahead), A56 (SM-A566B), 2026-12-02 |
+| Qwen2.5-0.5B | 16 | 5.45 tok/s | 451.73 MB | 16 tokens, max-seq-len 128, gpu-cache 256 MB, Q8 KV cache, file-backed CORE, mmap random (page cache fits), A56 (SM-A566B), 2026-12-02 |
+| Qwen2.5-0.5B | 16 | 2.64 tok/s | 280.29 MB | 16 tokens, max-seq-len 128, gpu-cache 256 MB, Q8 KV cache, file-backed CORE, mmap sequential (drops cached pages), A56 (SM-A566B), 2026-12-02 |
 | Qwen2.5-0.5B | 8 | 7.69 tok/s | 454.37 MB | 8 tokens, max-seq-len 128, gpu-cache 256 MB, mmap weights, A56 (SM-A566B), 2026-12-02 |
 | Qwen2.5-1.5B | 8 | 2.16 tok/s | 1130.23 MB | 8 tokens, max-seq-len 128, gpu-cache 256 MB, mmap weights, A56 (SM-A566B), 2026-12-02 |
+| Qwen2.5-3B | 16 | 0.47 tok/s | 1845.16 / 1869.05 MB | 16 tokens, max-seq-len 128, gpu-cache 256 MB, Q8 KV cache, file-backed CORE, mmap sequential (drops cached pages), A56 (SM-A566B), 2026-12-02 |
+| Qwen2.5-3B | 16 | 0.31 tok/s | 1814.56 / 1868.12 MB | 16 tokens, max-seq-len 128, gpu-cache 256 MB, Q8 KV cache, file-backed CORE, mmap random (2.7 GB does not stay cached), A56 (SM-A566B), 2026-12-02 |
 | Qwen2.5-3B | 6 | 1.24 tok/s | 1884.97 MB | 6 tokens, max-seq-len 64, gpu-cache 192 MB, mmap weights, A56 (SM-A566B), 2026-12-02 |
 <!-- ssot:a56_gpu:end -->
 
-These three runs are the first **mmap/bounded-cache** GPU LLM runs on the A56 (older 32/4-token GPU runs exist in the runtime table): 8/8/6 tokens with mmap weights and a capped GPU cache, measured via `adb shell exynova_cli llm`. The 0.5B run is slower here (7.69 vs. 15.07 tok/s at 4 tokens) because the weights now stream through a 256 MB cache instead of an unbounded one.
+These are the first **mmap/bounded-cache** GPU LLM runs on the A56 (older 32/4-token GPU runs exist in the runtime table). The headline is **Qwen2.5-7B on the A56 GPU**: 4 tokens with 25.7 s TTFT and 8 tokens with 24.5 s TTFT, 0.24–0.28 tok/s decode, peak RSS 1568–1647 MB, Q8 KV cache, 256 MB GPU cache and `max-seq-len 64`. The 4-token run returned " Paris. The capital"; the 8-token run returned " Paris. The capital of Spain is Madrid". The earlier 45-minute run with no token was caused by `MADV_RANDOM` disabling readahead on a 5.4 GiB mmap; `--mmap-advice sequential` (readahead + `POSIX_FADV_SEQUENTIAL`) turned the same model into a completed run. The 8-token run has 7 valid telemetry samples: `VmRSS` max 1,489,912 kB, `MemAvailable` min 2,874,300 kB, AP 49.6 °C, battery 34.4 °C.
+
+The 16-token file-backed CORE runs show the advice trade-off: 0.5B reaches 5.45 tok/s with `random` (451.73 MB) but only 2.64 tok/s with `sequential` (280.29 MB), because sequential readahead drops pages behind and a 619 MB model otherwise stays cached. 3B is the opposite: 2.7 GB no longer stays cached, so `sequential` wins with 0.47 vs 0.31 tok/s (`random`, 1814.56 MB). 7B needs `sequential`; small models that fit in page cache should keep `random`. The first successful 4-token 7B run was measured before the sampler quoting fix, so its `.telemetry.json` has zero valid samples; its CLI JSON is complete, and the 8-token rerun has clean telemetry. The `Peak-RSS` cell shows the CLI JSON peak; when the 1-Hz sampler observes a higher peak, it is added after the slash: the sampler can miss a short malloc spike (0.5B: only 2 samples, 78.45 MB, clearly startup noise) or see a longer one (3B, 1869.05 vs. 1845.16 MB). A missed peak is marked as such, not shown as a second peak.
 
 > This table is generated from [`benchmarks/ssot_metrics.json`](benchmarks/ssot_metrics.json)
 > (`python tools/sync_benchmark_docs.py --check`). SmolLM2-135M is submit-bound:
 > 6.0–7.1 tok/s on the A56 GPU vs 7.52 tok/s on the A56 CPU; those ranges are not
 > backed by a JSON evidence file and are therefore not part of the SSOT table.
-> 7B was only executed with 4 tokens, so this 32-token table has no 7B row; the
-> 4-token table is in [`BENCHMARKS.md`](BENCHMARKS.md) §3.1.
+> 7B now has verified 4- and 8-token GPU runs; the 32-token table still has no 7B
+> row. The 4-token table is in [`BENCHMARKS.md`](BENCHMARKS.md) §3.1.
 
 All Qwen outputs are coherent ("Paris, and the capital of France is also called…"
 and "Paris. The capital of Spain is Madrid…"). 0.5B/1.5B/3B were checked against
-the HF/llama.cpp reference path; 7B is coherent but in the stored 4-token runs
-**not** fully reference-checked. The GPU advantage is positive for every Qwen size
-but thermally influenced, while SmolLM2-135M is honestly reported as submit-bound.
-The table uses the newest 32-token runs; earlier measurements were 0.5B
-4.65–5.10/2.12–2.14 (GPU/CPU), 1.5B 3.25–3.49/0.70 and 3B 0.84 cold/1.65
-warm/0.35. Thermal state and run time influence the values; the stored JSON logs
-under `local_artifacts/evidence/` are the truth. **7B** was merged from two GGUF
-shards and executed on the host (0.14 tok/s, 5.66 GB RSS) as well as on the A56 CPU
-(0.07 tok/s, 4.95 GB RSS). The A56 GPU load attempt ended with exit 255 and no
-output and is **not** counted as a GPU success; the cause is not isolated, and the
-A56 had only ~2.5 GB free RAM at an earlier attempt with a 5.4 GB model size. A
-second GPU retry (45 min, `VmRSS ≈ 0.9 GiB`, repeatedly I/O-blocked, no output)
-and a mmap CPU run (42 min, `VmRSS ≈ 1.38 GiB` instead of the 4.95 GB heap peak,
-still no token) are documented as telemetry in
-`local_artifacts/evidence/*.telemetry.json`; both were terminated and are **not**
-counted as completed runs.
+the HF/llama.cpp reference path; 7B is coherent on the A56 GPU but **not** fully
+reference-checked. The GPU advantage is positive for every Qwen size but thermally
+influenced, while SmolLM2-135M is honestly reported as submit-bound. The table uses
+the newest 32-token runs; earlier measurements were 0.5B 4.65–5.10/2.12–2.14
+(GPU/CPU), 1.5B 3.25–3.49/0.70 and 3B 0.84 cold/1.65 warm/0.35. Thermal state and
+run time influence the values; the stored JSON logs under
+`local_artifacts/evidence/` are the truth. **7B** was merged from two GGUF shards
+and executed on the host (0.14 tok/s, 5.66 GB RSS), on the A56 CPU (0.07 tok/s,
+4.95 GB RSS) and now on the A56 GPU. The earlier GPU failure (exit 255; 45 min with
+repeated I/O blocks and no output) and the mmap CPU run (42 min, `VmRSS ≈ 1.38 GiB`
+instead of the 4.95 GB heap peak, still no token) remain documented as failures in
+`local_artifacts/evidence/*.telemetry.json`; the successful GPU runs above are the
+new, reproducible result, not a reinterpretation of those failures.
 
 The `SHA-256` values above are **content digests** over all bytes before the
 trailing 32-byte digest. The real file hash is printed by

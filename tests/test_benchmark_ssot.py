@@ -70,11 +70,13 @@ class SsotTest(unittest.TestCase):
         en32 = render_runtime_table(self.ssot, 32, "en")
         self.assertIn("**6.36 tok/s**", en32)
         en4 = render_runtime_table(self.ssot, 4, "en")
-        self.assertIn("**not verified (exit 255)**", en4)
+        self.assertIn("**0.28 tok/s**", en4)
         self.assertIn("0.07 tok/s", en4)
+        self.assertNotIn("not verified", en4)
         de4 = render_runtime_table(self.ssot, 4, "de")
-        self.assertIn("**nicht verifiziert (Exit 255)**", de4)
+        self.assertIn("**0,28 tok/s**", de4)
         self.assertIn("0,07 tok/s", de4)
+        self.assertNotIn("nicht verifiziert", de4)
 
     def test_games_table_lists_both_runs_with_ms_units(self) -> None:
         en = render_block(self.ssot, "games", "en")
@@ -90,12 +92,17 @@ class SsotTest(unittest.TestCase):
         }
         self.assertTrue(any("avg_ms" in p for p in validate_ssot(broke)))
 
-    def test_a56_gpu_table_lists_all_three_runs(self) -> None:
+    def test_a56_gpu_table_lists_all_runs(self) -> None:
         table = render_block(self.ssot, "a56_gpu", "en")
+        self.assertIn("Qwen2.5-7B", table)
         self.assertIn("Qwen2.5-0.5B", table)
         self.assertIn("Qwen2.5-1.5B", table)
         self.assertIn("Qwen2.5-3B", table)
-        self.assertIn("7.69 tok/s", table)
+        self.assertIn("0.24 tok/s", table)
+        self.assertIn("5.45 tok/s", table)
+        self.assertIn("2.64 tok/s", table)
+        self.assertIn("0.47 tok/s", table)
+        self.assertIn("Q8 KV cache", table)
         self.assertIn("mmap weights", table)
         self.assertNotIn("Exit 255", table)
 

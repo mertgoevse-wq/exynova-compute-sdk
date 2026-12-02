@@ -95,20 +95,21 @@ Q4_K_M GGUF，无需重新导出。此前的 Qwen 转置问题（在 GGUF 矩阵
 > 该表格由 [`benchmarks/ssot_metrics.json`](../../benchmarks/ssot_metrics.json) 生成
 > （`python tools/sync_benchmark_docs.py --check`）。SmolLM2-135M 受提交开销限制：
 > A56 GPU 为 6.0–7.1 tok/s，A56 CPU 为 7.52 tok/s；这些范围没有 JSON 证据文件
-> 支撑，因此不属于 SSOT 表格。7B 只跑过 4 个 token，所以这张 32-token 表格没有
-> 7B 行；4-token 表格见 [`BENCHMARKS.md`](../../BENCHMARKS.md) §3.1。
+> 支撑，因此不属于 SSOT 表格。7B 现在有已验证的 4/8-token GPU 运行；这张
+> 32-token 表格仍没有 7B 行。4-token 表格见 [`BENCHMARKS.md`](../../BENCHMARKS.md) §3.1。
 
 所有 Qwen 输出都是连贯的（"Paris, and the capital of France is also called…"
 和 "Paris. The capital of Spain is Madrid…"）。0.5B/1.5B/3B 已对照
-HF/llama.cpp 参考路径检查；7B 输出连贯，但在已保存的 4-token 运行中**尚未**
-完整对照参考路径检查。对所有 Qwen 尺寸而言 GPU 优势都是正的，但受温度影响；
-而 SmolLM2-135M 则如实报告为受提交开销限制。该表格使用最新的 32-token 运行；
-更早的测量为 0.5B 4.65–5.10/2.12–2.14（GPU/CPU）、1.5B 3.25–3.49/0.70 以及
-3B 冷态 0.84/热态 1.65/0.35。热状态与运行时长会影响数值；`local_artifacts/evidence/`
-下保存的 JSON 日志才是事实来源。**7B** 由两个 GGUF 分片合并而来，并分别在主机
-（0.14 tok/s，5.66 GB RSS）和 A56 CPU（0.07 tok/s，4.95 GB RSS）上执行。
-A56 GPU 加载尝试以 exit 255 结束且没有任何输出，**不**计入 GPU 成功；原因尚未
-定位，而且在早前一次尝试中，面对 5.4 GB 的模型体积，A56 仅有约 2.5 GB 可用内存。
+HF/llama.cpp 参考路径检查；7B 在 A56 GPU 上输出连贯，但**尚未**完整对照参考
+路径检查。对所有 Qwen 尺寸而言 GPU 优势都是正的，但受温度影响；而 SmolLM2-135M
+则如实报告为受提交开销限制。该表格使用最新的 32-token 运行；更早的测量为 0.5B
+4.65–5.10/2.12–2.14（GPU/CPU）、1.5B 3.25–3.49/0.70 以及 3B 冷态 0.84/热态
+1.65/0.35。热状态与运行时长会影响数值；`local_artifacts/evidence/` 下保存的
+JSON 日志才是事实来源。**7B** 由两个 GGUF 分片合并而来，并分别在主机（0.14
+tok/s，5.66 GB RSS）、A56 CPU（0.07 tok/s，4.95 GB RSS）和 **A56 GPU** 上执行：
+4/8 tokens，0,24–0,28 tok/s，峰值 RSS 1568–1647 MB，Q8 KV 缓存及
+`--mmap-advice sequential`。早前的失败（exit 255；45 分钟无输出）仍保留为证据；
+第二次失败的原因是 `MADV_RANDOM`，而不是内存不足。
 
 上表中的 `SHA-256` 值是覆盖末尾 32 字节摘要之前所有字节的**内容摘要**。真正的
 文件哈希由 `exynova_compile.py inspect` 以 `file sha256` 打印（例如 1.5B 的

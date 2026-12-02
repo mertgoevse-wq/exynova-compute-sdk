@@ -1,5 +1,48 @@
 # ExyNova — Changelog
 
+## Clean-Room NCP v26 Emitter, Wave128 Autotuning, KV-Shift & Alle 11 Follow-Ups (`2026-12-02`)
+
+### Added & Hardware-Verified on `SM-A566B`
+- **Clean-Room NCP v26 Emitter (`compiler/exynova_compile/ncp_v26.py`, `ncp-emit`):** Erzeugt 200B-`NCP v26`-Binaries (`0x0c0ffee0`/`0xc0dec0de`) im `ENNC v211`-FlatBuffer (`TargetHw=4`). Live-Test auf `/dev/vertex10` in der APK dringt durch `libenn_model.so` bis `VS4L BOOTUP` → `VS4L S_PARAM` → **`VS4L S_GRAPH`** vor und dokumentiert dort ehrlich `RequestUniqueId v5 Failed, errno(14)` (`a56_ncp26_cleanroom_probe.json`, `BLK-05`).
+- **A56 Vulkan Wave64 vs. Wave128 Autotuning (`matvec_q4_0_tiled4_w128.comp`, `autotune_q4_workgroup`):** Auf `SM-A566B` mit `0` Fehlern verifiziert: `Wave64` (`313,98 µs`, `2,73×`) schlägt `Wave128` (`395,39 µs`, `2,17×`) bei `4096×1536`; `--workgroup-size auto` liefert `7,28 tok/s` auf `Qwen2.5-0.5B` samt echten sysfs-Takten (`cpu0/4/7_freq_khz`, `gpu_clock=544 MHz`, `gpu_busy=83%`, `a56_thermal_autotune_05b.json`).
+- **Sliding-Window KV-Shift (`shift_kv_cache`, FP32 + Q8):** Host-CTest (`80` Tokens bei `max_seq_len=64`) und live auf A56 GPU (`48` Tokens bei `max_seq_len=32`, `kv_shifts=2`, `6,11 tok/s`, `a56_kv_shift_05b.json`).
+- **`.exyllm v4 → GGUF v3` (`gguf_export.py`, `export-gguf`), `1.000`-Fälle-Container-Fuzzer (`test_container_fuzz.py`), `SOURCE_DATE_EPOCH` Reproducibility, HTTP `Range`-Resume (`model_manager.py`, `civitai_adapter.py`), `rea` Workflow CLI (`tools/rea_inspect.py`, `apps/cli/exynova_cli.py`) & echter Multi-Provider-HTTP-Dispatch (`test_followups_platform.py`).`
+
+## NPU TFLite Compiler, Hybrid NPU+GPU Executor & Prefix/KV Reuse (`2026-12-02`)
+
+### Added
+- **Pure-Python TFLite v3 NPU Subgraph Emitter (`compiler/exynova_compile/npu_tflite.py`):** Erzeugt valide, inspizierbare `TFL3`-FlatBuffer-Subgraphen (`RMSNorm`, `RoPE`, `SwiGLU`, Residual-`ADD`, `GATHER`) mit `--npu-tflite` beim Kompilieren; `executable` bleibt ehrlich `false` (`BLK-05`).
+- **Hybrid `.exyllm v4` NPU+GPU Bundler (`bundle_npu_hybrid`, `exynova_compile.py npu-bundle`):** Validiert `.nnc` (`ENNC`) / `.tflite` (`TFL3`) Payloads und bettet sie als `NPU0…` in bestehende `.exyllm v4`-Pakete ein (`plan.npu.status = "packaged"`, `manifest.hybrid_pipeline`, `CORE`/`TOK` byte-identisch, 6 neue Unit-Tests in `tests/test_npu_compiler_bundle.py`). Verifiziert im CLI-End-to-End mit `smollm2_135m_instruct_v4.exyllm` + `fc_npu_v211.nnc` & `build-host\Release\exynova_cli.exe package`.
+- **C++ Heterogeneous NPU+GPU Executor (`runtime/include/exynova/heterogeneous_executor.h`, `runtime/src/heterogeneous_executor.cpp`):** Atomare `NPU0`-Extraktion (`extract_v4_npu_segment` inkl. Magic-/Traversal-Check), deterministischer `std::thread`-Overlap-Benchmark (`measure_concurrent_overlap_fn`) und echter ENN-`/dev/vertex10` + Vulkan-GPU Co-Execution-Pfad (`run_heterogeneous_overlap`, kein stiller CPU-Fallback).
+- **Prefix/KV-Cache-Reuse in CLI (`tools/exynova_cli.cpp --prompt2`) & CTest (`test_multiturn_prefix_kv_reuse`):** Host (`smollm2_135m_instruct_v4.exyllm`: **`9,05×`**) und **live auf Galaxy A56 Vulkan GPU** verifiziert: **Qwen2.5-0.5B** (`9392,52 ms` → `479,24 ms` bei `35/37` gecachten Tokens = **`19,60×`**) und **Qwen2.5-3B** (`85835,90 ms` → `4001,90 ms` bei `33/35` gecachten Tokens = **`21,45×`**, `1457,17 MB` RSS; `a56_prefix_kv_reuse_{05b,3b}.json`).
+- **Android JNI & Live Hybrid-APK-Nachweis auf `SM-A566B`:** `ExyNovaNative.nativeRunHybridV4Json` + Intent-Extra `run_hybrid_bench` (schreibt `hybrid_bench_latest.json` nach `extDir()`); signierte APK (`10.822.361 B`) führte `qwen25_05b_hybrid_npu_gpu.exyllm` live auf dem A56 aus (`NPU0` extrahiert → ENN `/dev/vertex10` open `15,069 ms`, exec `16,341 ms`, `nonzero=true`, `FNV1a=0xf8602fe576a395bb` + Vulkan GPU LLM `785,1 ms` prefill / `2225,7 ms` decode; `overlapped 3018,7 ms` vs. `sequential 2722,3 ms` = ehrlich `0,902×`; `a56_apk_hybrid_v4_npu_gpu.json`, Screenshot `exynova_studio_android.png`).
+
+## 7B auf der A56-GPU, Q8-KV & ehrliche Telemetrie (`2026-12-02`)
+
+### Added
+- **Qwen2.5-7B Q4_0 auf der A56-GPU:** 4 Tokens (`0,28 tok/s`, TTFT 25,7 s) und 8 Tokens (`0,24 tok/s`, TTFT 24,5 s), Peak-RSS 1567–1647 MB, Text „ Paris. The capital of Spain is Madrid“. Evidenz: `local_artifacts/evidence/qwen25_7b_a56_gpu_seq_{4,8}tok.json`, der 8-Token-Lauf zusätzlich mit 7 gültigen Telemetrie-Samples (`.telemetry.json`).
+- **mmap-Advice:** `--mmap-advice random|normal|sequential` in CLI und C++-Runtime. `MADV_SEQUENTIAL` + `POSIX_FADV_SEQUENTIAL` behebt das 45-Minuten-I/O-Thrashing des 5,4-GiB-7B; Host-Test `test_cli_q8_kv_and_mmap_advice_keep_the_tokens` belegt identische Token für alle Varianten.
+- **Q8-KV-Cache:** int8 + eine Scale pro Position, `--kv-q8`; Host-Parität (FP32 884.736 B vs. Q8 224.256 B, identische Token), A56 7B 1.849.344 B / 3B 2.396.160 B / 0.5B 811.008 B, `kv_cache_quant: Q8_0` im JSON.
+- **16-Token-Streaming mit file-backed CORE:** 0.5B `5,45 tok/s` (`random`) bzw. `2,64 tok/s` (`sequential`); 3B `0,47 tok/s` (`sequential`) bzw. `0,31 tok/s` (`random`). Die v5-Pakete tragen `manifest.core_emitter.file_backed=true`.
+- **Desktop-Rest ausgelagert:** `/api/status`, `/api/adb`, `/api/convert-nnc` in `device_controller.py`/`converter_controller.py`, `INDEX_HTML` als `windows/static/index.html`; Desktop ist eine 354-Zeilen-Composition-Root. 18 neue Controller-/UI-Tests.
+- **Desktop-Self-Test ausgelagert:** `windows/desktop_self_test.py` bootet den echten Handler
+  auf einem ephemeren Loopback-Port; `exynova_desktop.py` ist von 474 auf 354 Zeilen
+  geschrumpft und importiert den Self-Test nur bei `--self-test`.
+- **Skill-Katalog vereinheitlicht:** `extensions/skills/builtin/llm-runtime-tuner/SKILL.md`
+  ist die einzige Quelle für den Q8-KV-/mmap-Tuner; `skills_state` führt die
+  SKILL.md-Skills mit den JSON-Skills zusammen, sodass Desktop und CLI denselben
+  Tuner zeigen (11 Skills im Desktop, 6 im CLI-Loader).
+- **Evidenzprüfung verschärft:** `verify_evidence()` vergleicht `sampled_peak_rss_mb`
+  mit `vmrss_kb_max` aus der verlinkten Telemetrie (Toleranz 1 MB) und meldet fehlende
+  Links oder abweichende Sampler-Peaks.
+- **UI/App:** ehrlicher Arbeitsindikator mit `m:ss`, Markdown, Copy, Export, Provider-Modus, Live-Telemetrie, Toasts und Shortcuts; `/api/health` und `/api/telemetry` als neue Endpunkte.
+- **Telemetrie-Werkzeuge:** toleranter Sampler-Parser (`tools/summarize_a56_attempt.py`) versteht auch alte unquotierte Zeilen; `scripts/a56_sample.sh` liefert gültige JSON-Fragmente; `measure_a56_attempt.sh` lädt den Sampler mit auf das Gerät und legt den Runner im Workspace ab (native adb-Pfadauflösung).
+
+### Changed
+- **SSOT:** 8 A56-GPU-Läufe (inkl. 7B) und 18 Runtime-Einträge; `python tools/sync_benchmark_docs.py --check` prüft 26 Evidenz-/Telemetriedateien.
+- **Tests:** Gesamtsuite **128/128**, CTest 7/7, C++-Suite 27/27, Cargo 8/8, Desktop-Self-Test PASS.
+- **Dokumentation:** README/BENCHMARKS und `PROJECT_STATE.md` beschreiben den 7B-Erfolg und den Advice-Trade-off; die alten Fehlschläge bleiben als Evidenz stehen und werden nicht umgedeutet.
+
 ## Streaming-CORE, Desktop-Split & NPU-Lowering-Plan (`2026-12-02`)
 
 - **A56-GPU-Premiere (echte Läufe):** Qwen2.5-0.5B Q4_0 läuft auf der
@@ -9,7 +52,8 @@
   Evidenz `qwen25_1.5b_a56_gpu_8tok.json`). Qwen2.5-3B ebenfalls:
   6 Tokens, `decode 1,24 tok/s`, `peak_rss 1884,97 MB`, Text „ Paris. The capital
   of Spain“, Evidenz `qwen25_3b_a56_gpu_6tok.json`. Damit laufen alle drei
-  kleineren Modelle nativ auf der A56-GPU; 7B bleibt offen.
+  kleineren Modelle nativ auf der A56-GPU; 7B war zu diesem Zeitpunkt noch offen
+  und ist im Abschnitt darüber nachgetragen.
 - **NPU-Plan im Compiler:** `compile --npu-plan out.json` schreibt den Plan und
   trägt `manifest.npu_lowering` ein; `read_npu_plan()` lehnt einen Plan mit
   `executable: true` ab, und die Op-IDs sind per Test gegen
@@ -37,7 +81,7 @@
 - **Benchmark-SSOT:** [`benchmarks/ssot_metrics.json`](benchmarks/ssot_metrics.json) bündelt alle verifizierten Messwerte; `python tools/sync_benchmark_docs.py --write/--check` erzeugt und prüft die Tabellen in README (EN + 5 i18n) und BENCHMARKS.md und gleicht 16 Evidenzdateien ab. `tests/test_benchmark_ssot.py` deckt Rendering, Drift, Tamper-Erkennung und die Controller ab (13 Tests).
 - **Mehrsprachige READMEs:** primäre englische `README.md` mit Hero-Banner und Sprachumschalter sowie vollständige Übersetzungen unter `docs/i18n/` (DE, FR, ES, ZH-CN, HI).
 - **K-Quant-GGUF:** Q4_K, Q6_K und Q5_0 Dequantisierung byte-genau gegen `gguf.quants.dequantize`; echte Q4_K_M-Modelle kompilieren ohne Re-Export. Q5_0 ist nötig, weil das Qwen-Q4_K_M-GGUF Q5_0-Tensoren enthält. Nicht unterstützte K-Typen werden weiterhin explizit abgelehnt.
-- **Qwen2.5-0.5B/1.5B/3B/7B v4:** alle aus Q4_K_M-GGUF kompiliert, embedded Tokenizer, eine Datei, Host- und A56-Lauf. 0.5B: 621,46 MiB, 494.032.768 Parameter, Content-SHA `1c0acb4…fe2a9`; 1.5B: 1,44 GiB, 1.543.714.304 Parameter, `2ebbdbec…276de`; 3B: 2,52 GiB, 3.085.938.688 Parameter, `d3ccd178…f0a05`; 7B: 5,39 GiB, 7.615.616.512 Parameter, `50edd0dd…f1602`, Datei-SHA `b8f440a0…04ea1`; Host 0,14 tok/s, A56-CPU 0,07 tok/s, A56-GPU Exit 255 ohne Output.
+- **Qwen2.5-0.5B/1.5B/3B/7B v4:** alle aus Q4_K_M-GGUF kompiliert, embedded Tokenizer, eine Datei, Host- und A56-Lauf. 0.5B: 621,46 MiB, 494.032.768 Parameter, Content-SHA `1c0acb4…fe2a9`; 1.5B: 1,44 GiB, 1.543.714.304 Parameter, `2ebbdbec…276de`; 3B: 2,52 GiB, 3.085.938.688 Parameter, `d3ccd178…f0a05`; 7B: 5,39 GiB, 7.615.616.512 Parameter, `50edd0dd…f1602`, Datei-SHA `b8f440a0…04ea1`; Host 0,14 tok/s, A56-CPU 0,07 tok/s; der damalige A56-GPU-Exit-255-Versuch ist überholt und im Abschnitt `7B auf der A56-GPU` als Erfolg nachgetragen.
 - **Gesplittete GGUFs:** `-00001-of-00002.gguf`-Familien werden vollständig aufgelöst und Tensor-für-Tensor gemerged; fehlende Shards werden abgelehnt. Das ist der Pfad für das 7B-Q4_K_M (zwei Shards).
 - **Streaming-Container:** Header/Manifest/Payload gehen direkt in die Zieldatei, SHA-256 wird inkrementell berechnet, die Verifikation liest CRC32/SHA in Chunks. Kein `BytesIO`-Duplikat und kein 3–4× Speicherpeak mehr.
 - **Multi-Provider-Fan-out:** `harness/router/multi_provider.py` mit `split_request`, `ProviderEndpoint`, `MultiProviderCoordinator`, local-first/Privacy-Filter, paralleler Ausführung, Fehlerisolierung und 6 Tests.

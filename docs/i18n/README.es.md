@@ -102,24 +102,25 @@ huella de origen.
 > (`python tools/sync_benchmark_docs.py --check`). SmolLM2-135M está limitado por el envío
 > (submit-bound): 6.0–7.1 tok/s en la GPU A56 frente a 7.52 tok/s en la CPU A56; esos rangos
 > no están respaldados por un archivo de evidencia JSON y, por tanto, no forman parte de la
-> tabla SSOT. 7B solo se ejecutó con 4 tokens, así que esta tabla de 32 tokens no tiene
-> fila de 7B; la tabla de 4 tokens está en [`BENCHMARKS.md`](../../BENCHMARKS.md) §3.1.
+> tabla SSOT. 7B ya tiene ejecuciones GPU verificadas de 4 y 8 tokens; esta tabla de
+> 32 tokens aún no tiene fila de 7B. La tabla de 4 tokens está en
+> [`BENCHMARKS.md`](../../BENCHMARKS.md) §3.1.
 
 Todas las salidas de Qwen son coherentes («Paris, and the capital of France is also
 called…» y «Paris. The capital of Spain is Madrid…»). 0.5B/1.5B/3B se comprobaron
-contra la ruta de referencia HF/llama.cpp; 7B es coherente pero en las ejecuciones
-guardadas de 4 tokens **no** está completamente comprobado contra la referencia. La
-ventaja de la GPU es positiva para todos los tamaños Qwen, pero está influida por la
-temperatura, mientras que SmolLM2-135M se reporta honestamente como limitado por el
-envío. La tabla usa las ejecuciones más recientes de 32 tokens; las mediciones
-anteriores fueron 0.5B 4.65–5.10/2.12–2.14 (GPU/CPU), 1.5B 3.25–3.49/0.70 y 3B 0.84
-en frío/1.65 en caliente/0.35. El estado térmico y el tiempo de ejecución influyen
-en los valores; los logs JSON guardados en `local_artifacts/evidence/` son la verdad.
-**7B** se fusionó a partir de dos shards GGUF y se ejecutó en el host (0.14 tok/s,
-5.66 GB RSS) así como en la CPU A56 (0.07 tok/s, 4.95 GB RSS). El intento de carga
-en la GPU A56 terminó con exit 255 y sin salida y **no** se cuenta como éxito de
-GPU; la causa no está aislada, y el A56 solo tenía ~2.5 GB de RAM libre en un
-intento anterior con un tamaño de modelo de 5.4 GB.
+contra la ruta de referencia HF/llama.cpp; 7B es coherente en la GPU A56 pero **no**
+está completamente comprobado contra la referencia. La ventaja de la GPU es positiva
+para todos los tamaños Qwen, pero está influida por la temperatura, mientras que
+SmolLM2-135M se reporta honestamente como limitado por el envío. La tabla usa las
+ejecuciones más recientes de 32 tokens; las mediciones anteriores fueron 0.5B
+4.65–5.10/2.12–2.14 (GPU/CPU), 1.5B 3.25–3.49/0.70 y 3B 0.84 en frío/1.65 en
+caliente/0.35. El estado térmico y el tiempo de ejecución influyen en los valores;
+los logs JSON guardados en `local_artifacts/evidence/` son la verdad. **7B** se
+fusionó a partir de dos shards GGUF y se ejecutó en el host (0.14 tok/s, 5.66 GB
+RSS), la CPU A56 (0.07 tok/s, 4.95 GB RSS) y la **GPU A56**: 4/8 tokens, 0,24–0,28
+tok/s, Peak-RSS 1568–1647 MB, caché KV Q8 y `--mmap-advice sequential`. Los fallos
+anteriores (exit 255; 45 min sin salida) siguen documentados; la causa del segundo
+fue `MADV_RANDOM`, no falta de RAM.
 
 Los valores `SHA-256` de arriba son **digests de contenido** sobre todos los bytes
 antes del digest final de 32 bytes. El hash real del archivo lo imprime

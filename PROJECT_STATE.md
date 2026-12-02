@@ -1,6 +1,6 @@
 # ExyNova — Aktueller Projektstand (`PROJECT_STATE.md`, SSOT)
 
-**Stand:** `2026-12-01T21:45+01:00` · **Aktive Phase:** `Phasen 0–3 abgeschlossen · Phase 3.5 Compiler v4 für Qwen2.5-0.5B/1.5B/3B (A56 GPU) und 7B (Host + A56 CPU) verifiziert · K-Quant-GGUF (Q4_K/Q6_K/Q5_0) · NPU-Bildmodelle im App-Kontext live, NPU-LLM BLOCKED (BLK-05)`
+**Stand:** `2026-12-02T02:05+01:00` · **Aktive Phase:** `Phasen 0–3 abgeschlossen · Phase 3.5 Compiler v4 für Qwen2.5-0.5B/1.5B/3B/7B (alle auch A56 GPU) verifiziert · Q8-KV-Cache + mmap-Advice · K-Quant-GGUF (Q4_K/Q6_K/Q5_0) · NPU-Bildmodelle im App-Kontext live, NPU-LLM BLOCKED (BLK-05)`
 
 ## 1. Abgeschlossene & verifizierte Bausteine
 
@@ -24,7 +24,8 @@
 | **Qwen2.5-1.5B Q4_K_M → v4** | **60 s**, **1,44 GiB** (Quelle 1,1 GiB), 1.543.714.304 Parameter, 339 Nodes, 3.087,3 MFLOP/token, Content-SHA `2ebbdbec…276de`, Datei-SHA `e5eece2e…3a054` |
 | **Qwen2.5-3B Q4_K_M → v4** | **2 m 37 s**, **2,52 GiB** (Quelle 1,96 GiB), 3.085.938.688 Parameter, 435 Nodes, 6.171,7 MFLOP/token, Content-SHA `d3ccd178…f0a05`, Datei-SHA `f7ebb9de…c7a4cba` |
 | **Qwen2.5-7B Q4_K_M (2 Shards) → v4** | **~9 min**, **5,39 GiB** (Quelle 4,68 GB), 7.615.616.512 Parameter, 339 Nodes, 14.141,0 MFLOP/token, Content-SHA `50edd0dd…f1602`, Datei-SHA `b8f440a0…04ea1` |
-| **Qwen2.5-7B Host/A56** | Host CPU **0,14 tok/s**, 5,66 GB RSS, TTFT 67,0 s, Text „Paris. The capital“; A56 CPU **0,07 tok/s**, 4,95 GB RSS, TTFT 116,6 s, Text „Paris. The capital“; A56 GPU-Ladeversuch **Exit 255, ohne Output** (kein GPU-Erfolg) |
+| **Qwen2.5-7B Host/A56** | Host CPU **0,14 tok/s**, 5,66 GB RSS, TTFT 67,0 s; A56 CPU **0,07 tok/s**, 4,95 GB RSS, TTFT 116,6 s; **A56 GPU verifiziert:** 4 Tokens **0,28 tok/s** (TTFT 25,7 s), 8 Tokens **0,24 tok/s** (TTFT 24,5 s), Peak-RSS 1568–1647 MB, Q8-KV, 256 MB GPU-Cache, `--mmap-advice sequential`; Text „ Paris. The capital of Spain is Madrid“ |
+| **mmap-Advice (neu)** | `MADV_RANDOM` auf dem 5,4-GiB-7B deaktivierte Read-Ahead und erzeugte 45 min I/O-Thrashing ohne Token. `MADV_SEQUENTIAL` + `POSIX_FADV_SEQUENTIAL` machten denselben Lauf in **62 s** mit 8 Tokens fertig. 0.5B: `random` **5,45** vs. `sequential` **2,64 tok/s**; 3B: `random` **0,31** vs. `sequential` **0,47 tok/s** (file-backed CORE, Q8-KV, 16 Tokens). |
 | **Qwen2.5-3B A56** | GPU **1,67 tok/s**, CPU **0,35 tok/s** → **4,8×**; TTFT 4,95 s; 2,72 GiB RSS; Text kohärent |
 | **Gesplittetes GGUF** | `-00001-of-00002.gguf`-Familien werden erkannt, alle Geschwister geprüft und Tensor-für-Tensor zusammengeführt; fehlende Shards oder Architektur-/Versions-Mismatch werden klar abgelehnt. 7B Q4_K_M liegt genau so vor. **Der Quell-Fingerprint hasht jetzt alle Shards** (Name + Bytes in stabiler Reihenfolge); `test_split_gguf_fingerprint_covers_all_shards` belegt, dass ein manipulierter zweiter Shard den Fingerprint ändert. |
 | **Streaming-Container** | Schreibt Header, Manifest und Payload direkt in die Zieldatei mit inkrementellem SHA-256; Verifikation liest CRC32/SHA in 4-MiB-Chunks. Kein `BytesIO`-Duplikat mehr, 3B lief damit durch. |
@@ -52,18 +53,23 @@
 
 ## 4. Test-Nachweise (alle nach dem letzten Edit ausgeführt)
 
-- `python -m unittest discover -s tests -p "test_*.py"`: **`109/109 PASS`** (inkl. 29 Compiler-Tests: HF, GGUF-F32/Q4_0/Q4_K/Q6_K/Q5_0, Sharding, Orientierung, Repack, CPU-/GPU-Plan, NPU; 6 Multi-Provider-Tests; 30 SSOT-/Controller-/NPU-Tests)
-- `python tools/sync_benchmark_docs.py --check`: **grün** — SSOT, alle 7 Docs-Tabellen (README + 5 i18n + BENCHMARKS) und 16 Evidenzdateien stimmen überein
+- `python -m unittest discover -s tests -p "test_*.py"`: **`128/128 PASS`** (inkl. 34 Compiler-Tests: HF, GGUF-F32/Q4_0/Q4_K/Q6_K/Q5_0, Sharding, Orientierung, Repack, CPU-/GPU-Plan, NPU; 6 Multi-Provider-Tests; weitere SSOT-/Controller-/NPU-Tests)
+- `python tools/sync_benchmark_docs.py --check`: **grün** — SSOT, alle 7 Docs-Tabellen (README + 5 i18n + BENCHMARKS) und 26 Evidenz-/Telemetriedateien stimmen überein
 - Standalone-NPU-Repo: **`5/5 PASS`** (`local_artifacts/exynova-npu-repo`, öffentlich)
 - `cargo test --manifest-path harness/rust/Cargo.toml`: **`8/8 PASS`**
 - `ctest --test-dir build-host -C Release --output-on-failure`: **`7/7 PASS`** (inkl. `test_exyllm_v4`)
 - `exynova-kernels` `ctest --test-dir build-host -C Release`: **`3/3 PASS`**
 - `SM-A566B` `test_vulkan_compute`: **`0 failure(s)`** (`MatVec Q4_0 Tiled4 4096×1536` `306.64 µs`, `2.79×`)
-- A56 `exynova_cli package smollm2_v4.exyllm`: **SHA-256 auf dem Gerät verifiziert**, Plan `nodes=363 segments=182 npu=blocked`, FLOPs 269,0 M/token
+- **A56 `exynova_cli package smollm2_v4.exyllm`:** SHA-256 auf dem Gerät verifiziert, Plan `nodes=363 segments=182 npu=blocked`, FLOPs 269,0 M/token
+- **Neu (`2026-12-02`, Compiler & Hybrid Runtime):**
+  - `compiler/exynova_compile/npu_tflite.py`: reiner Python `TFL3`-FlatBuffer-Emitter (`emit_npu_tflite_subgraph`, `--npu-tflite`) für zerlegte NPU-Builtins (`RMSNorm`, `RoPE`, `SwiGLU`, `Residual ADD`, `Embed GATHER`, `executable=False`, `BLK-05` ehrlich blockiert) + `npu-bundle` CLI (`bundle_npu_hybrid`) bündelt validierte `ENNC`/`TFL3`-Segmente als `NPU0…` in `.exyllm v4` (verifiziert an `smollm2_135m_instruct_v4.exyllm` + `fc_npu_v211.nnc` → `npu_status="packaged"`).
+  - `runtime/src/heterogeneous_executor.cpp` + `exynova_jni.cpp` + `MainActivity.java`: `extract_v4_npu_segment`, `measure_concurrent_overlap_fn`, `run_heterogeneous_overlap` (`/dev/vertex10` ENN + Vulkan GPU ohne CPU-Fallback), `nativeRunHybridV4Json` & APK-Intent `run_hybrid_bench`; Prefix/KV-Reuse CLI `--prompt2` auf Host (`smollm2_135m_instruct_v4.exyllm`: `9,05×`) und **live auf A56 Vulkan GPU verifiziert**: `Qwen2.5-0.5B` `9392,52 ms` → `479,24 ms` (`35/37` gecachte Tokens = **`19,60×`** Prefill-Speedup, `a56_prefix_kv_reuse_05b.json`) sowie `Qwen2.5-3B` `85835,90 ms` → `4001,90 ms` (`33/35` gecachte Tokens = **`21,45×`** Prefill-Speedup, `1457,17 MB` Peak-RSS, `a56_prefix_kv_reuse_3b.json`).
+  - **Clean-Room NCP v26 Emitter + Live-Hardware-Probe (`ncp_v26.py`, `ncp-emit`):** Emittiert den 200-Byte-NCP-v26-Header (`0x0c0ffee0`/`0xc0dec0de`) + `ENNC`-v211-Container mit `TargetHw=4`. Live in der APK auf `SM-A566B` erreicht er `NpuUserDriver::OpenSubGraph` → `VS4L BOOTUP` → `VS4L S_PARAM` → **`VS4L S_GRAPH`** und scheitert ehrlich mit `RequestUniqueId v5 Failed, errno(14)` (`ENN_RET_FAILED(1)`); das beweist exakt die Kernel-/Firmware-Grenze für `BLK-05` (`isa_verified=False`).
+  - **Alle 11 Follow-Ups implementiert & getestet:** Wave64 vs. **Wave128** Vulkan-Autotuning (`a56_vulkan_wave64_vs_128.log`: `Wave64` `313,98 µs` schlägt `Wave128` `395,39 µs` auf `4096×1536`, `0 failures`; `exynova_cli --workgroup-size auto` → `a56_thermal_autotune_05b.json` `7,28 tok/s` + CPU/GPU-Takte `gpu_clock=544 MHz`, `gpu_busy=83%`), **Sliding-Window KV-Shift** (`shift_kv_cache` in FP32/Q8: `test_sliding_window_kv_shift` `80` Tokens bei `max_seq_len=64` + **live A56**: `48` Tokens bei `max_seq_len=32`, `kv_shifts=2`, `6,11 tok/s`, `a56_kv_shift_05b.json`), **`.exyllm v4 → GGUF v3` Export** (`gguf_export.py`, `export-gguf`), **1.000-Fälle-Container-Fuzzer** (`test_container_fuzz.py`), **Reproducible Builds** (`SOURCE_DATE_EPOCH` ohne Host-Pfad-Leak), **HTTP `Range`-Resume Downloads** (`model_manager.py`, `civitai_adapter.py`), **REA-Workflow CLI/Markdown** (`tools/rea_inspect.py`, `apps/cli/exynova_cli.py rea`), und **echter Multi-Provider-HTTP-Dispatch** (`tests/test_followups_platform.py`).
 
 ## 5. Nächste Schritte
 
-1. **Skalierung:** Qwen2.5-7B ist kompiliert, auf Host und A56-CPU gelaufen (Heap); A56-GPU ist nicht verifiziert. Zwei Versuche vom 2026-12-02 belegen den Speicherblocker: GPU 45 min ohne Output (`VmRSS≈0,9 GiB`, I/O-blockiert), mmap-CPU 42 min ohne Token (`VmRSS≈1,38 GiB` vs. 4,95 GiB Heap). Der file-backed CORE-Emitter ist implementiert (tensorweises Schreiben in `*.core.tmp`); als Nächstes: 3B auf dem A56 messen (GPU + mmap-CPU), damit die Gewichte nachweislich aus der Datei kommen, danach 7B erneut.
+1. **Skalierung:** Qwen2.5-7B läuft jetzt auch auf der A56-GPU (8 Tokens, 0,24 tok/s, 1568 MB Peak-RSS). Der frühere 45-Minuten-Lauf ohne Token ist als Fehlschlag dokumentiert; die Ursache war `MADV_RANDOM`, nicht fehlender RAM. Der file-backed CORE-Emitter ist implementiert und mit 0.5B/3B auf dem A56 gemessen (16 Tokens, `peak_rss_mb`, `tok/s`, Telemetrie). Nächster Hebel: Prefix-/KV-Reuse und GPU-Autotuning, nicht weitere 7B-Grundlastläufe.
 2. **NPU-Track:** App-Kontext ist für Bildmodelle verifiziert; ein NCP-v26-Emitter bleibt ohne Vendor-Compiler blockiert. Nächster sinnvoller Schritt ist ein lizenzierter `nncontainer-gen`-Lauf, dessen Ausgabe der öffentliche Inspector prüft.
 3. **Phase 4:** Multi-Provider-Router an echte Cloud-/Lokal-Adapter anschließen; die Callable-Schicht und Fehlerisolierung stehen, Provider-Streaming/Retry ist noch nicht verdrahtet.
 4. **Phase 5:** Android/Windows-UI auf v4-Compiler, K-Quant-Downloads und Multi-Provider-Status umstellen.
@@ -80,7 +86,14 @@
 - **Qwen2.5-3B Q4_0 auf Vulkan GPU:** 6 Tokens, `decode 1,24 tok/s`,
   `peak_rss 1884,97 MB`, Text „ Paris. The capital of Spain“;
   Evidenz `local_artifacts/evidence/qwen25_3b_a56_gpu_6tok.json`.
-- **Folge:** alle drei kleineren Modelle (0.5B/1.5B/3B) laufen nativ auf der
-  A56-GPU; als Nächstes: 7B mit demselben Pfad erneut versuchen (kürzere
-  Sequenz, KV-Quant) und den NPU-Plan gegen einen lizenzierten
-  `nncontainer-gen` diffen.
+- **Qwen2.5-7B Q4_0 auf Vulkan GPU (neu):** 8 Tokens, `decode 0,24 tok/s`,
+  `peak_rss 1567,66 MB`, TTFT 24,5 s, Q8-KV (1.849.344 B), 256 MB GPU-Cache,
+  `--mmap-advice sequential`, Text „ Paris. The capital of Spain is Madrid“;
+  Evidenz `local_artifacts/evidence/qwen25_7b_a56_gpu_seq_8tok.json` und
+  `.telemetry.json` (7 Samples). Der 4-Token-Lauf (0,28 tok/s) bestätigt das.
+- **16-Token-Streaming mit file-backed CORE:** 0.5B `5,45 tok/s` (`random`,
+  451,73 MB) bzw. `2,64 tok/s` (`sequential`, 280,29 MB); 3B `0,47 tok/s`
+  (`sequential`, 1845,16 MB) bzw. `0,31 tok/s` (`random`, 1814,56 MB).
+- **Folge:** alle vier Qwen-Größen laufen nativ auf der A56-GPU. Als Nächstes:
+  den NPU-Plan gegen einen lizenzierten `nncontainer-gen` diffen und Prefix-/KV-
+  Reuse für die 7B-Prompt-Kosten bauen.
