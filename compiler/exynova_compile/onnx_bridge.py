@@ -1355,6 +1355,15 @@ from .onnx_ops import DEVICE_OP_NAMES, GPU_KERNEL_OPS, NUMPY_EXECUTOR_OPS  # noq
 HOST_EXECUTOR_OPS = NUMPY_EXECUTOR_OPS
 
 
+def host_reference_unsupported(model: OnnxModel) -> list[str]:
+    """Ops the numpy reference executor cannot run, sorted."""
+    return sorted({n.op_type for n in model.nodes if n.op_type not in HOST_EXECUTOR_OPS})
+
+
+def host_reference_executable(model: OnnxModel) -> bool:
+    return not host_reference_unsupported(model)
+
+
 def build_plan(model: OnnxModel) -> dict[str, Any]:
     """Build the deterministic ``.exynn`` plan dictionary."""
     _, node_shapes, node_flops = infer_shapes(model)
@@ -1497,8 +1506,8 @@ def build_plan(model: OnnxModel) -> dict[str, Any]:
             "device_executable": device_runnable,
             "gpu_executable": bool(device_runnable and gpu_kernel_nodes),
             "cpu_executable": device_runnable,
-            "host_reference_executable": all(n.op_type in HOST_EXECUTOR_OPS for n in model.nodes),
-            "host_unsupported_ops": sorted({n.op_type for n in model.nodes if n.op_type not in HOST_EXECUTOR_OPS}),
+            "host_reference_executable": host_reference_executable(model),
+            "host_unsupported_ops": host_reference_unsupported(model),
             "device_unsupported_ops": device_unsupported,
             "device_missing_shapes": device_missing_shapes,
             "gpu_kernel_nodes": gpu_kernel_nodes,

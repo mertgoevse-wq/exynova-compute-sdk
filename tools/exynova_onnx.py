@@ -43,6 +43,7 @@ from compiler.exynova_compile.onnx_exec import (  # noqa: E402
 from compiler.exynova_compile.onnx_bridge import (  # noqa: E402
     OnnxError,
     build_plan,
+    host_reference_unsupported,
     infer_shapes,
     load_model_zoo,
     read_onnx,
@@ -133,6 +134,11 @@ def cmd_compile(args: argparse.Namespace) -> int:
 
 def cmd_exec(args: argparse.Namespace) -> int:
     model = read_onnx(args.model)
+    unsupported = host_reference_unsupported(model)
+    if unsupported:
+        print("error: the host reference cannot run " + ", ".join(unsupported) +
+              "; use `device` for a compiled .exyndev plan", file=sys.stderr)
+        return 1
     missing = unsupported_nodes(model)
     if missing:
         detail = ", ".join(f"#{i} {op}" for i, op in missing[:8])
