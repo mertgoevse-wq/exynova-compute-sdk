@@ -1,5 +1,14 @@
 # ExyNova — Changelog
 
+## Batched Vulkan Prefill, Qwen3.5 Hybrid, NCP-v26 Vector Fix & Phasen 6/9/11/13 Abschluss (`2026-12-02`)
+
+### Added & Verified
+- **Batched Multi-Token Vulkan Q4_0 Prefill (`backends/vulkan/shaders/matmul_q4_0_batched.comp`, `VulkanComputeBackend::matmul_q4_0_batched`, `LlmEngine::prefill_tokens_batched`):** Batch-Chunking (`B<=16`) lädt Q4_0-Gewichte & Scales pro Tile nur einmal pro Chunk. Auf `SM-A566B` Xclipse 540 verifiziert: `26/26` `test_vulkan_compute` (`0 failure(s)`, Batched Prefill Parity `max_abs_err=4.768e-07`), 75-Token-Prefill auf `Qwen2.5-0.5B` (`16,97 tok/s`) und `Qwen2.5-3B` (`4,47 tok/s`, `a56_batched_prefill_bench.json`).
+- **`--strict-plan` Runtime-Durchsetzung & Per-Matrix Mixed-Quant (`flags & 8`):** `LlmEngine::validate_execution_plan` & `--strict-plan` in `exynova_cli` auf Host & `SM-A566B` verifiziert (`smollm2_v4.exyllm`: `--backend cpu --strict-plan` → Exit `1`, kein Fallback; `--backend gpu --strict-plan` → `24,48 tok/s`); gemischte Layer-/Matrix-Quantisierung (`--layer-quant`) in Compiler (`quant.py`, `pipeline.py`, `core_reader.py`, `gguf_export.py`) und C++ `LlmEngine`.
+- **Qwen3.5 Hybrid (`qwen3_5` / `Q35H`, `compiler/exynova_compile/qwen35_runtime.py`) & Tokenizer-Erweiterung (`tokenizer.py`):** 3:1 `GatedDeltaNet` + `GatedAttention` + `Q35H`-Serialisierung (`host_qwen35_hybrid_bench.json`, `Q8_0`-Cosine `0,999091`, `74,91 %` State-Speicherersparnis @32k), sowie SentencePiece-`.model`-, Unigram- (`<0xXX>`), WordPiece- (`##`) und SentencePiece-BPE-Export.
+- **S5E8855 NCP-v26 9-Vektor-Fix & Live-APK-Probe (`ncp_v26.py`, `a56_ncp26_vec_fix_probe.json`):** 9-Eintrag-`addr_vec`/`mem_vec` (`u32[8]=addr_idx`), 68B `grp_vec`, 28B `thr_vec`, 16B `llc_vec`, `Buffer[1] len+1`, 48-Bit-`cmdq`-Codec & `build_enn_standard_op_nnc`. Live auf `/dev/vertex10`: NCP-v26-Probes erreichen `VS4L S_GRAPH` → weiterhin `RequestUniqueId v5 Failed, errno(22)` (`isa_verified=False` ehrlich beibehalten).
+- **Phase 6/9/11/13 Abschluss:** Streamable-HTTP MCP + ACP (`extensions/acp/`), pure-Python/NumPy zero-GPL `.sf2` SoundFont2 Wavetable Synth + `HarmonoraBridge` (`tools/music/sf2_synth.py`, `harmonora_bridge.py`), `TradeOraPaperServer` Live-Loopback (`integrations/spreadwerk/paper_server.py`), Inno Setup (`installer/windows/exynova.iss`) + Portable Release (`scripts/build_windows_release.ps1` → `SHA256SUMS.txt`) & `DEC-006` (`exynova-compute-sdk` bleibt `PRIVATE` nach Historien-Audit, Serial in `tests/test_desktop_device.py` bereinigt). **Gesamt-Verifikation:** Python `178/178`, Host CTest `7/7`, Host Vulkan `38/38`, A56 Vulkan `26/26`, Rust `8/8`, `exynova-npu` `8/8`, `release_audit` OK.
+
 ## Phasen 7, 10, 12, 13 & Universal Master Dossier (`2026-12-02`)
 
 ### Added & Verified

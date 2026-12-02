@@ -118,12 +118,12 @@ class DeviceControllerTests(unittest.TestCase):
 
         def fake_run(args, **kwargs):
             calls.append(list(args))
-            return subprocess.CompletedProcess(args, 0, "List of devices attached\nRZGYB12PF7B device", "")
+            return subprocess.CompletedProcess(args, 0, "List of devices attached\nTESTSERIAL001 device", "")
 
         with tempfile.TemporaryDirectory() as tmp:
             res = run_adb_action({"action": "devices"}, _device_services(Path(tmp), run=fake_run))
             self.assertTrue(res["ok"])
-            self.assertIn("RZGYB12PF7B", res["stdout"])
+            self.assertIn("TESTSERIAL001", res["stdout"])
             self.assertEqual(calls[0][1:], ["devices", "-l"])
 
     def test_push_nnc_blocks_path_escape(self) -> None:

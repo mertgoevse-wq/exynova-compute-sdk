@@ -91,6 +91,11 @@
 5. **Thermik-Vergleich (gekühlt vs. warm):** 64-Token-Vulkan-Lauf auf A56 mit CPU/GPU-Taktlog (`gpu_clock`, `gpu_busy`) und App-seitiger Akku-Temperatur aufzeichnen.
 6. **Lizenziertes `nncontainer-gen` Diff (`BLK-05`):** Sobald eine offizielle Samsung `S5E8855`-Compiler-Ausgabe vorliegt, per `tools/nnc_inspect.py` gegen `ncp_v26.py` & `npu_lowering.py` diffen.
 
+### B) Aktuelle Baseline (`2026-12-02` verifiziert nach letztem Edit)
+- Python Suite: **`178/178 PASS`**, Host CTest: **`7/7 PASS`**, Host Vulkan Probe: **`38/38 PASS`**, A56 Vulkan Compute: **`26/26 PASS (0 failure(s))`**, Rust `exynova_guard`: **`8/8 PASS`**, `exynova-npu` Repo: **`8/8 PASS`**, `exynova-kernels`: **`3/3 PASS`**, `tools/release_audit.py --json`: **`ok: true`**, `tools/sync_benchmark_docs.py --check`: **grün**.
+- **Neu auf `SM-A566B`:** Batched Q4_0 Prefill (`matmul_q4_0_batched.comp`, 75-Token-Prompt): `0.5B` **`16,97 tok/s` Prefill**, `3B` **`4,47 tok/s` Prefill** (`a56_batched_prefill_bench.json`); `--strict-plan` live verifiziert (`cpu` Exit `1` vs `gpu` `24,48 tok/s`); 9-Vektor-NCP-v26-Probe (`a56_ncp26_vec_fix_probe.json`) stößt bei `VS4L S_GRAPH` ehrlich weiter auf `RequestUniqueId v5 Failed, errno(22)` (`isa_verified=False`).
+- **Neu auf Host:** `Qwen3.5` (`qwen3_5` 3:1 Gated DeltaNet + Gated Full Attention, `host_qwen35_hybrid_bench.json`, `74,91 %` State-Ersparnis @32k), SentencePiece/Unigram/WordPiece + Mixed-Quant (`flags & 8`), Streamable-HTTP MCP + ACP, `.sf2` SoundFont2 + `HarmonoraBridge`, `TradeOraPaperServer` Live-E2E (`127.0.0.1:8765`), Windows `.iss` + Portable ZIP (`SHA256SUMS.txt`) & `DEC-006` (`exynova-compute-sdk` bleibt `PRIVATE` nach Historien-Audit, Serial in `HEAD` bereinigt).
+
 ---
 
 ## 5. Arbeitsregeln (`AGENTS.md`) & Startbefehle für das nächste LLM
