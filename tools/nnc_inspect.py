@@ -577,6 +577,53 @@ def print_report(info: dict[str, Any], ansi: Ansi) -> None:
     print()
 
 
+def summarize_nnc(path: Path) -> dict[str, Any]:
+    """Return a compact Sister/Rose .nnc zoo summary record for *path*."""
+    info = parse_nnc(path)
+    meta = info.get("compiler_metadata", {})
+    subgraphs = info.get("subgraphs", [])
+    ncp_secs = info.get("ncp_sections", [])
+    ncp = ncp_secs[0] if ncp_secs else {}
+    return {
+        "file": path.name,
+        "path": str(path),
+        "size_mb": round(info.get("file_size", 0) / (1024.0 * 1024.0), 2),
+        "schema_ver": info.get("schema_version"),
+        "soc_type": meta.get("SOC_TYPE", ""),
+        "quant_dev": meta.get("QUANT_DEV", ""),
+        "npuc_version": meta.get("NPUC_VERSION", ""),
+        "ncp_version": meta.get("NCP_VERSION", ""),
+        "framework": meta.get("FRAMEWORK", ""),
+        "compiled_cmd": str(meta.get("COMPILED_COMMAND", "")).replace("\n", " "),
+        "inputs": [
+            {"name": t["name"], "shape": t["shape"], "type": t["type"]}
+            for t in (subgraphs[0]["inputs"] if subgraphs else [])
+        ],
+        "outputs": [
+            {"name": t["name"], "shape": t["shape"], "type": t["type"]}
+            for t in (subgraphs[0]["outputs"] if subgraphs else [])
+        ],
+        "ncp_magic_ok": bool(ncp.get("magic2_valid", False)),
+        "ncp_body_mb": round(ncp.get("body_size", 0) / (1024.0 * 1024.0), 2) if ncp else 0.0,
+    }
+
+
+def print_sister_zoo_report(reports: list[dict[str, Any]]) -> None:
+    """Print the compact Samsung Exynos .nnc Sister & Rose model zoo table."""
+    print("=== Samsung Exynos .nnc Sister & Rose Model Zoo ===")
+    for r in reports:
+        ins = ", ".join(f"{x['name']}{x['shape']}" for x in r["inputs"])
+        outs = ", ".join(f"{x['name']}{x['shape']}" for x in r["outputs"])
+        print(
+            f"- {r['file']} ({r['size_mb']} MiB) | SOC={r['soc_type']} | "
+            f"NPUC={r['npuc_version']} | NCP={r['ncp_version']} (magic={r['ncp_magic_ok']})"
+        )
+        print(f"    IN : {ins}")
+        print(f"    OUT: {outs}")
+        if r["compiled_cmd"]:
+            print(f"    CMD: {r['compiled_cmd'][:140]}...")
+
+
 def collect_paths(targets: list[str]) -> list[Path]:
     paths: list[Path] = []
     for raw in targets:
@@ -607,12 +654,34 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Disable ANSI color codes in CLI output.",
     )
+    parser.add_argument(
+        "--sister-zoo",
+        action="store_true",
+        help="Output compact Sister/Rose .nnc zoo summary (replaces nnc_sister_zoo.py).",
+    )
     args = parser.parse_args(argv)
 
     targets = collect_paths(args.paths)
     if not targets:
         print("No .nnc files found.", file=sys.stderr)
         return 1
+
+    if args.sister_zoo:
+        reports: list[dict[str, Any]] = []
+        errors = 0
+        for target in targets:
+            if not target.is_file():
+                continue
+            try:
+                reports.append(summarize_nnc(target))
+            except Exception as exc:  # noqa: BLE001
+                errors += 1
+                print(f"Error parsing {target}: {exc}", file=sys.stderr)
+        if args.json:
+            print(json.dumps(reports, indent=2))
+        else:
+            print_sister_zoo_report(reports)
+        return 1 if errors else 0
 
     results: list[dict[str, Any]] = []
     errors = 0

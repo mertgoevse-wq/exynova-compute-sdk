@@ -1,9 +1,27 @@
 # HANDOFF_CONTEXT.md — ExyNova (Universal Agent Harness & Compute SDK)
 
-**Datum:** `2026-12-02T02:15+01:00`
-**Status:** `Phasen 0–3 done · Compiler v4: 0.5B/1.5B/3B/7B auf A56-GPU, 7B auch Host + A56-CPU · K-Quant-GGUF done · Multi-Provider-Fan-out host_tested · NPU-Bildmodelle im App-Kontext live, NPU-LLM BLOCKED (BLK-05)`
+**Datum:** `2026-12-02T19:30+01:00`
+**Stand:** Der frühere Antigravity-Block ist **gebaut, getestet und auf dem A56 verifiziert**. Zusätzlich sind ONNX-Reuse, Destillation, Multimodal-Mesh, Tap-to-Inspect, prozedurale Kunst und ein unabhängiger Antwort-Verifier implementiert.
+
+**Heute verifiziert (A56 `SM-A566B`):**
+1. **Host:** `cmake --build build-host --config Release -j 4` grün, `ctest` **7/7**, Python-Suite grün (inkl. 53 neuer Tests), `release_audit`/`sync_benchmark_docs` grün. Zwei vorbestehende Paritätsfehler wurden durch Rücknahme der geänderten Wiederholungsstrafe (`1.12` pro Vorkommen) behoben — nicht durch Teständerung.
+2. **APK:** `scripts\build_android_apk.ps1` baut `local_artifacts/ExyNovaHardwareLab-debug.apk` (~12,07 MB), auf dem A56 installiert und gestartet.
+3. **Q&A:** `--ez run_qa_eval true --es qa_model qwen2.5_3b_v5.exyllm --ei qa_max_tokens 48` → **App 4/4, unabhängige Rubrik 4/4** (`local_artifacts/evidence/qa_eval_independent.json`). Sauberer Benchmark-Prompt (keine persistierten Skills), deterministischer Taschenrechner-Experte, 3B statt 0.5B.
+4. **6-Modus-Matrix:** `--ez run_six_mode_bench true --es six_mode_model qwen2.5_0.5b_v5.exyllm --ei six_mode_frames 10` → CPU `1,34 tok/s`, GPU `3,56`, NPU `9,7 ms`, CPU+GPU `2,75` (`0,73×`), **GPU+NPU `4,69` (`1,01×`)**, TURBO `3,03` (`0,68×`). Der CPU+GPU-Co-op-Matvec ist auf der Xclipse 540 **kein** Gewinn; als negative Messung dokumentiert (`six_mode_bench_latest.json`).
+5. **ONNX/Destillation:** `tools/exynova_onnx.py inspect|plan` auf `local_artifacts/distill/student.onnx` (27.659 B, opset 17, `9/9` strukturell NPU, Laufzeit `GPU_VULKAN`, `npu_executable=false`); Destillation Loss `0,41910 → 0,02276`, Agreement `85,16 %`, INT8 max. Fehler `0,002355`; ORT-Parität **nicht** gelaufen (Paket fehlt).
+6. **UI:** Tap-to-Inspect misst echte Pixel (Region 128,121: Helligkeit 0,68, Kanten 7 %, `#ddbb88` 64 %); Evidenz geht in den Vision-Chat. Prozedurale Kunst animiert nativ. Screenshots `local_artifacts/evidence/ui_*2026-12-02.png`.
+
+**Nächste Befehle:**
+```powershell
+$ErrorActionPreference = 'Stop'
+cmake --build build-host --config Release -j 4
+ctest --test-dir build-host -C Release --output-on-failure
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build_android_apk.ps1
+adb install -r local_artifacts\ExyNovaHardwareLab-debug.apk
+```
+**Offen:** (a) semantische Bildmodelle (Caption/OCR/Detektor) als ONNX auf dem A56 kalibrieren und gegen CPU-Referenz messen; (b) lizenzierter S5E8855-Compiler für echte NPU-Ausführung (`BLK-05`); (c) `tools/samsung_sdk_watcher.py --once` periodisch laufen lassen; (d) Produktvideo aus `adb shell screenrecord` + `local_artifacts/tools/brag`.
 **Repos:**
-- Hauptprojekt: `c:\Users\Win11 Pro\Projects\ExyNova` (`main`)
+- Hauptprojekt: `c:\Users\Win11 Pro\Projects\ExyNova` (`main`, Remote `mertgoevse-wq/exynova-compute-sdk`)
 - Öffentliches Kernel-SDK: `C:\Users\Win11 Pro\Projects\exynova-kernels` (`main`)
 - Öffentliche NPU-Toolchain: `https://github.com/mertgoevse-wq/exynova-npu` (`master`)
 

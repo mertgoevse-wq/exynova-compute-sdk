@@ -19,6 +19,17 @@
 
 ### A) `exynova-compile` & `.exyllm v4` Compiler-Pipeline (`compiler/exynova_compile/`)
 - **Frontends:** HuggingFace `safetensors` (`BF16`/`F16`/`F32`, Sharding, Tied Embeddings, Qwen2 QKV-Bias) und GGUF v2/v3 (`F32`/`F16`/`BF16`/`Q8_0`/`Q4_0`/`Q4_K`/`Q6_K`/`Q5_0` — byte-identisch zu `gguf.quants.dequantize`, Multi-Shard Split-GGUFs `-00001-of-00002.gguf` inkl. All-Shard-Fingerprint).
+- **Verbindliche Compiler-Invarianten:**
+  - *GGUF-Orientierung:* Tensoren werden als `[out, in]` geladen (`flat.reshape(tuple(reversed(dims)))`), **kein** zusätzliches `.T` (abgesichert durch Nicht-Quadrat-Test).
+  - *Quant-Parität:* K-Quant-Dequant (`Q4_K`/`Q6_K`/`Q5_0`) bleibt byte-identisch zu `gguf.quants.dequantize` (`max_abs_err=0.0`).
+  - *Sharding:* `-00001-of-00002.gguf`-Familien werden vollständig aufgelöst; alle Shards fließen in `_fingerprint_path` ein (ein älteres lokales 7B-Artefakt vor dem Fix trägt noch den alten Source-Fingerprint).
+  - *Tied-Head:* Erkannt über gesampelte Zeilen, einfach in der Parameterzahl gezählt; separat quantisierter Head bleibt im Container erhalten.
+- **Verifizierte Compiler-Artefakte (`.exyllm v4`):**
+  - `SmolLM2-135M-Instruct` (BF16 SafeTensors, `148,61 MiB`, `134.515.008` Params)
+  - `Qwen2.5-0.5B-Instruct` (Q4_K_M GGUF, `621,46 MiB`, `494.032.768` unique Params / tied Head, Content-SHA `1c0acb4…fe2a9`, File-SHA `94f4e5f4…66078`)
+  - `Qwen2.5-1.5B-Instruct` (Q4_K_M GGUF, `1,44 GiB`, `1.543.714.304` Params, Content-SHA `2ebbdbec…276de`, File-SHA `e5eece2e…3a054`)
+  - `Qwen2.5-3B-Instruct` (Q4_K_M GGUF, `2,52 GiB`, `3.085.938.688` Params, Content-SHA `d3ccd178…f0a05`, File-SHA `f7ebb9de…c7a4cba`)
+  - `Qwen2.5-7B-Instruct` (2 GGUF-Shards, `5,39 GiB`, `7.615.616.512` Params, Content-SHA `50edd0dd4f5698d4c3ea881bd3aeb102ce6993109955ecb8c9ed55f6b71f1602`, File-SHA `b8f440a0799af309cdb4f6360b347b5c00908ec1a20d1ed112b76bb333d04ea1`)
 - **Single-File-Container `.exyllm v4`:** `TOK` (byte-level BPE) + `PLAN` (`EXEP`) + `CORE` (file-backed Streaming, zero `BytesIO`-Duplikat) + optionale `NPU0…`-Payloads (`npu-bundle`) + Content-/File-SHA-256 + pro-Sektion CRC32 (256-Entry-LUT).
 - **NPU-Tooling:**
   - `--npu-plan` (`npu_lowering.py`): Zerlegt elementweise Ops (`RMSNorm`, `RoPE`, `SwiGLU`, `ADD`, `GATHER`) ehrlich und markiert `LINEAR`/`LM_HEAD`/`ATTENTION` als `vendor_required`.
@@ -36,7 +47,8 @@
   - `Qwen2.5-0.5B`: **6,36 tok/s** GPU vs. 1,83 CPU (`3,5×`), 737 MB RSS (ältere/Autotune-Läufe: 4 Tokens `15,07`, `mmap`+`Q8-KV` `7,28–7,69 tok/s`, `449–456 MB` RSS).
   - `Qwen2.5-1.5B`: **2,70 tok/s** GPU vs. 0,76 CPU (`3,6×`), 1,63 GB RSS (`mmap`: `2,16 tok/s`, 1130 MB).
   - `Qwen2.5-3B`: **1,67 tok/s** GPU vs. 0,35 CPU (`4,8×`), 2,72 GB RSS (`mmap`+`Q8-KV`: `1,24 tok/s`, 1885 MB).
-  - `Qwen2.5-7B` (`5,39 GiB`, 7,62B Params): Host CPU `0,14 tok/s` (`5,66 GB`), A56 CPU `0,07 tok/s` (`4,95 GB`), **A56 Vulkan GPU `0,24–0,28 tok/s`** (`1568–1647 MB` Peak-RSS über `--kv-q8`, `256 MB` GPU-Cache, `64 MiB` Row-Chunked Matvec & `--mmap-advice sequential`, kohärenter Text).
+  - `Qwen2.5-7B` (`5,39 GiB`, 7,62B Params): Host CPU `0,14 tok/s` (`5,66 GB`), A56 CPU `0,07 tok/s` (`4,95 GB`; `load_ms=53686,09`, `ttft_ms=116604,43`; mmap-CPU-RSS `1,35–1,38 GiB` disk-gebunden), **A56 Vulkan GPU `0,24–0,28 tok/s`** (`1568–1647 MB` Peak-RSS über `--kv-q8` (`1.849.344 B` KV; `0.5B`: `811.008 B`, `3B`: `2.396.160 B`), `256 MB` GPU-Cache, `64 MiB` Row-Chunked Matvec & `--mmap-advice sequential`, kohärenter Text). Frühere 7B-GPU-Fehlschläge (Exit 255 in `qwen7b_a56_gpu.json` bzw. 45-min `MADV_RANDOM`-Thrashing in `qwen25_7b_a56_gpu_4tok.telemetry.json`) bleiben als Evidenz dokumentiert; `MADV_SEQUENTIAL` + `POSIX_FADV_SEQUENTIAL` behebt das Thrashing.
+- **Sister `.nnc`-Zoo & ENN `2.3.30` (`tools/nnc_inspect.py --sister-zoo`):** **5/5** `ex8845` (A55), `Rose` & `Santa` `.nnc`-Modelle laufen live auf `/dev/vertex10` (`HumanSeg 6,34–6,46 ms`, `SID 56,38 ms`, `aiUPSCALER 182,96 ms`, `aiDEBLUR 140,22 ms`, `aifrc 14,11 ms`) + Custom `valid_add_cpu_hw1.nnc` (`0,387 ms`, `ENN_RET_SUCCESS`).
 - **Multi-Turn Prefix/KV-Reuse (`--prompt2`, `Q8_0` KV):**
   - `Qwen2.5-0.5B` auf A56 GPU: Prefill `9392,52 ms → 479,24 ms` (`35/37` Tokens gecacht = **`19,60×`**).
   - `Qwen2.5-3B` auf A56 GPU: Prefill `85835,90 ms → 4001,90 ms` (`33/35` Tokens gecacht = **`21,45×`**, `1457,17 MB` RSS).
@@ -62,8 +74,10 @@
 
 | Thema | Aktueller Realitäts-Status | Exakte technische Ursache / Beleg |
 |---|---|---|
-| **`BLK-05`: Beliebige LLMs auf der NPU (`NCP v26`)** | **`BLOCKED`** | Kein öffentlicher `nncontainer-gen` für `S5E8855` (LiteCore 1.2 unterstützt nur E9955/E9965 x86_64 Linux). Unser ABI-konformes Clean-Room-`ENNC v211` (`NPU_BINARY`, Strides `16/36/68/28/16`, `TargetHw=4`) durchläuft `libenn_model.so` → `VS4L BOOTUP` → `VS4L S_PARAM` → `VS4L S_GRAPH` und scheitert erst im NPU-Kernel an **`RequestUniqueId v5 Failed, errno(22) EINVAL`** wegen fehlender proprietärer S5E8855-`cmdq isa`-Mikrocode-Semantik (`a56_ncp26_abi_probe.json`). |
-| **ENN NPU aus `adb shell`** | **`BLOCKED` (SELinux)** | Aus `u:r:shell:s0` hat `/dev/vertex10` `rw=NO` → `EnnInitialize = ENN_RET_FAILED(1)`. **Lösung im Projekt:** Im signierten APK-Kontext (`untrusted_app`) funktioniert `/dev/vertex10` zuverlässig für vorcompilierte `.nnc`s. |
+| **`BLK-05`: Beliebige LLMs auf der NPU (`NCP v26`)** | **`BLOCKED`** | Kein öffentlicher `nncontainer-gen` für `S5E8855` (LiteCore 1.2 unterstützt nur E9955/E9965 x86_64 Linux); Standard-TFLite-Ops ohne `Operator`-Slot `9` (`0x16`) landen auf `hw: 0` (deaktivierter CPU-UserDriver). Unser ABI-konformes Clean-Room-`ENNC v211` (`NPU_BINARY`, Strides `16/36/68/28/16`, `TargetHw=4`) durchläuft `libenn_model.so` → `VS4L BOOTUP` → `VS4L S_PARAM` → `VS4L S_GRAPH` und scheitert erst im NPU-Kernel an **`RequestUniqueId v5 Failed, errno(22) EINVAL`** wegen fehlender proprietärer S5E8855-`cmdq isa`-Mikrocode-Semantik (`a56_ncp26_abi_probe.json`). |
+| **`BLK-01` / `BLK-03`: ENN NPU aus `adb shell` & `/dev/vertex10`-IOCTL** | **`BLOCKED` (SELinux)** | Aus `u:r:shell:s0` hat `/dev/vertex10` `rw=NO` (`hal_enn_default` in SELinux `Enforcing`) → `IEnnInterfaceAidl::init()` liefert `BR_FAILED_REPLY (-1 Operation not permitted)` / `ENN_RET_FAILED(1)`. **Lösung im Projekt:** Im signierten APK-Kontext (`untrusted_app` + `<uses-native-library>`) läuft `libenn_public_api_cpp.so` gegen `/dev/vertex10` zuverlässig für vorkompilierte `.nnc`s. |
+| **`BLK-02`: Kein NNAPI Vendor-HAL auf Android 17** | **`UNSUPPORTED`** | `probe_nnapi()` meldet nur `nnapi-reference` (CPU, `accelerator_count=0`); ENN + Vulkan Compute sind die aktiven Hardware-Pfade. |
+| **`BLK-04`: `third_party/a56-kernel` ohne `drivers/vision/npu`** | **`BLOCKED` (Out-of-Tree)** | `npu.ko` liegt nicht im A56-Kernel-Drop; `third_party/a55-kernel` (`S5E8845`) dient als Referenz. |
 | **Thermal Zones & `battery_temp_c` im CLI-JSON** | **`null` auf non-root Shell** | SELinux verweigert der ADB-Shell Leserechte auf `/sys/class/power_supply/battery/temp` bzw. `thermal_zone*/temp`; CPU/GPU-Takte & `gpu_busy` werden hingegen real ausgelesen. |
 | **`AgentRouter` Provider** | **`BLOCKED` (`401`)** | Erfordert client-spezifische Session/Spoofing-Prüfung. Laut Regel strikt **kein** Client-Header-Spoofing. |
 | **CivitAI Bild-Ausführung** | **`download_and_inspect_only`** | Lädt Checkpoints legal per HTTPS + SHA-256 + `Range`-Resume, enthält aber noch keine lokale Vulkan/ENN SDXL/Flux-Inferenz-Engine. |
@@ -82,6 +96,7 @@
 5. **Phase 11 Live-Test:** End-to-End Integrationstest gegen laufenden lokalen TradeOra/SpreadWerk `PAPER_ONLY`-Server (`127.0.0.1:8765`).
 6. **Phase 13 Windows-Installer:** Inno Setup / MSIX / portables ZIP-Release-Skript inkl. Signatur-Check und `release_audit.py`.
 7. **Sichtbarkeits-Prüfung GitHub:** Prüfen/Abstimmen, ob `mertgoevse-wq/exynova-compute-sdk` (`PRIVATE`) auf `PUBLIC` geschaltet werden soll.
+8. **Weitere Kernel-/Compiler-Erweiterungen:** Optional `layernorm.comp`, `quantize_i8.comp`, `dequantize_i8.comp`, `VK_KHR_shader_float16_int8` FP16-MatMul auf Xclipse 540, optionales `backends/opencl/`-Experiment gegen `libOpenCL.so` (`3.546`) sowie TFLite-FlatBuffer-Importer in ExyNova IR v1.
 
 ### B) Aufgaben MIT Samsung Galaxy A56 (`SM-A566B` über ADB)
 1. **Batched Vulkan Prefill-Shader (`Phase 4 / Skalierung`):** `matmul_q4_0` für Multi-Token-Prefill implementieren, um `Qwen2.5-7B` TTFT (`24,5–25,7 s`) und `3B` TTFT deutlich zu senken — danach real auf A56 messen.
@@ -89,7 +104,8 @@
 3. **Live Cross-Device Pairing Test (Phase 10):** `CrossDeviceJobServer` auf Windows-Host starten und Job + Checkpoint-Sync vom A56 (APK oder Termux/ADB-Forward) authentifiziert ausführen.
 4. **Phase 8 Observe–Act–Verify Loop:** End-to-End Android UI-Steuerungs-Workflow mit automatisiertem Screencap + Vision/UI-Dump-Verifikation.
 5. **Thermik-Vergleich (gekühlt vs. warm):** 64-Token-Vulkan-Lauf auf A56 mit CPU/GPU-Taktlog (`gpu_clock`, `gpu_busy`) und App-seitiger Akku-Temperatur aufzeichnen.
-6. **Lizenziertes `nncontainer-gen` Diff (`BLK-05`):** Sobald eine offizielle Samsung `S5E8855`-Compiler-Ausgabe vorliegt, per `tools/nnc_inspect.py` gegen `ncp_v26.py` & `npu_lowering.py` diffen.
+6. **Lizenziertes `nncontainer-gen` Diff (`BLK-05`) & NPU-Parität:** Sobald eine offizielle Samsung `S5E8855`-Compiler-Ausgabe vorliegt, per `tools/nnc_inspect.py` gegen `ncp_v26.py` & `npu_lowering.py` diffen; deterministische Referenz-Tensoren gegen `EnnNpuBackend` vs. CPU-Referenz numerisch abgleichen.
+   *(Schnell-Repro Android/Device: `.\scripts\build_android_apk.ps1`, `.\scripts\run_device_tests.ps1`, Live-App-Report `/sdcard/Android/data/com.exynova.lab/files/exynova_app_report.json`.)*
 
 ### B) Aktuelle Baseline (`2026-12-02` verifiziert nach letztem Edit)
 - Python Suite: **`178/178 PASS`**, Host CTest: **`7/7 PASS`**, Host Vulkan Probe: **`38/38 PASS`**, A56 Vulkan Compute: **`26/26 PASS (0 failure(s))`**, Rust `exynova_guard`: **`8/8 PASS`**, `exynova-npu` Repo: **`8/8 PASS`**, `exynova-kernels`: **`3/3 PASS`**, `tools/release_audit.py --json`: **`ok: true`**, `tools/sync_benchmark_docs.py --check`: **grün**.

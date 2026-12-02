@@ -105,3 +105,15 @@
 - **Folge:** alle vier Qwen-Größen laufen nativ auf der A56-GPU. Als Nächstes:
   den NPU-Plan gegen einen lizenzierten `nncontainer-gen` diffen und Prefix-/KV-
   Reuse für die 7B-Prompt-Kosten bauen.
+
+## 7. Multimodal & ONNX-Reuse (`2026-12-02`)
+
+**Status:** `host_getestet` (ONNX-Brücke, Destillation, Mesh, Kunst) · `hardware_verified` (A56 Q&A, Tap-Evidenz, 6-Modus-Matrix) · NPU-Ausführung weiterhin `blockiert (BLK-05)`
+
+- **ONNX-Import ohne Fremdabhängigkeit:** `compiler/exynova_compile/onnx_bridge.py` liest und schreibt ONNX-Protobuf selbst, inferiert statische Shapes/FLOPs und ordnet jeden Knoten einer *Ziel-PU* plus einem *heute lauffähigen* Backend zu. `.exynn` v1 trägt SHA-256 und Quell-Byte-Offsets. `tools/model_zoo/known_models.json` listet 14 Modelle mit geprüfter Lizenz (Apache-2.0/MIT/BSD-3; HumanSeg als nicht-redistributierbares Geräteasset).
+- **Gemessener Destillationslauf:** `Loss 0,41910 → 0,02276`, Lehrer-Übereinstimmung `85,16 %`, INT8 max. Fehler `0,002355`, ONNX opset 17 (9 Knoten, 27.659 B), `.exynn` `9/9` strukturell NPU, Laufzeit `GPU_VULKAN`; **`npu_executable=false`, `isa_verified=false`**. ORT-Parität nicht gelaufen (Paket fehlt).
+- **Multimodal-Mesh:** deterministische Pixel-Evidenz + Frage-Routing + `AnswerVerifier`; semantische Slots ohne Modell `unavailable`. Berichtsschema `exynova.multimodal.mesh/1`.
+- **A56 Q&A (`qwen2.5_3b_v5.exyllm`, greedy, 48 Tokens):** App `4/4`, unabhängige Rubrik `4/4` (`local_artifacts/evidence/qa_eval_independent.json`). Ursachen der früheren 2/4- und 3/4-Läufe waren (a) persistierte Projekt-Skills im Systemprompt („Wave64“-Halluzination), (b) fehlende Arithmetik-Groundung und (c) das schwächere 0.5B-Modell. Alle drei sind adressiert.
+- **6-Modus-Matrix (A56, 10 Flappy-Frames, `six_mode_bench_latest.json`):** CPU `1,34 tok/s`, GPU `3,56`, NPU `9,7 ms`/`103 ops/s`, CPU+GPU `2,75` (`0,73×`), **GPU+NPU `4,69` (`1,01×`)**, TURBO `3,03` (`0,68×`). Kooperativer CPU+GPU-Matvec ist auf der speichergebundenen Xclipse 540 kein Gewinn; das bleibt als negative Messung dokumentiert. Der schnellste ehrliche LLM-Pfad ist GPU+NPU.
+- **Android:** Tap-to-Inspect misst die Tippregion nativ (Helligkeit/Kanten/Farbe/Detail) und groundet den Vision-Chat; `LocalCalcExpert` groundet Arithmetik deterministisch; prozedurale Kunst wird nativ erzeugt und animiert (320×320). APK `12,07 MB`, alle Screenshots unter `local_artifacts/evidence/ui_*2026-12-02.png`.
+- **Grenzen:** Ohne Caption-/OCR-/Detektor-ONNX-Modell keine semantischen Bildlabels; ohne lizenzierten S5E8855-Compiler keine NPU-Ausführung beliebiger ONNX-Graphen. Beides wird im UI und in den Plänen ausdrücklich benannt.
