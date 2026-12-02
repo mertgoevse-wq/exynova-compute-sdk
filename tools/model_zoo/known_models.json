@@ -1,0 +1,303 @@
+{
+  "version": 1,
+  "updated": "2026-12-02",
+  "device": "Samsung Galaxy A56 (SM-A566B), Exynos 1580 / S5E8855, Xclipse 540 GPU, ENN NPU",
+  "policy": "Permissive licenses only (Apache-2.0, MIT, BSD-3-Clause). AGPL-3.0 YOLOv8/YOLO11 and GPL YOLOv5 are deliberately excluded even though they are popular. On-device Samsung assets are listed as non-redistributable references, not as downloadable weights.",
+  "sizes_are_approximate": true,
+  "models": [
+    {
+      "id": "mobilenetv3-small",
+      "display_name": "MobileNetV3-Small",
+      "family": "mobile-classification",
+      "format": "onnx",
+      "source_url": "https://github.com/onnx/models/tree/main/validated/vision/classification/mobilenet",
+      "license": "Apache-2.0",
+      "license_url": "https://github.com/onnx/models/blob/main/LICENSE",
+      "opset": 13,
+      "input": { "name": "input", "shape": [1, 3, 224, 224], "dtype": "float32", "layout": "NCHW" },
+      "params_millions": 2.5,
+      "size_mb": 9.8,
+      "target_pu": {
+        "npu": ["Conv", "Clip(Relu6)", "HardSwish", "AveragePool", "GlobalAveragePool", "Gemm"],
+        "gpu": ["Conv", "MatMul/Gemm", "elementwise"],
+        "cpu": ["Reshape", "Softmax", "metadata"]
+      },
+      "why_it_fits_a56": "Depthwise-separable INT8-friendly graph; nearly every node is in the ENN HW1 op set, so it is the reference NPU calibration target.",
+      "notes": "Ships on many Snapdragon/Pixel/Exynos phones as the camera-scene classifier. Fixed 224x224 raster matches ENN's preferred NCHW INT8 layout.",
+      "redistributable": true
+    },
+    {
+      "id": "mobilenetv3-large",
+      "display_name": "MobileNetV3-Large",
+      "family": "mobile-classification",
+      "format": "onnx",
+      "source_url": "https://github.com/onnx/models/tree/main/validated/vision/classification/mobilenet",
+      "license": "Apache-2.0",
+      "license_url": "https://github.com/onnx/models/blob/main/LICENSE",
+      "opset": 13,
+      "input": { "name": "input", "shape": [1, 3, 224, 224], "dtype": "float32", "layout": "NCHW" },
+      "params_millions": 5.4,
+      "size_mb": 21.9,
+      "target_pu": {
+        "npu": ["Conv", "Clip(Relu6)", "HardSwish", "SqueezeExcite(Mul)", "Gemm"],
+        "gpu": ["Conv", "MatMul/Gemm", "elementwise"],
+        "cpu": ["Reshape", "Softmax"]
+      },
+      "why_it_fits_a56": "Higher-accuracy sibling of Small with the same op vocabulary; squeeze-excite blocks map to ENN Mul/GlobalAveragePool.",
+      "notes": "Use Small for always-on routing and Large for on-demand scene labels; both fit the 8 GiB A56 RAM budget many times over.",
+      "redistributable": true
+    },
+    {
+      "id": "mobilenetv2-1.0",
+      "display_name": "MobileNetV2 1.0 (224)",
+      "family": "mobile-classification",
+      "format": "onnx",
+      "source_url": "https://github.com/onnx/models/tree/main/validated/vision/classification/mobilenet",
+      "license": "Apache-2.0",
+      "license_url": "https://github.com/onnx/models/blob/main/LICENSE",
+      "opset": 12,
+      "input": { "name": "input", "shape": [1, 3, 224, 224], "dtype": "float32", "layout": "NCHW" },
+      "params_millions": 3.5,
+      "size_mb": 14.0,
+      "target_pu": {
+        "npu": ["Conv(depthwise)", "Clip(Relu6)", "Add", "GlobalAveragePool"],
+        "gpu": ["Conv", "Gemm"],
+        "cpu": ["Reshape"]
+      },
+      "why_it_fits_a56": "The most widely deployed mobile backbone; residual Add + Relu6 graphs are fully NPU-structural, which makes it a good A/B baseline against MobileNetV3.",
+      "notes": "Older graph, no HardSwish, so it also serves as a fallback if a vendor compiler rejects HardSwish.",
+      "redistributable": true
+    },
+    {
+      "id": "efficientnet-lite0",
+      "display_name": "EfficientNet-Lite0",
+      "family": "mobile-classification",
+      "format": "onnx",
+      "source_url": "https://github.com/tensorflow/models/tree/master/official/legacy/image_classification",
+      "license": "Apache-2.0",
+      "license_url": "https://github.com/tensorflow/models/blob/master/LICENSE",
+      "opset": 13,
+      "input": { "name": "input", "shape": [1, 3, 224, 224], "dtype": "float32", "layout": "NCHW" },
+      "params_millions": 4.7,
+      "size_mb": 18.8,
+      "target_pu": {
+        "npu": ["Conv", "Clip(Relu6)", "Add", "GlobalAveragePool", "Gemm"],
+        "gpu": ["Conv", "Gemm"],
+        "cpu": ["Reshape", "Softmax"]
+      },
+      "why_it_fits_a56": "No swish/sigmoid in the lite variant (only Relu6), which is exactly the activation set ENN HW1 prefers; quantizes to INT8 with minimal accuracy loss.",
+      "notes": "TF-style NHWC exports must be transposed to NCHW before planning; the bridge reports the layout from the graph input shape.",
+      "redistributable": true
+    },
+    {
+      "id": "yolox-nano",
+      "display_name": "YOLOX-Nano (416)",
+      "family": "object-detection",
+      "format": "onnx",
+      "source_url": "https://github.com/Megvii-BaseDetection/YOLOX",
+      "license": "Apache-2.0",
+      "license_url": "https://github.com/Megvii-BaseDetection/YOLOX/blob/main/LICENSE",
+      "opset": 11,
+      "input": { "name": "images", "shape": [1, 3, 416, 416], "dtype": "float32", "layout": "NCHW" },
+      "params_millions": 0.91,
+      "size_mb": 3.6,
+      "target_pu": {
+        "npu": ["Conv", "Clip(Relu6)", "Add", "Concat", "Resize", "MaxPool"],
+        "gpu": ["Conv", "Reshape/Transpose", "elementwise"],
+        "cpu": ["Slice", "Concat(head decode)", "TopK/NMS post-processing"]
+      },
+      "why_it_fits_a56": "Tiny anchor-free detector for 'point at an object' region proposals; the backbone is NPU-structural and the NMS head stays on CPU where it belongs.",
+      "notes": "Deliberately chosen over Ultralytics YOLOv8/YOLO11, whose AGPL-3.0 weights violate the project's no-GPL rule. NMS must run outside the ONNX graph.",
+      "redistributable": true
+    },
+    {
+      "id": "deeplabv3-mobilenetv2",
+      "display_name": "DeepLabV3 MobileNetV2 (PASCAL)",
+      "family": "semantic-segmentation",
+      "format": "onnx",
+      "source_url": "https://github.com/tensorflow/models/tree/master/research/deeplab",
+      "license": "Apache-2.0",
+      "license_url": "https://github.com/tensorflow/models/blob/master/LICENSE",
+      "opset": 11,
+      "input": { "name": "sub_7", "shape": [1, 3, 257, 257], "dtype": "float32", "layout": "NCHW" },
+      "params_millions": 2.1,
+      "size_mb": 8.4,
+      "target_pu": {
+        "npu": ["Conv(dilated/aspp)", "Clip(Relu6)", "Add", "Resize", "Concat"],
+        "gpu": ["Conv", "Resize", "Softmax"],
+        "cpu": ["ArgMax", "colormap"]
+      },
+      "why_it_fits_a56": "Provides a real segmentation mask alongside the existing SRIB HumanSeg path; atrous convs are ENN-structural with static shapes.",
+      "notes": "257x257 keeps the ASPP feature map small; the mask is upsampled on GPU/CPU to screen resolution.",
+      "redistributable": true
+    },
+    {
+      "id": "whisper-tiny-encoder",
+      "display_name": "Whisper-Tiny Encoder",
+      "family": "speech-encoder",
+      "format": "onnx",
+      "source_url": "https://github.com/openai/whisper",
+      "license": "MIT",
+      "license_url": "https://github.com/openai/whisper/blob/main/LICENSE",
+      "opset": 14,
+      "input": { "name": "mel", "shape": [1, 80, 3000], "dtype": "float32", "layout": "NCL" },
+      "params_millions": 8.0,
+      "size_mb": 32.0,
+      "target_pu": {
+        "npu": ["Conv1d(stem)", "MatMul", "LayerNormalization", "Gelu", "Softmax"],
+        "gpu": ["MatMul", "attention", "LayerNorm"],
+        "cpu": ["mel preprocessing", "tokenizer glue"]
+      },
+      "why_it_fits_a56": "Voice input for ExyNova without a cloud round-trip; the encoder (not the decoder) is the part worth accelerating and it is a fixed 30 s window.",
+      "notes": "Encode only: the text decoder can stay on GPU/CPU or be replaced by a distilled router. 30 s window = 3000 mel frames.",
+      "redistributable": true
+    },
+    {
+      "id": "all-minilm-l6-v2",
+      "display_name": "all-MiniLM-L6-v2",
+      "family": "text-embedding",
+      "format": "onnx",
+      "source_url": "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2",
+      "license": "Apache-2.0",
+      "license_url": "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2",
+      "opset": 13,
+      "input": { "name": "input_ids", "shape": [1, 128], "dtype": "int64", "layout": "ids" },
+      "params_millions": 22.7,
+      "size_mb": 90.0,
+      "target_pu": {
+        "npu": ["Gather(embedding)", "MatMul", "LayerNormalization", "Gelu", "Softmax"],
+        "gpu": ["MatMul/attention", "LayerNorm"],
+        "cpu": ["tokenizer", "mean pooling", "cosine index"]
+      },
+      "why_it_fits_a56": "Local memory/search over chat history and screenshots; a fixed 128-token sequence is easy to quantize and the embedding is tiny to store.",
+      "notes": "Use the ONNX export with dynamic batch=1 only; the A56 stores 384-float vectors at 1.5 KiB each, so thousands of screenshots fit in RAM.",
+      "redistributable": true
+    },
+    {
+      "id": "squeezenet1.1",
+      "display_name": "SqueezeNet 1.1",
+      "family": "mobile-classification",
+      "format": "onnx",
+      "source_url": "https://github.com/onnx/models/tree/main/validated/vision/classification/squeezenet",
+      "license": "BSD-3-Clause",
+      "license_url": "https://github.com/pytorch/vision/blob/main/LICENSE",
+      "opset": 10,
+      "input": { "name": "data", "shape": [1, 3, 224, 224], "dtype": "float32", "layout": "NCHW" },
+      "params_millions": 1.24,
+      "size_mb": 4.9,
+      "target_pu": {
+        "npu": ["Conv(1x1/3x3)", "Relu", "MaxPool", "Concat", "GlobalAveragePool"],
+        "gpu": ["Conv", "elementwise"],
+        "cpu": ["Softmax"]
+      },
+      "why_it_fits_a56": "Smallest mature ImageNet graph here; a 4.9 MB smoke test for the whole ONNX->plan->device path before spending time on bigger models.",
+      "notes": "Good first model to validate a new vendor compiler against, because every op is in the oldest and best-tested subset.",
+      "redistributable": true
+    },
+    {
+      "id": "real-esrgan-x4plus",
+      "display_name": "Real-ESRGAN x4plus",
+      "family": "image-restoration",
+      "format": "onnx",
+      "source_url": "https://github.com/xinntao/Real-ESRGAN",
+      "license": "BSD-3-Clause",
+      "license_url": "https://github.com/xinntao/Real-ESRGAN/blob/master/LICENSE",
+      "opset": 13,
+      "input": { "name": "input", "shape": [1, 3, 256, 256], "dtype": "float32", "layout": "NCHW", "dynamic_hw": true },
+      "params_millions": 16.7,
+      "size_mb": 67.0,
+      "target_pu": {
+        "npu": ["Conv", "PRelu/LeakyRelu", "Add", "Resize", "PixelShuffle(DepthToSpace)"],
+        "gpu": ["Conv", "elementwise", "Resize"],
+        "cpu": ["tiling", "PNG encode"]
+      },
+      "why_it_fits_a56": "Turns a 256x256 screenshot crop into a 1024x1024 asset for the image-generation/animation path; tiled execution keeps peak memory bounded.",
+      "notes": "Use 128-256 px tiles on the A56 (peak RSS stays under ~1.2 GiB). PixelShuffle maps to ENN DepthToSpace.",
+      "redistributable": true
+    },
+    {
+      "id": "rife-4.6-lite",
+      "display_name": "RIFE 4.6-lite (frame interpolation)",
+      "family": "video-interpolation",
+      "format": "onnx",
+      "source_url": "https://github.com/hzwer/ECCV2022-RIFE",
+      "license": "MIT",
+      "license_url": "https://github.com/hzwer/ECCV2022-RIFE/blob/main/LICENSE",
+      "opset": 13,
+      "input": { "name": "img0/img1", "shape": [1, 3, 256, 256], "dtype": "float32", "layout": "NCHW", "dynamic_hw": true },
+      "params_millions": 1.0,
+      "size_mb": 4.0,
+      "target_pu": {
+        "npu": ["Conv", "LeakyRelu", "Concat", "Resize", "Mul/Add"],
+        "gpu": ["Conv", "warp/flow", "elementwise"],
+        "cpu": ["frame pacing", "encoder mux"]
+      },
+      "why_it_fits_a56": "Animates generated stills and smooths screen recordings: interpolate between two generated keyframes instead of rendering every frame.",
+      "notes": "Takes two images plus a timestep. The lite variant is the one that fits a phone; use it at 2x-4x interpolation, not 16x.",
+      "redistributable": true
+    },
+    {
+      "id": "blazeface-short-range",
+      "display_name": "BlazeFace short-range",
+      "family": "face-detection",
+      "format": "onnx",
+      "source_url": "https://github.com/google-ai-edge/mediapipe",
+      "license": "Apache-2.0",
+      "license_url": "https://github.com/google-ai-edge/mediapipe/blob/master/LICENSE",
+      "opset": 11,
+      "input": { "name": "image", "shape": [1, 128, 128, 3], "dtype": "uint8", "layout": "NHWC" },
+      "params_millions": 0.1,
+      "size_mb": 0.4,
+      "target_pu": {
+        "npu": ["Conv(depthwise)", "Clip(Relu6)", "Add", "Resize"],
+        "gpu": ["Conv", "elementwise"],
+        "cpu": ["anchor decode", "NMS"]
+      },
+      "why_it_fits_a56": "Fast 'point at a person' primitive for the chat camera path; 0.4 MB and sub-millisecond on the NPU class.",
+      "notes": "NHWC uint8 input is the MediaPipe convention; the bridge will report the layout so the caller can transpose if needed.",
+      "redistributable": true
+    },
+    {
+      "id": "paddleocr-pp-ocrv3-det",
+      "display_name": "PP-OCRv3 detector (DBNet)",
+      "family": "ocr-detection",
+      "format": "onnx",
+      "source_url": "https://github.com/PaddlePaddle/PaddleOCR",
+      "license": "Apache-2.0",
+      "license_url": "https://github.com/PaddlePaddle/PaddleOCR/blob/main/LICENSE",
+      "opset": 11,
+      "input": { "name": "x", "shape": [1, 3, 960, 960], "dtype": "float32", "layout": "NCHW", "dynamic_hw": true },
+      "params_millions": 4.7,
+      "size_mb": 19.0,
+      "target_pu": {
+        "npu": ["Conv", "BatchNormalization(folded)", "HardSwish", "Concat", "Resize"],
+        "gpu": ["Conv", "Resize"],
+        "cpu": ["DB post-processing", "crop/warp", "recognizer glue"]
+      },
+      "why_it_fits_a56": "Screenshots are mostly text; the detector finds text boxes on CPU/GPU and the crops feed a tiny recognizer. This is the backbone of 'understand my screenshot'.",
+      "notes": "The recognizer is a separate small model; keep detection on the NPU-structural path and decode boxes on CPU.",
+      "redistributable": true
+    },
+    {
+      "id": "humanseg-ex8845",
+      "display_name": "SRIB HumanSegVideoLite INT8 (ex8845, ENN 225k)",
+      "family": "human-segmentation",
+      "format": "enn-nnc",
+      "source_url": "https://github.com/Samsung/ONE",
+      "license": "Proprietary (on-device Samsung/SRIB asset, non-redistributable)",
+      "license_url": "https://github.com/Samsung/ONE/blob/master/LICENSE",
+      "opset": null,
+      "input": { "name": "input", "shape": [1, 256, 256, 3], "dtype": "uint8", "layout": "NHWC" },
+      "params_millions": null,
+      "size_mb": 0.9,
+      "target_pu": {
+        "npu": ["ENN compiled graph (vendor binary)"],
+        "gpu": [],
+        "cpu": ["fallback reference only for comparison"]
+      },
+      "why_it_fits_a56": "The one model already proven to execute on this A56's physical NPU inside the app context (6.46-7.63 ms). It is the ground truth that ENN works and the calibration reference for everything else.",
+      "notes": "Not redistributed by this repository. License of the binary is Samsung/SRIB, not Apache; it stays an on-device asset. Never upload it.",
+      "redistributable": false
+    }
+  ]
+}
