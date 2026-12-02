@@ -67,7 +67,7 @@ class VulkanConvShaderTests(unittest.TestCase):
         # Depthwise must be decided before the group==1 general branch.
         self.assertLess(
             runtime.index("const bool depthwise"),
-            runtime.index("else if (group == 1 && dh == 1 && dw == 1 && graph_open_ok())"),
+            runtime.index("} else if (group == 1 && dh == 1 && dw == 1 && graph_pads_ok"),
         )
 
     def test_tiling_uses_four_pixels_per_invocation(self) -> None:
