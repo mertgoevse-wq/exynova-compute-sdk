@@ -182,6 +182,14 @@ bool VulkanComputeBackend::matvec_q4_0_batch(const Q4_0BatchItem*, uint32_t, con
     return false;
 }
 
+bool VulkanComputeBackend::matmul_q4_0_batched(const uint32_t*, const float*,
+                                               const float*, float*,
+                                               uint32_t, uint32_t, uint32_t, uint32_t,
+                                               std::string* err, double*, bool) {
+    set_error(err, "VulkanComputeBackend is not available on host");
+    return false;
+}
+
 bool VulkanComputeBackend::matvec_q8_0_batch(const Q8_0BatchItem*, uint32_t, const float*, uint32_t,
                                              double*, std::string* err, bool) {
     set_error(err, "VulkanComputeBackend is not available on host");
@@ -214,6 +222,7 @@ enum class KernelId : uint32_t {
     MatVecQ4_0,
     MatVecQ4_0Tiled4,
     MatVecQ4_0Tiled4W128,
+    MatMulQ4_0Batched,
     MatVecF16,
     Conv2D,
 };
@@ -255,6 +264,8 @@ KernelSpec get_kernel_spec(KernelId id) {
             return {spv::kShader_matvec_q4_0_tiled4, sizeof(spv::kShader_matvec_q4_0_tiled4), 4, 2 * sizeof(uint32_t)};
         case KernelId::MatVecQ4_0Tiled4W128:
             return {spv::kShader_matvec_q4_0_tiled4_w128, sizeof(spv::kShader_matvec_q4_0_tiled4_w128), 4, 2 * sizeof(uint32_t)};
+        case KernelId::MatMulQ4_0Batched:
+            return {spv::kShader_matmul_q4_0_batched, sizeof(spv::kShader_matmul_q4_0_batched), 4, 4 * sizeof(uint32_t)};
         case KernelId::MatVecF16:
             return {spv::kShader_matvec_f16, sizeof(spv::kShader_matvec_f16), 3, 2 * sizeof(uint32_t)};
         case KernelId::Conv2D:
@@ -1873,6 +1884,55 @@ bool VulkanComputeBackend::matvec_q4_0_batch(const Q4_0BatchItem* items, uint32_
         }
     }
     return impl_->dispatch_matvec_batch(kernel, wb, sb, outs, Ms, count, x, K, gpu_us, err);
+}
+
+bool VulkanComputeBackend::matmul_q4_0_batched(const uint32_t* packed_q4, const float* scales,
+                                               const float* x_batch, float* y_batch,
+                                               uint32_t batch_tokens, uint32_t rows,
+                                               uint32_t cols, uint32_t pad_cols,
+                                               std::string* err, double* gpu_us,
+                                               bool cache_weights) {
+    if (batch_tokens == 0u || rows == 0u || cols == 0u) {
+        if (gpu_us) *gpu_us = 0.0;
+        return true;
+    }
+    if (!packed_q4 || !scales || !x_batch || !y_batch) {
+        set_error(err, "Null pointer passed to VulkanComputeBackend::matmul_q4_0_batched");
+        return false;
+    }
+    if (pad_cols < cols || pad_cols == 0u || (pad_cols % 32u) != 0u) {
+        set_error(err, "VulkanComputeBackend::matmul_q4_0_batched requires pad_cols >= cols and pad_cols % 32 == 0");
+        return false;
+    }
+    const VkDeviceSize bytes_w = static_cast<VkDeviceSize>(rows) * (pad_cols / 8u) * sizeof(uint32_t);
+    const VkDeviceSize bytes_s = static_cast<VkDeviceSize>(rows) * (pad_cols / 32u) * sizeof(float);
+    const uint32_t gx = std::min(rows, 32768u);
+    const uint32_t gy = (rows + 32767u) / 32768u;
+
+    double total_us = 0.0;
+    for (uint32_t b0 = 0; b0 < batch_tokens; b0 += 16u) {
+        const uint32_t bc = std::min(16u, batch_tokens - b0);
+        const VkDeviceSize bytes_x = static_cast<VkDeviceSize>(bc) * cols * sizeof(float);
+        const VkDeviceSize bytes_y = static_cast<VkDeviceSize>(bc) * rows * sizeof(float);
+        const uint32_t pc[4] = {bc, rows, cols, pad_cols};
+        const BufferBinding bindings[4] = {
+            {packed_q4, nullptr, bytes_w, cache_weights},
+            {scales, nullptr, bytes_s, cache_weights},
+            {x_batch + static_cast<size_t>(b0) * cols, nullptr, bytes_x, false},
+            {nullptr, y_batch + static_cast<size_t>(b0) * rows, bytes_y, false},
+        };
+        double chunk_us = 0.0;
+        if (!impl_->dispatch_kernel(KernelId::MatMulQ4_0Batched, bindings, 4,
+                                    pc, sizeof(pc), gx, gy, 1,
+                                    gpu_us ? &chunk_us : nullptr, err)) {
+            return false;
+        }
+        total_us += chunk_us;
+    }
+    if (gpu_us) {
+        *gpu_us = total_us;
+    }
+    return true;
 }
 
 bool VulkanComputeBackend::matvec_q8_0_batch(const Q8_0BatchItem* items, uint32_t count,

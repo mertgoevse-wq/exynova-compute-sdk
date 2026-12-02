@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .quant import QuantKind, decode_matrix
+from .quant import FLAG_PER_MATRIX_QUANT, QuantKind, decode_matrix
 
 _QUANT_BY_ID = {0: QuantKind.F32, 1: QuantKind.Q8_0, 2: QuantKind.Q4_0, 3: QuantKind.F16}
 
@@ -42,6 +42,7 @@ class CoreConfig:
     has_qkv_bias: bool = False
     fp16_embedding: bool = False
     q8_head: bool = False
+    per_matrix_quant: bool = False
 
     @property
     def head_dim(self) -> int:
@@ -66,6 +67,7 @@ class CoreLayer:
     bq: np.ndarray | None = None
     bk: np.ndarray | None = None
     bv: np.ndarray | None = None
+    matrix_quants: dict[str, QuantKind] = field(default_factory=dict)
 
 
 @dataclass
@@ -75,6 +77,7 @@ class CoreModel:
     layers: list[CoreLayer] = field(default_factory=list)
     final_norm: np.ndarray | None = None
     lm_head: np.ndarray | None = None
+    lm_head_quant: QuantKind | None = None
     consumed: int = 0
 
 
@@ -175,6 +178,7 @@ def _read_config(r: "_Reader") -> CoreConfig:
         has_qkv_bias=bool(flags & 1),
         fp16_embedding=bool(flags & 2),
         q8_head=bool(flags & 4),
+        per_matrix_quant=bool(flags & FLAG_PER_MATRIX_QUANT),
     )
     if cfg.dim % cfg.n_heads or cfg.n_heads % cfg.n_kv_heads:
         raise CoreFormatError("invalid head configuration in core header")
@@ -186,6 +190,17 @@ def read_core_config(data: bytes) -> CoreConfig:
     return _read_config(_Reader(data))
 
 
+def _read_stream_matrix(r: _Reader, rows: int, cols: int, default_quant: QuantKind, per_matrix: bool) -> tuple[np.ndarray, QuantKind]:
+    if per_matrix:
+        qid = r.u32()
+        if qid not in _QUANT_BY_ID:
+            raise CoreFormatError(f"unknown per-matrix quant id {qid}")
+        q = _QUANT_BY_ID[qid]
+    else:
+        q = default_quant
+    return _matrix(r, rows, cols, q), q
+
+
 def read_core(data: bytes) -> CoreModel:
     r = _Reader(data)
     cfg = _read_config(r)
@@ -193,6 +208,7 @@ def read_core(data: bytes) -> CoreModel:
     dim = cfg.dim
     hidden = cfg.hidden_dim
     layers = cfg.n_layers
+    pmq = cfg.per_matrix_quant
 
     if cfg.fp16_embedding:
         raw = r.take(vocab * dim * 2)
@@ -202,23 +218,26 @@ def read_core(data: bytes) -> CoreModel:
 
     out_layers: list[CoreLayer] = []
     for _ in range(layers):
+        mquants: dict[str, QuantKind] = {}
         attn_norm = r.f32_vec(dim)
-        wq = _matrix(r, dim, dim, cfg.quant)
-        wk = _matrix(r, cfg.kv_dim, dim, cfg.quant)
-        wv = _matrix(r, cfg.kv_dim, dim, cfg.quant)
+        wq, mquants["wq"] = _read_stream_matrix(r, dim, dim, cfg.quant, pmq)
+        wk, mquants["wk"] = _read_stream_matrix(r, cfg.kv_dim, dim, cfg.quant, pmq)
+        wv, mquants["wv"] = _read_stream_matrix(r, cfg.kv_dim, dim, cfg.quant, pmq)
         bq = bk = bv = None
         if cfg.has_qkv_bias:
             bq = r.f32_vec(dim)
             bk = r.f32_vec(cfg.kv_dim)
             bv = r.f32_vec(cfg.kv_dim)
-        wo = _matrix(r, dim, dim, cfg.quant)
+        wo, mquants["wo"] = _read_stream_matrix(r, dim, dim, cfg.quant, pmq)
         ffn_norm = r.f32_vec(dim)
-        w1 = _matrix(r, hidden, dim, cfg.quant)
-        w2 = _matrix(r, dim, hidden, cfg.quant)
-        w3 = _matrix(r, hidden, dim, cfg.quant)
-        out_layers.append(CoreLayer(attn_norm, wq, wk, wv, wo, ffn_norm, w1, w2, w3, bq, bk, bv))
+        w1, mquants["w1"] = _read_stream_matrix(r, hidden, dim, cfg.quant, pmq)
+        w2, mquants["w2"] = _read_stream_matrix(r, dim, hidden, cfg.quant, pmq)
+        w3, mquants["w3"] = _read_stream_matrix(r, hidden, dim, cfg.quant, pmq)
+        out_layers.append(
+            CoreLayer(attn_norm, wq, wk, wv, wo, ffn_norm, w1, w2, w3, bq, bk, bv, matrix_quants=mquants)
+        )
 
     final_norm = r.f32_vec(dim)
-    head_quant = QuantKind.Q8_0 if cfg.q8_head else cfg.quant
-    head = _matrix(r, vocab, dim, head_quant)
-    return CoreModel(cfg, emb, out_layers, final_norm, head, consumed=r.pos)
+    default_head_quant = QuantKind.Q8_0 if cfg.q8_head else cfg.quant
+    head, head_quant = _read_stream_matrix(r, vocab, dim, default_head_quant, pmq)
+    return CoreModel(cfg, emb, out_layers, final_norm, head, lm_head_quant=head_quant, consumed=r.pos)

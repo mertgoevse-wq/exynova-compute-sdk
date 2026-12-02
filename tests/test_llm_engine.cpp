@@ -2,10 +2,13 @@
 // Unit tests for ExyNova LlmEngine (Q8_0 quantization, Transformer forward, determinism, KV-cache, ELLM loader).
 
 #include "exynova/llm_engine.h"
+#include "exynova/sha256.h"
+#include "exynova/vulkan_backend.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -795,6 +798,366 @@ void test_sliding_window_kv_shift() {
     }
 }
 
+template <typename T>
+void push_pod(std::vector<uint8_t>& out, const T& val) {
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(&val);
+    out.insert(out.end(), p, p + sizeof(T));
+}
+
+void push_f32(std::vector<uint8_t>& out, const std::vector<float>& v) {
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(v.data());
+    out.insert(out.end(), p, p + v.size() * sizeof(float));
+}
+
+void push_quant_matrix(std::vector<uint8_t>& out, const std::vector<float>& wf,
+                       uint32_t rows, uint32_t cols, uint32_t mq, bool write_mq) {
+    if (write_mq) {
+        push_pod(out, mq);
+    }
+    if (mq == 0u) {
+        push_f32(out, wf);
+    } else if (mq == 1u) {
+        auto q8 = exynova::llm::quantize_q8_0(wf.data(), rows, cols);
+        out.insert(out.end(), reinterpret_cast<const uint8_t*>(q8.packed_i8.data()),
+                   reinterpret_cast<const uint8_t*>(q8.packed_i8.data() + q8.packed_i8.size()));
+        out.insert(out.end(), reinterpret_cast<const uint8_t*>(q8.scales.data()),
+                   reinterpret_cast<const uint8_t*>(q8.scales.data() + q8.scales.size()));
+    } else if (mq == 2u) {
+        auto q4 = exynova::llm::quantize_q4_0(wf.data(), rows, cols);
+        out.insert(out.end(), reinterpret_cast<const uint8_t*>(q4.packed_q4.data()),
+                   reinterpret_cast<const uint8_t*>(q4.packed_q4.data() + q4.packed_q4.size()));
+        out.insert(out.end(), reinterpret_cast<const uint8_t*>(q4.scales.data()),
+                   reinterpret_cast<const uint8_t*>(q4.scales.data() + q4.scales.size()));
+    } else {
+        auto f16 = exynova::llm::quantize_f16(wf.data(), rows, cols);
+        out.insert(out.end(), reinterpret_cast<const uint8_t*>(f16.packed_f16.data()),
+                   reinterpret_cast<const uint8_t*>(f16.packed_f16.data() + f16.packed_f16.size()));
+    }
+}
+
+std::vector<uint8_t> build_v4_test_file(const std::vector<uint32_t>& segment_backends,
+                                        bool per_matrix_quant,
+                                        bool include_plan = true,
+                                        uint32_t bad_mq_override = 0xFFFFFFFFu) {
+    const uint32_t vocab = 64, dim = 32, hidden = 64, layers = 1, heads = 2, kv_heads = 2, seq = 32;
+    std::vector<uint8_t> core;
+    core.insert(core.end(), {'E', 'L', 'L', 'M'});
+    const uint32_t version = 3, quant = 2 /*Q4_0 default*/, rope_mode = 1, bos = 0, eos = 62;
+    const uint32_t flags = 1u | 2u | (per_matrix_quant ? 8u : 0u);
+    const uint32_t alt_eos = 0;
+    const float eps = 1e-5f, theta = 10000.0f;
+    push_pod(core, version);
+    push_pod(core, vocab);
+    push_pod(core, dim);
+    push_pod(core, hidden);
+    push_pod(core, layers);
+    push_pod(core, heads);
+    push_pod(core, kv_heads);
+    push_pod(core, seq);
+    push_pod(core, eps);
+    push_pod(core, theta);
+    push_pod(core, quant);
+    push_pod(core, rope_mode);
+    push_pod(core, bos);
+    push_pod(core, eos);
+    push_pod(core, flags);
+    push_pod(core, alt_eos);
+
+    uint32_t seed = 800;
+    const auto emb_f32 = make_det_weights(static_cast<size_t>(vocab) * dim, 0.2f, seed++);
+    const auto emb_f16 = exynova::llm::quantize_f16(emb_f32.data(), vocab, dim);
+    core.insert(core.end(), reinterpret_cast<const uint8_t*>(emb_f16.packed_f16.data()),
+                reinterpret_cast<const uint8_t*>(emb_f16.packed_f16.data() + emb_f16.packed_f16.size()));
+
+    // Mixed quant IDs: wq=Q8(1), wk=Q4(2), wv=Q4(2), wo=FP16(3), w1=Q4(2), w2=Q8(1), w3=F32(0), head=Q8(1)
+    const uint32_t q_wq = (bad_mq_override != 0xFFFFFFFFu) ? bad_mq_override : (per_matrix_quant ? 1u : quant);
+    const uint32_t q_wk = per_matrix_quant ? 2u : quant;
+    const uint32_t q_wv = per_matrix_quant ? 2u : quant;
+    const uint32_t q_wo = per_matrix_quant ? 3u : quant;
+    const uint32_t q_w1 = per_matrix_quant ? 2u : quant;
+    const uint32_t q_w2 = per_matrix_quant ? 1u : quant;
+    const uint32_t q_w3 = per_matrix_quant ? 0u : quant;
+    const uint32_t q_hd = per_matrix_quant ? 1u : quant;
+
+    push_f32(core, std::vector<float>(dim, 1.0f));
+    if (bad_mq_override != 0xFFFFFFFFu) {
+        push_pod(core, bad_mq_override);
+    } else {
+        push_quant_matrix(core, make_det_weights(static_cast<size_t>(dim) * dim, 0.1f, seed++), dim, dim, q_wq, per_matrix_quant);
+        push_quant_matrix(core, make_det_weights(static_cast<size_t>(dim) * dim, 0.1f, seed++), dim, dim, q_wk, per_matrix_quant);
+        push_quant_matrix(core, make_det_weights(static_cast<size_t>(dim) * dim, 0.1f, seed++), dim, dim, q_wv, per_matrix_quant);
+        push_f32(core, make_det_weights(dim, 0.05f, seed++));
+        push_f32(core, make_det_weights(dim, 0.05f, seed++));
+        push_f32(core, make_det_weights(dim, 0.05f, seed++));
+        push_quant_matrix(core, make_det_weights(static_cast<size_t>(dim) * dim, 0.1f, seed++), dim, dim, q_wo, per_matrix_quant);
+        push_f32(core, std::vector<float>(dim, 1.0f));
+        push_quant_matrix(core, make_det_weights(static_cast<size_t>(hidden) * dim, 0.1f, seed++), hidden, dim, q_w1, per_matrix_quant);
+        push_quant_matrix(core, make_det_weights(static_cast<size_t>(dim) * hidden, 0.1f, seed++), dim, hidden, q_w2, per_matrix_quant);
+        push_quant_matrix(core, make_det_weights(static_cast<size_t>(hidden) * dim, 0.1f, seed++), hidden, dim, q_w3, per_matrix_quant);
+        push_f32(core, std::vector<float>(dim, 1.0f));
+        push_quant_matrix(core, make_det_weights(static_cast<size_t>(vocab) * dim, 0.1f, seed++), vocab, dim, q_hd, per_matrix_quant);
+    }
+
+    std::vector<uint8_t> tok;
+    tok.insert(tok.end(), {'E', 'T', 'O', 'K'});
+    push_pod(tok, static_cast<uint32_t>(1));
+    push_pod(tok, vocab);
+    push_pod(tok, bos);
+    push_pod(tok, eos);
+    push_pod(tok, static_cast<uint32_t>(2));
+    for (uint32_t i = 0; i < vocab; ++i) {
+        std::string piece = (i == eos) ? "<|im_end|>" : std::string(1, static_cast<char>('a' + (i % 26)));
+        push_pod(tok, 0.0f);
+        push_pod(tok, static_cast<uint32_t>(piece.size()));
+        tok.insert(tok.end(), piece.begin(), piece.end());
+    }
+
+    struct Sec {
+        std::string name;
+        std::vector<uint8_t> data;
+    };
+    std::vector<Sec> secs = {{"TOK", tok}};
+    if (include_plan) {
+        std::vector<uint8_t> plan;
+        plan.insert(plan.end(), {'E', 'X', 'E', 'P'});
+        const uint32_t nseg = static_cast<uint32_t>(segment_backends.size());
+        const uint32_t nodes = nseg * 4u;
+        push_pod(plan, static_cast<uint32_t>(1));
+        push_pod(plan, static_cast<uint32_t>(3));
+        push_pod(plan, nseg);
+        push_pod(plan, nodes);
+        push_pod(plan, static_cast<uint32_t>(0));
+        push_pod(plan, static_cast<uint64_t>(1000));
+        push_pod(plan, static_cast<uint16_t>(0));
+        char target[22] = {};
+        std::strncpy(target, "host", sizeof(target) - 1);
+        plan.insert(plan.end(), target, target + 22);
+        for (uint32_t i = 0; i < nseg; ++i) {
+            push_pod(plan, i);
+            push_pod(plan, segment_backends[i]);
+            push_pod(plan, i * 4u);
+            push_pod(plan, static_cast<uint32_t>(4));
+            push_pod(plan, static_cast<int32_t>(0));
+            push_pod(plan, static_cast<uint32_t>(0));
+            push_pod(plan, static_cast<uint64_t>(250));
+        }
+        secs.push_back({"PLAN", plan});
+    }
+    secs.push_back({"CORE", core});
+
+    std::string manifest = "{\"format\":\"exyllm-v4\"}";
+    const size_t payload_off = ((40 + manifest.size() + 40 * secs.size() + 4095) / 4096) * 4096;
+    std::vector<uint8_t> file(payload_off, 0);
+    std::memcpy(file.data(), "ELLM", 4);
+    const uint32_t v4 = 4, v4_flags = include_plan ? 3u : 1u;
+    const uint32_t mlen = static_cast<uint32_t>(manifest.size());
+    const uint32_t scnt = static_cast<uint32_t>(secs.size());
+    const uint64_t poff64 = payload_off;
+    std::memcpy(file.data() + 4, &v4, 4);
+    std::memcpy(file.data() + 8, &v4_flags, 4);
+    std::memcpy(file.data() + 12, &mlen, 4);
+    std::memcpy(file.data() + 16, &scnt, 4);
+    std::memcpy(file.data() + 20, &poff64, 8);
+    std::memcpy(file.data() + 40, manifest.data(), manifest.size());
+    size_t cursor = payload_off;
+    for (size_t i = 0; i < secs.size(); ++i) {
+        uint8_t* e = file.data() + 40 + manifest.size() + i * 40;
+        std::memset(e, 0, 40);
+        std::memcpy(e, secs[i].name.data(), std::min<size_t>(secs[i].name.size(), 16));
+        std::memcpy(e + 16, &cursor, 8);
+        const uint64_t len = secs[i].data.size();
+        std::memcpy(e + 24, &len, 8);
+        const uint32_t crc = exynova::llm::exyllm_crc32(secs[i].data.data(), secs[i].data.size());
+        std::memcpy(e + 32, &crc, 4);
+        file.insert(file.end(), secs[i].data.begin(), secs[i].data.end());
+        cursor += secs[i].data.size();
+    }
+    uint8_t digest[32];
+    exynova::crypto::sha256(file.data(), file.size(), digest);
+    file.insert(file.end(), digest, digest + 32);
+    return file;
+}
+
+void write_bytes_file(const std::filesystem::path& p, const std::vector<uint8_t>& bytes) {
+    std::ofstream ofs(p, std::ios::binary);
+    ofs.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+}
+
+void test_per_matrix_quant_v4() {
+    const auto dir = std::filesystem::temp_directory_path();
+    const auto p_mixed = dir / "exynova_test_v4_per_matrix_quant.exyllm";
+    const auto p_bad = dir / "exynova_test_v4_bad_mq.exyllm";
+    write_bytes_file(p_mixed, build_v4_test_file({1u /*CPU_NEON*/}, true));
+    write_bytes_file(p_bad, build_v4_test_file({1u}, true, true, 9u));
+
+    exynova::llm::LlmEngine eng_mmap;
+    exynova::llm::LlmEngine eng_stream;
+    eng_mmap.set_use_mmap(true);
+    eng_stream.set_use_mmap(false);
+    std::string err_m, err_s;
+    const bool ok_m = eng_mmap.load_exyllm_file(p_mixed.string(), nullptr, &err_m);
+    const bool ok_s = eng_stream.load_exyllm_file(p_mixed.string(), nullptr, &err_s);
+
+    std::vector<float> lm, ls;
+    const bool fwd_m = ok_m && eng_mmap.forward_token(5u, 0u, lm, &err_m);
+    const bool fwd_s = ok_s && eng_stream.forward_token(5u, 0u, ls, &err_s);
+    bool finite_eq = fwd_m && fwd_s && lm.size() == 64u && lm == ls;
+    for (float v : lm) {
+        if (!std::isfinite(v)) {
+            finite_eq = false;
+            break;
+        }
+    }
+
+    eng_mmap.reset_kv_cache();
+    eng_stream.reset_kv_cache();
+    const auto gm = eng_mmap.generate("ab", 4u, 0.0f);
+    const auto gs = eng_stream.generate("ab", 4u, 0.0f);
+
+    exynova::llm::LlmEngine eng_bad;
+    std::string bad_err;
+    const bool bad_rejected = !eng_bad.load_exyllm_file(p_bad.string(), nullptr, &bad_err) && !bad_err.empty();
+
+    std::error_code ec;
+    std::filesystem::remove(p_mixed, ec);
+    std::filesystem::remove(p_bad, ec);
+
+    check(ok_m && ok_s && finite_eq && gm.tokens_generated == 4u && gm.token_ids == gs.token_ids && bad_rejected,
+          "v4 per-matrix mixed quant (flags & 8) mmap+stream+greedy", err_m + " " + err_s);
+}
+
+void test_strict_plan_enforcement() {
+    const auto dir = std::filesystem::temp_directory_path();
+    const auto p_cpu = dir / "exynova_strict_cpu.exyllm";
+    const auto p_gpu = dir / "exynova_strict_gpu.exyllm";
+    const auto p_npu = dir / "exynova_strict_npu.exyllm";
+    const auto p_noplan = dir / "exynova_strict_noplan.exyllm";
+    write_bytes_file(p_cpu, build_v4_test_file({1u /*CPU_NEON*/}, false));
+    write_bytes_file(p_gpu, build_v4_test_file({2u /*GPU_VULKAN*/}, false));
+    write_bytes_file(p_npu, build_v4_test_file({5u /*NPU_ENN*/}, false));
+    write_bytes_file(p_noplan, build_v4_test_file({}, false, false));
+
+    // 1. CPU_NEON plan passes with strict_plan=true even without Vulkan
+    {
+        exynova::llm::LlmEngine eng;
+        eng.set_strict_plan(true);
+        std::string err;
+        const bool ok = eng.load_exyllm_file(p_cpu.string(), nullptr, &err) &&
+                        eng.strict_plan() && eng.validate_execution_plan(&err);
+        const auto res = ok ? eng.generate("ab", 3u, 0.0f) : exynova::llm::GenerationResult{};
+        check(ok && res.tokens_generated == 3u && res.error_msg.empty(),
+              "strict-plan allows CPU_NEON plan on host", err);
+    }
+
+    // 2. GPU_VULKAN plan fails loudly with vk==nullptr (load AND generate_tokens)
+    {
+        exynova::llm::LlmEngine eng;
+        eng.set_strict_plan(true);
+        std::string err;
+        const bool load_failed = !eng.load_exyllm_file(p_gpu.string(), nullptr, &err);
+        check(load_failed && err.find("GPU_VULKAN") != std::string::npos,
+              "strict-plan load fails loudly when GPU_VULKAN unavailable", err);
+
+        exynova::llm::LlmEngine eng2;
+        const bool loaded_relaxed = eng2.load_exyllm_file(p_gpu.string(), nullptr, &err);
+        eng2.set_strict_plan(true);
+        const auto res2 = eng2.generate_tokens({1u, 2u}, 3u, 0.0f);
+        check(loaded_relaxed && res2.tokens_generated == 0u && !res2.error_msg.empty(),
+              "strict-plan generate_tokens fails loudly when GPU_VULKAN unavailable", res2.error_msg);
+    }
+
+    // 3. NPU_ENN plan fails loudly on load AND generate_tokens
+    {
+        exynova::llm::LlmEngine eng;
+        eng.set_strict_plan(true);
+        std::string err;
+        const bool load_failed = !eng.load_exyllm_file(p_npu.string(), nullptr, &err);
+        check(load_failed && err.find("NPU") != std::string::npos,
+              "strict-plan load fails loudly when NPU_ENN segment present", err);
+
+        exynova::llm::LlmEngine eng2;
+        const bool loaded_relaxed = eng2.load_exyllm_file(p_npu.string(), nullptr, &err);
+        eng2.set_strict_plan(true);
+        const auto res2 = eng2.generate_tokens({1u, 2u}, 3u, 0.0f);
+        check(loaded_relaxed && res2.tokens_generated == 0u && !res2.error_msg.empty(),
+              "strict-plan generate_tokens fails loudly when NPU_ENN segment present", res2.error_msg);
+    }
+
+    // 4. Missing PLAN section fails loudly when strict_plan=true
+    {
+        exynova::llm::LlmEngine eng;
+        eng.set_strict_plan(true);
+        std::string err;
+        const bool load_failed = !eng.load_exyllm_file(p_noplan.string(), nullptr, &err);
+        check(load_failed && err.find("PLAN") != std::string::npos,
+              "strict-plan rejects package missing PLAN section", err);
+    }
+
+    std::error_code ec;
+    std::filesystem::remove(p_cpu, ec);
+    std::filesystem::remove(p_gpu, ec);
+    std::filesystem::remove(p_npu, ec);
+    std::filesystem::remove(p_noplan, ec);
+}
+
+void test_prefill_tokens_batched_parity() {
+    exynova::llm::LlmConfig cfg;
+    cfg.vocab_size = 128;
+    cfg.dim = 64;
+    cfg.hidden_dim = 128;
+    cfg.n_layers = 2;
+    cfg.n_heads = 4;
+    cfg.n_kv_heads = 2;
+    cfg.max_seq_len = 64;
+
+    const std::vector<uint32_t> prompt = {5u, 11u, 23u, 37u, 41u, 53u, 67u, 79u};
+    for (auto qt : {exynova::llm::QuantType::Q4_0, exynova::llm::QuantType::Q8_0}) {
+        exynova::llm::LlmEngine eng_seq, eng_bat;
+        std::string err;
+        bool ok = eng_seq.init_demo_tiny_lm(cfg, nullptr, &err, qt) &&
+                  eng_bat.init_demo_tiny_lm(cfg, nullptr, &err, qt);
+        std::vector<float> l_seq, l_bat;
+        for (uint32_t i = 0; ok && i < static_cast<uint32_t>(prompt.size()); ++i) {
+            ok = eng_seq.forward_token(prompt[i], i, l_seq, &err);
+        }
+        ok = ok && eng_bat.prefill_tokens_batched(
+            prompt.data(), static_cast<uint32_t>(prompt.size()), 0u, l_bat, true, &err);
+        float max_diff = 0.0f;
+        if (ok && l_seq.size() == l_bat.size()) {
+            for (size_t i = 0; i < l_seq.size(); ++i) {
+                max_diff = std::max(max_diff, std::fabs(l_seq[i] - l_bat[i]));
+            }
+        } else {
+            max_diff = 999.0f;
+        }
+        // Verify subsequent decode step uses the exact same KV cache state
+        std::vector<float> n_seq, n_bat;
+        ok = ok && eng_seq.forward_token(91u, static_cast<uint32_t>(prompt.size()), n_seq, &err) &&
+             eng_bat.forward_token(91u, static_cast<uint32_t>(prompt.size()), n_bat, &err);
+        float next_diff = 0.0f;
+        if (ok && n_seq.size() == n_bat.size()) {
+            for (size_t i = 0; i < n_seq.size(); ++i) {
+                next_diff = std::max(next_diff, std::fabs(n_seq[i] - n_bat[i]));
+            }
+        } else {
+            next_diff = 999.0f;
+        }
+        check(ok && max_diff <= 1e-5f && next_diff <= 1e-5f,
+              (std::string("prefill_tokens_batched parity ") + exynova::llm::quant_type_name(qt)).c_str(),
+              "max_diff=" + std::to_string(max_diff) + " next_diff=" + std::to_string(next_diff));
+    }
+
+    // Host VulkanComputeBackend::matmul_q4_0_batched returns false honestly (no silent fallback)
+    exynova::gpu::VulkanComputeBackend vk_host;
+    std::string vk_err;
+    uint32_t dummy_w[4] = {};
+    float dummy_s[1] = {}, dummy_x[32] = {}, dummy_y[1] = {};
+    const bool host_fails = !vk_host.matmul_q4_0_batched(
+        dummy_w, dummy_s, dummy_x, dummy_y, 1u, 1u, 32u, 32u, &vk_err);
+    check(host_fails && !vk_err.empty(),
+          "Host Vulkan matmul_q4_0_batched fails honestly", vk_err);
+}
+
 }  // namespace
 
 int main() {
@@ -810,6 +1173,9 @@ int main() {
     test_streaming_cancel_kv_reuse_and_karpathy_bin();
     test_multiturn_prefix_kv_reuse();
     test_sliding_window_kv_shift();
+    test_per_matrix_quant_v4();
+    test_strict_plan_enforcement();
+    test_prefill_tokens_batched_parity();
     printf("\nSummary: %d failure(s)\n", g_failures);
     return g_failures == 0 ? 0 : 1;
 }

@@ -13,6 +13,7 @@ from .gguf_export import export_exyllm_to_gguf
 from .ncp_v26 import emit_ncp_v26_package
 from .pipeline import CompileError, bundle_npu_hybrid, compile_model, inspect, repack_v3
 from .plan import NPU_STATUS_ENUM
+from .qwen35_runtime import Q35HFormatError, parse_q35h_section
 
 
 def _human_bytes(n: float) -> str:
@@ -109,6 +110,7 @@ def _run_compile(args, *, force_repack: bool) -> int:
             args.source,
             args.output,
             quant=args.quant,
+            layer_quant=getattr(args, "layer_quant", None),
             max_seq_len=args.max_seq_len,
             **common,
         )
@@ -156,12 +158,22 @@ def _cmd_npu_bundle(args) -> int:
 def _cmd_verify(args) -> int:
     info = read_container(args.model, verify=True)
     problems = list(info.problems)
-    try:
-        core = info.read_section("CORE")
-        cfg = read_core_config(core)
-    except (ContainerError, CoreFormatError) as exc:
-        problems.append(f"CORE: {exc}")
-        cfg = None
+    cfg = None
+    q35_spec = None
+    if info.section("CORE") is not None:
+        try:
+            core = info.read_section("CORE")
+            cfg = read_core_config(core)
+        except (ContainerError, CoreFormatError) as exc:
+            problems.append(f"CORE: {exc}")
+    elif info.section("Q35H") is not None:
+        try:
+            q35_model = parse_q35h_section(info.read_section("Q35H"))
+            q35_spec = q35_model.spec
+        except (ContainerError, Q35HFormatError) as exc:
+            problems.append(f"Q35H: {exc}")
+    else:
+        problems.append("CORE: section 'CORE' not present")
     try:
         tok = info.read_section("TOK")
         if tok[:4] != b"ETOK":
@@ -169,6 +181,26 @@ def _cmd_verify(args) -> int:
     except ContainerError as exc:
         problems.append(f"TOK: {exc}")
     ok = not problems
+    core_summary = None
+    if cfg is not None:
+        core_summary = {
+            "version": cfg.version,
+            "layers": cfg.n_layers,
+            "dim": cfg.dim,
+            "vocab": cfg.vocab_size,
+            "quant": cfg.quant.value,
+            "per_matrix_quant": cfg.per_matrix_quant,
+            "max_seq_len": cfg.max_seq_len,
+        }
+    elif q35_spec is not None:
+        core_summary = {
+            "section": "Q35H",
+            "layers": q35_spec.n_layers,
+            "dim": q35_spec.dim,
+            "vocab": q35_spec.vocab_size,
+            "quant": str((info.manifest.get("quant") or {}).get("body", "unknown")),
+            "max_seq_len": q35_spec.max_seq_len,
+        }
     payload = {
         "ok": ok,
         "path": str(info.path),
@@ -176,16 +208,7 @@ def _cmd_verify(args) -> int:
         "file_sha256": info.file_sha256,
         "bytes": info.file_size,
         "problems": problems,
-        "core": None
-        if cfg is None
-        else {
-            "version": cfg.version,
-            "layers": cfg.n_layers,
-            "dim": cfg.dim,
-            "vocab": cfg.vocab_size,
-            "quant": cfg.quant.value,
-            "max_seq_len": cfg.max_seq_len,
-        },
+        "core": core_summary,
         "sections": [s.name for s in info.sections],
     }
     if args.json:
@@ -196,6 +219,8 @@ def _cmd_verify(args) -> int:
         print(f"  file sha256 {info.file_sha256}  ({_human_bytes(info.file_size)})")
         if cfg:
             print(f"  core   v{cfg.version} {cfg.n_layers}x{cfg.dim} vocab {cfg.vocab_size} quant {cfg.quant.value}")
+        elif q35_spec:
+            print(f"  q35h   {q35_spec.n_layers}x{q35_spec.dim} vocab {q35_spec.vocab_size} (hybrid)")
         for p in problems:
             print(f"  problem: {p}")
     return 0 if ok else 2
@@ -255,7 +280,17 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--json", action="store_true")
         sp.add_argument("--quiet", action="store_true")
         if quant:
-            sp.add_argument("--quant", default="mixed", choices=["mixed", "q4_0", "q8_0", "f16", "f32"])
+            sp.add_argument(
+                "--quant",
+                default="mixed",
+                help="mixed|q4_0|q8_0|f16|f32 or override expression (e.g. 'q4_0;layers=0-1:q8_0;attn=q8_0')",
+            )
+            sp.add_argument(
+                "--layer-quant",
+                action="append",
+                default=None,
+                help="per-layer or per-matrix quant override (e.g. '0-1:q8_0' or '0-1:q8_0;attn=q8_0')",
+            )
 
     c = sub.add_parser("compile", help="compile an HF directory or GGUF file")
     c.add_argument("source", type=Path)

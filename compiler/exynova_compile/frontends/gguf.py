@@ -20,7 +20,15 @@ import numpy as np
 from inference.gguf.gguf_parser import GgufMetadata, GgufParseError, parse_gguf_file
 
 from ..frontends.hf import FrontendError, HfModel, RemappedSource
-from ..spec import EMBED, OUTPUT, OUTPUT_NORM, ModelSpec, TensorSource, layer_names
+from ..spec import (
+    EMBED,
+    OUTPUT,
+    OUTPUT_NORM,
+    ModelSpec,
+    TensorSource,
+    layer_names,
+    qwen35_layer_names,
+)
 from ..tokenizer import Vocabulary, from_gguf_metadata
 
 GGML_F32 = 0
@@ -278,7 +286,7 @@ _GGUF_TO_CANONICAL = {
     "output.weight": OUTPUT,
 }
 
-_ARCH_KEYS = ("llama", "qwen2", "mistral", "smollm2")
+_ARCH_KEYS = ("llama", "qwen2", "mistral", "smollm2", "qwen35")
 
 
 def _arch_value(kv: dict[str, object], arch: str, suffix: str, default=None):
@@ -408,7 +416,8 @@ def load_gguf(path: str | Path, *, max_seq_len: int | None = None, name: str | N
     path = Path(path)
     meta, shards = _parse_gguf_input(path)
     arch = str(meta.architecture or "")
-    if arch not in _ARCH_KEYS:
+    is_qwen35 = arch in ("qwen35", "qwen3_5")
+    if arch not in _ARCH_KEYS and not is_qwen35:
         raise FrontendError(
             f"unsupported GGUF architecture {arch!r}; supported: {', '.join(_ARCH_KEYS)}"
         )
@@ -422,7 +431,7 @@ def load_gguf(path: str | Path, *, max_seq_len: int | None = None, name: str | N
     except (TypeError, ValueError) as exc:
         raise FrontendError(f"GGUF metadata is missing required fields: {exc}") from exc
     head_dim = int(_arch_value(kv, arch, "attention.key_length", dim // n_heads))
-    if head_dim * n_heads != dim:
+    if not is_qwen35 and head_dim * n_heads != dim:
         raise FrontendError(
             f"GGUF head_dim {head_dim} * heads {n_heads} != embedding {dim}; unsupported"
         )
@@ -452,7 +461,7 @@ def load_gguf(path: str | Path, *, max_seq_len: int | None = None, name: str | N
         except (IndexError, ValueError):
             continue
         rest = ".".join(parts[2:])
-        lm = layer_names(idx)
+        lm = qwen35_layer_names(idx) if is_qwen35 else layer_names(idx)
         mapping = {
             "attn_norm.weight": "attn_norm",
             "attn_q.weight": "wq",
@@ -462,6 +471,28 @@ def load_gguf(path: str | Path, *, max_seq_len: int | None = None, name: str | N
             "attn_k.bias": "bk",
             "attn_v.bias": "bv",
             "attn_output.weight": "wo",
+            "attn_q_norm.weight": "q_norm",
+            "attn_k_norm.weight": "k_norm",
+            "attn_q.norm.weight": "q_norm",
+            "attn_k.norm.weight": "k_norm",
+            "attn_qkv.weight": "in_proj_qkv",
+            "attn_gate.weight": "in_proj_z",
+            "ssm_beta.weight": "in_proj_b",
+            "ssm_alpha.weight": "in_proj_a",
+            "ssm_conv1d.weight": "conv1d",
+            "ssm_dt.bias": "dt_bias",
+            "ssm_a": "a_log",
+            "ssm_norm.weight": "delta_norm",
+            "ssm_out.weight": "out_proj",
+            "linear_attn.in_proj_qkv.weight": "in_proj_qkv",
+            "linear_attn.in_proj_z.weight": "in_proj_z",
+            "linear_attn.in_proj_b.weight": "in_proj_b",
+            "linear_attn.in_proj_a.weight": "in_proj_a",
+            "linear_attn.conv1d.weight": "conv1d",
+            "linear_attn.dt_bias": "dt_bias",
+            "linear_attn.A_log": "a_log",
+            "linear_attn.norm.weight": "delta_norm",
+            "linear_attn.out_proj.weight": "out_proj",
             "ffn_norm.weight": "ffn_norm",
             "ffn_gate.weight": "w1",
             "ffn_down.weight": "w2",
@@ -495,9 +526,52 @@ def load_gguf(path: str | Path, *, max_seq_len: int | None = None, name: str | N
     if "token_embd.weight" in names and source.dtype(embed_name).startswith("Q"):
         notes.append(f"embedding source dtype {source.dtype(embed_name)}")
 
+    layer_types: tuple[str, ...] = ()
+    linear_conv_kernel_dim = 4
+    linear_num_key_heads = 0
+    linear_num_value_heads = 0
+    linear_key_head_dim = 0
+    linear_value_head_dim = 0
+    attn_output_gate = False
+    partial_rotary_factor = 1.0
+    qk_norm = False
+
+    if is_qwen35:
+        raw_lt = _arch_value(kv, arch, "layer_types", None)
+        if isinstance(raw_lt, list) and len(raw_lt) == n_layers:
+            layer_types = tuple(str(x) for x in raw_lt)
+        else:
+            interval = int(_arch_value(kv, arch, "full_attention_interval", 4))
+            lt_list: list[str] = []
+            for li in range(n_layers):
+                ln_i = qwen35_layer_names(li)
+                if ln_i["conv1d"] in remap or ln_i["in_proj_qkv"] in remap:
+                    lt_list.append("linear_attention")
+                elif ln_i["wq"] in remap:
+                    lt_list.append("full_attention")
+                else:
+                    lt_list.append("full_attention" if (li + 1) % interval == 0 else "linear_attention")
+            layer_types = tuple(lt_list)
+
+        linear_conv_kernel_dim = int(_arch_value(kv, arch, "ssm.conv_kernel", 4))
+        linear_key_head_dim = int(_arch_value(kv, arch, "ssm.state_size", head_dim))
+        linear_num_key_heads = int(_arch_value(kv, arch, "ssm.group_count", n_kv_heads))
+        linear_num_value_heads = int(_arch_value(kv, arch, "ssm.time_step_rank", n_heads))
+        ssm_inner = int(_arch_value(kv, arch, "ssm.inner_size", linear_num_value_heads * head_dim))
+        linear_value_head_dim = int(
+            _arch_value(kv, arch, "ssm.value_head_dim", ssm_inner // max(1, linear_num_value_heads))
+        )
+        rope_dim = _arch_value(kv, arch, "rope.dimension_count", None)
+        if _arch_value(kv, arch, "rope.partial_rotary_factor", None) is not None:
+            partial_rotary_factor = float(_arch_value(kv, arch, "rope.partial_rotary_factor"))
+        elif rope_dim is not None and head_dim > 0:
+            partial_rotary_factor = float(rope_dim) / float(head_dim)
+        attn_output_gate = bool(_arch_value(kv, arch, "attention.output_gate", True))
+        qk_norm = bool(_arch_value(kv, arch, "attention.qk_norm", True))
+
     spec = ModelSpec(
         name=name or str(kv.get("general.name") or path.stem),
-        architecture=arch,
+        architecture="qwen3_5" if is_qwen35 else arch,
         vocab_size=vocab_size,
         dim=dim,
         hidden_dim=hidden_dim,
@@ -514,5 +588,15 @@ def load_gguf(path: str | Path, *, max_seq_len: int | None = None, name: str | N
         tie_embeddings=tied,
         has_qkv_bias=has_qkv_bias,
         source_format="gguf",
+        attn_head_dim=head_dim if is_qwen35 else 0,
+        layer_types=layer_types,
+        linear_conv_kernel_dim=linear_conv_kernel_dim,
+        linear_num_key_heads=linear_num_key_heads,
+        linear_num_value_heads=linear_num_value_heads,
+        linear_key_head_dim=linear_key_head_dim,
+        linear_value_head_dim=linear_value_head_dim,
+        attn_output_gate=attn_output_gate,
+        partial_rotary_factor=partial_rotary_factor,
+        qk_norm=qk_norm,
     )
     return HfModel(spec=spec, source=RemappedSource(source, remap, aliases), vocabulary=vocab, notes=notes)

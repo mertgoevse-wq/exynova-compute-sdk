@@ -1,0 +1,105 @@
+#version 450
+layout(local_size_x = 64) in;
+
+layout(push_constant) uniform PushConstants {
+    uint B;         // batch_tokens in [1..16]
+    uint M;         // rows
+    uint cols;      // unpadded K (stride of X)
+    uint pad_cols;  // padded K multiple of 32 (stride of weights_q4 and scales)
+} pc;
+
+// Block-32 Q4_0 layout (matches matvec_q4_0.comp bit-for-bit):
+// Each 32-weight block is packed into 4 uint32 words (8 4-bit nibbles per uint32)
+// plus 1 float scale. Each nibble u in [0..15] decodes to float(int(u) - 8) * scale.
+// Computes Y[b * M + m] = dot(W_q4[m, :], X[b * cols + :]) for b in [0..B).
+layout(set = 0, binding = 0) readonly buffer BufWeightsQ4 { uint weights_q4[]; };
+layout(set = 0, binding = 1) readonly buffer BufScales { float scales[]; };
+layout(set = 0, binding = 2) readonly buffer BufX { float x_data[]; };
+layout(set = 0, binding = 3) writeonly buffer BufY { float y_data[]; };
+
+shared float sdata[16][64];
+
+void main() {
+    uint m = gl_WorkGroupID.y * 32768u + gl_WorkGroupID.x;
+    if (m >= pc.M || pc.cols == 0u || pc.pad_cols == 0u || pc.B == 0u) {
+        return;
+    }
+
+    uint B = min(pc.B, 16u);
+    uint tid = gl_LocalInvocationID.x;
+    uint words_per_row = pc.pad_cols >> 3u;
+    uint blocks_per_row = pc.pad_cols >> 5u;
+    uint weight_row_base = m * words_per_row;
+    uint scale_row_base = m * blocks_per_row;
+
+    float acc[16];
+    for (uint b = 0u; b < 16u; ++b) {
+        acc[b] = 0.0;
+    }
+
+    for (uint w = tid; w < words_per_row; w += 64u) {
+        uint k_base = w << 3u;
+        if (k_base >= pc.cols) {
+            break;
+        }
+
+        uint word = weights_q4[weight_row_base + w];
+        float scale = scales[scale_row_base + (k_base >> 5u)];
+
+        float w0 = float(int((word >>  0u) & 0xFu) - 8) * scale;
+        float w1 = float(int((word >>  4u) & 0xFu) - 8) * scale;
+        float w2 = float(int((word >>  8u) & 0xFu) - 8) * scale;
+        float w3 = float(int((word >> 12u) & 0xFu) - 8) * scale;
+        float w4 = float(int((word >> 16u) & 0xFu) - 8) * scale;
+        float w5 = float(int((word >> 20u) & 0xFu) - 8) * scale;
+        float w6 = float(int((word >> 24u) & 0xFu) - 8) * scale;
+        float w7 = float(int((word >> 28u) & 0xFu) - 8) * scale;
+
+        if (k_base + 7u < pc.cols) {
+            for (uint b = 0u; b < B; ++b) {
+                uint xb = b * pc.cols + k_base;
+                acc[b] += w0 * x_data[xb + 0u] +
+                          w1 * x_data[xb + 1u] +
+                          w2 * x_data[xb + 2u] +
+                          w3 * x_data[xb + 3u] +
+                          w4 * x_data[xb + 4u] +
+                          w5 * x_data[xb + 5u] +
+                          w6 * x_data[xb + 6u] +
+                          w7 * x_data[xb + 7u];
+            }
+        } else {
+            uint rem = pc.cols - k_base;
+            for (uint b = 0u; b < B; ++b) {
+                uint xb = b * pc.cols + k_base;
+                float d = w0 * x_data[xb + 0u];
+                if (rem > 1u) d += w1 * x_data[xb + 1u];
+                if (rem > 2u) d += w2 * x_data[xb + 2u];
+                if (rem > 3u) d += w3 * x_data[xb + 3u];
+                if (rem > 4u) d += w4 * x_data[xb + 4u];
+                if (rem > 5u) d += w5 * x_data[xb + 5u];
+                if (rem > 6u) d += w6 * x_data[xb + 6u];
+                acc[b] += d;
+            }
+        }
+    }
+
+    for (uint b = 0u; b < B; ++b) {
+        sdata[b][tid] = acc[b];
+    }
+    barrier();
+
+    for (uint s = 32u; s > 0u; s >>= 1u) {
+        if (tid < s) {
+            for (uint b = 0u; b < B; ++b) {
+                sdata[b][tid] += sdata[b][tid + s];
+            }
+        }
+        barrier();
+    }
+
+    if (tid == 0u) {
+        for (uint b = 0u; b < B; ++b) {
+            y_data[b * pc.M + m] = sdata[b][0];
+        }
+    }
+}

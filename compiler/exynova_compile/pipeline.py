@@ -35,6 +35,7 @@ from .plan import (
     partition,
 )
 from .quant import QuantKind, QuantPolicy
+from .qwen35_runtime import Q35HFormatError, parse_q35h_section, serialize_q35h_section
 from .spec import ModelSpec, build_graph, write_core_stream
 
 COMPILER_NAME = "exynova-compile"
@@ -178,6 +179,35 @@ def detect_source(path: Path) -> str:
 def _model_parameters(spec: ModelSpec) -> int:
     """Stored parameter count; a tied output head is not counted twice."""
     n = spec.vocab_size * spec.dim
+    if spec.is_hybrid:
+        total = n + spec.dim + (0 if spec.tie_embeddings else spec.vocab_size * spec.dim)
+        k_tot = spec.linear_key_dim
+        v_tot = spec.linear_value_dim
+        qkv_tot = 2 * k_tot + v_tot
+        q_rows = 2 * spec.q_dim if spec.attn_output_gate else spec.q_dim
+        for lt in spec.resolved_layer_types:
+            mlp_and_norms = 2 * spec.dim + 3 * spec.hidden_dim * spec.dim
+            if lt == "linear_attention":
+                lin = (
+                    qkv_tot * spec.dim
+                    + v_tot * spec.dim
+                    + 2 * spec.linear_num_value_heads * spec.dim
+                    + qkv_tot * spec.linear_conv_kernel_dim
+                    + 2 * spec.linear_num_value_heads
+                    + spec.linear_value_head_dim
+                    + spec.dim * v_tot
+                )
+                total += mlp_and_norms + lin
+            else:
+                attn = (
+                    q_rows * spec.dim
+                    + 2 * spec.kv_dim * spec.dim
+                    + spec.dim * spec.q_dim
+                    + (2 * spec.head_dim if spec.qk_norm else 0)
+                )
+                total += mlp_and_norms + attn
+        return total
+
     per_layer = (
         spec.dim
         + spec.dim * spec.dim
@@ -251,7 +281,7 @@ def _build_manifest(
         "model": {
             **spec.as_dict(),
             "parameters": _model_parameters(spec),
-            "kv_cache_bytes_per_token": spec.n_layers * spec.kv_dim * 2 * 4,
+            "kv_cache_bytes_per_token": spec.n_full_layers * spec.kv_dim * 2 * 4,
             "notes": notes,
         },
         "quant": quant,
@@ -315,6 +345,7 @@ def compile_model(
     output_path: str | Path,
     *,
     quant: str = "mixed",
+    layer_quant: str | Sequence[str] | None = None,
     target: str = "sm-a566b",
     mode: str = "auto",
     npu: str = "auto",
@@ -349,7 +380,7 @@ def compile_model(
             npu_tflite=npu_tflite,
         )
 
-    policy = QuantPolicy.parse(quant)
+    policy = QuantPolicy.parse(quant, layer_quant=layer_quant)
     log(f"reading {kind} model from {src}")
     model: HfModel
     if kind == "hf-safetensors":
@@ -398,8 +429,14 @@ def compile_model(
     core_tmp = out.with_suffix(out.suffix + ".core.tmp")
     log("emitting file-backed object stream")
     try:
-        with core_tmp.open("wb") as core_handle:
-            core_stats = write_core_stream(core_handle, spec, model.source, policy)
+        if spec.is_hybrid:
+            q35h_blob, core_stats = serialize_q35h_section(spec, model.source, policy)
+            core_tmp.write_bytes(q35h_blob)
+            weight_section_name = "Q35H"
+        else:
+            with core_tmp.open("wb") as core_handle:
+                core_stats = write_core_stream(core_handle, spec, model.source, policy)
+            weight_section_name = "CORE"
         core_bytes_len = int(core_stats["core_bytes"])
         core_sha256 = str(core_stats["core_sha256"])
         core_crc32 = int(core_stats["core_crc32"])
@@ -428,11 +465,13 @@ def compile_model(
             npu_segments=npu_segments,
         )
         manifest["npu_lowering"] = npu_lowering_entry
+        if spec.is_hybrid:
+            manifest["integrity"]["q35h_sha256"] = core_sha256
 
-        # CORE is written last so the runtime can seek straight to it without a copy.
+        # Weight section is written last so the runtime can seek straight to it without a copy.
         sections = [Section("TOK", tok_bytes), Section("PLAN", plan_bytes)]
         sections.extend(Section(f"NPU{i}", seg.blob) for i, seg in enumerate(npu_segments))
-        sections.append(Section("CORE", path=core_tmp, byte_length=core_bytes_len, crc32=core_crc32))
+        sections.append(Section(weight_section_name, path=core_tmp, byte_length=core_bytes_len, crc32=core_crc32))
 
         log(f"writing {out}")
         write_info = write_container(out, manifest, sections)
@@ -443,14 +482,25 @@ def compile_model(
     if verify:
         if not info.verified:
             raise CompileError(f"container verification failed: {info.problems}")
-        core_info = info.section("CORE")
-        if core_info is None:
-            raise CompileError("container has no CORE section")
-        with out.open("rb") as handle:
-            handle.seek(core_info.offset)
-            cfg = read_core_config(handle.read(128))
-        if cfg.vocab_size != spec.vocab_size or cfg.n_layers != spec.n_layers:
-            raise CompileError("CORE section does not match the compiled spec")
+        if spec.is_hybrid:
+            q35h_info = info.section("Q35H")
+            if q35h_info is None:
+                raise CompileError("hybrid container has no Q35H section")
+            try:
+                q35_model = parse_q35h_section(info.read_section("Q35H"), name=spec.name)
+            except Q35HFormatError as exc:
+                raise CompileError(f"Q35H verification failed: {exc}") from exc
+            if q35_model.spec.vocab_size != spec.vocab_size or q35_model.spec.n_layers != spec.n_layers:
+                raise CompileError("Q35H section does not match the compiled spec")
+        else:
+            core_info = info.section("CORE")
+            if core_info is None:
+                raise CompileError("container has no CORE section")
+            with out.open("rb") as handle:
+                handle.seek(core_info.offset)
+                cfg = read_core_config(handle.read(128))
+            if cfg.vocab_size != spec.vocab_size or cfg.n_layers != spec.n_layers:
+                raise CompileError("CORE section does not match the compiled spec")
         tok = info.read_section("TOK")
         if tok[:4] != b"ETOK":
             raise CompileError("TOK section has no ETOK magic")

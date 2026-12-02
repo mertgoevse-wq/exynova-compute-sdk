@@ -37,6 +37,8 @@ class Op(str, Enum):
     LINEAR = "linear"
     ROPE = "rope"
     ATTENTION = "attention"
+    GATED_ATTENTION = "gated_attention"
+    GATED_DELTANET = "gated_deltanet"
     SWIGLU = "swiglu"
     SILU_MUL = "silu_mul"
     ADD = "add"
@@ -185,7 +187,7 @@ class Graph:
                 raise ValueError(f"{node.name}: rmsnorm needs activation+weight")
             if ins[0].shape[-1] != ins[1].shape[-1]:
                 raise ValueError(f"{node.name}: rmsnorm weight shape mismatch")
-        elif node.op is Op.ATTENTION:
+        elif node.op in (Op.ATTENTION, Op.GATED_ATTENTION):
             if len(ins) != 1 or len(outs) != 1:
                 raise ValueError(f"{node.name}: attention is stateful (q/k/v cache)")
             attrs = node.attrs
@@ -194,13 +196,35 @@ class Graph:
             head_dim = int(attrs["head_dim"])
             if heads % kv_heads != 0:
                 raise ValueError(f"{node.name}: heads {heads} not divisible by kv_heads {kv_heads}")
-            if ins[0].shape[-1] != heads * head_dim:
+            valid_in_widths = (heads * head_dim, 2 * heads * head_dim) if node.op is Op.GATED_ATTENTION else (heads * head_dim,)
+            if ins[0].shape[-1] not in valid_in_widths:
                 raise ValueError(f"{node.name}: q width {ins[0].shape[-1]} != heads*head_dim")
             if outs[0].shape[-1] != heads * head_dim:
                 raise ValueError(f"{node.name}: attention output width mismatch")
+        elif node.op is Op.GATED_DELTANET:
+            if len(ins) != 1 or len(outs) != 1:
+                raise ValueError(f"{node.name}: gated_deltanet needs qkv input -> output")
+            attrs = node.attrs
+            k_heads = int(attrs["linear_num_key_heads"])
+            v_heads = int(attrs["linear_num_value_heads"])
+            k_dim = int(attrs["linear_key_head_dim"])
+            v_dim = int(attrs["linear_value_head_dim"])
+            conv_k = int(attrs.get("linear_conv_kernel_dim", 4))
+            if k_heads <= 0 or v_heads <= 0 or k_dim <= 0 or v_dim <= 0 or conv_k <= 0:
+                raise ValueError(f"{node.name}: invalid gated_deltanet dimensions")
+            if v_heads % k_heads != 0:
+                raise ValueError(f"{node.name}: v_heads {v_heads} not divisible by k_heads {k_heads}")
+            expected_in = 2 * k_heads * k_dim + v_heads * v_dim
+            expected_out = v_heads * v_dim
+            if ins[0].shape[-1] != expected_in:
+                raise ValueError(f"{node.name}: qkv width {ins[0].shape[-1]} != {expected_in}")
+            if outs[0].shape[-1] != expected_out:
+                raise ValueError(f"{node.name}: gated_deltanet output {outs[0].shape[-1]} != {expected_out}")
         elif node.op is Op.ROPE:
             attrs = node.attrs
-            if ins[0].shape[-1] != int(attrs["heads"]) * int(attrs["head_dim"]):
+            w_expected = int(attrs["heads"]) * int(attrs["head_dim"])
+            valid_widths = (w_expected, 2 * w_expected) if attrs.get("gated_q") else (w_expected,)
+            if ins[0].shape[-1] not in valid_widths:
                 raise ValueError(f"{node.name}: rope width mismatch")
         elif node.op is Op.EMBED:
             if ins[0].shape[0] != outs[0].shape[0]:
@@ -289,14 +313,8 @@ class Graph:
 
     def annotate_quantization(self, policy: QuantPolicy) -> None:
         for t in self.tensors.values():
-            if t.role == "weight":
-                t.quant = policy.body
-            elif t.role == "norm":
-                t.quant = policy.norms
-            elif t.role == "embedding":
-                t.quant = policy.embedding
-            elif t.role == "lm_head":
-                t.quant = policy.lm_head
+            if t.role in ("weight", "norm", "embedding", "lm_head", "bias"):
+                t.quant = policy.quant_for_tensor(t.name, t.role)
 
     def estimate_flops(self) -> int:
         """Per-token FLOPs of the weight matvecs plus one-position attention.
@@ -323,13 +341,58 @@ class Graph:
             elif node.op is Op.LM_HEAD:
                 act, w = self.tensors[node.inputs[0]], self.tensors[node.inputs[1]]
                 node.flops = _matvec_flops(act, w)
-            elif node.op is Op.ATTENTION:
+            elif node.op in (Op.ATTENTION, Op.GATED_ATTENTION):
                 # One query token against one key/value position (QK + AV).
                 heads = int(node.attrs["heads"])
                 head_dim = int(node.attrs["head_dim"])
                 node.flops = 4 * heads * head_dim
+                if node.op is Op.GATED_ATTENTION and node.attrs.get("attn_output_gate"):
+                    node.flops += heads * head_dim
+            elif node.op is Op.GATED_DELTANET:
+                k_heads = int(node.attrs["linear_num_key_heads"])
+                v_heads = int(node.attrs["linear_num_value_heads"])
+                k_dim = int(node.attrs["linear_key_head_dim"])
+                v_dim = int(node.attrs["linear_value_head_dim"])
+                conv_k = int(node.attrs.get("linear_conv_kernel_dim", 4))
+                conv_ch = 2 * k_heads * k_dim + v_heads * v_dim
+                node.flops = 2 * conv_ch * conv_k + 6 * v_heads * k_dim * v_dim
             total += node.flops
         return total
+
+    def state_memory_summary(self, seq_len: int = 2048) -> dict[str, int]:
+        """Track O(1) recurrent DeltaNet state memory vs full-attention KV-cache."""
+        n_lin = 0
+        n_full = 0
+        deltanet_elems = 0
+        conv_elems = 0
+        kv_bytes_per_tok = 0
+        for node in self.nodes:
+            if node.op is Op.GATED_DELTANET:
+                n_lin += 1
+                k_heads = int(node.attrs["linear_num_key_heads"])
+                v_heads = int(node.attrs["linear_num_value_heads"])
+                k_dim = int(node.attrs["linear_key_head_dim"])
+                v_dim = int(node.attrs["linear_value_head_dim"])
+                conv_k = int(node.attrs.get("linear_conv_kernel_dim", 4))
+                deltanet_elems += v_heads * k_dim * v_dim
+                conv_elems += (2 * k_heads * k_dim + v_heads * v_dim) * max(0, conv_k - 1)
+            elif node.op in (Op.ATTENTION, Op.GATED_ATTENTION):
+                n_full += 1
+                kv_heads = int(node.attrs["kv_heads"])
+                head_dim = int(node.attrs["head_dim"])
+                kv_bytes_per_tok += kv_heads * head_dim * 2 * 4
+        deltanet_bytes = deltanet_elems * 4
+        conv_bytes = conv_elems * 4
+        return {
+            "n_linear_layers": n_lin,
+            "n_full_attention_layers": n_full,
+            "deltanet_state_elements": deltanet_elems,
+            "deltanet_state_bytes": deltanet_bytes,
+            "conv_state_bytes": conv_bytes,
+            "recurrent_o1_state_bytes": deltanet_bytes + conv_bytes,
+            "kv_cache_bytes_per_token": kv_bytes_per_tok,
+            "total_state_bytes_at_seq": deltanet_bytes + conv_bytes + kv_bytes_per_tok * seq_len,
+        }
 
     def weight_bytes(self) -> int:
         return sum(t.nbytes for t in self.tensors.values() if t.role in ("weight", "norm", "embedding", "lm_head"))
@@ -338,7 +401,7 @@ class Graph:
         ops: dict[str, int] = {}
         for n in self.nodes:
             ops[n.op.value] = ops.get(n.op.value, 0) + 1
-        return {
+        out: dict[str, object] = {
             "name": self.name,
             "tensors": len(self.tensors),
             "nodes": len(self.nodes),
@@ -346,3 +409,7 @@ class Graph:
             "weight_bytes": self.weight_bytes(),
             "per_token_flops": self.estimate_flops(),
         }
+        mem = self.state_memory_summary()
+        if mem["n_linear_layers"] > 0:
+            out["state_memory"] = mem
+        return out

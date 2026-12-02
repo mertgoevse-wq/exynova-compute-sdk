@@ -70,7 +70,7 @@ void print_usage() {
     printf("  exynova_cli bench [--size N] [--iters K] [--json]\n");
     printf("  exynova_cli llm <model.exyllm> <prompt|--prompt-file path|--token-ids 1,2,3> [max_tokens] "
            "[--prompt2 <text>] [--backend auto|cpu|gpu] [--workgroup-size auto|64|128] [--max-seq-len N] [--gpu-cache-mb N] [--kv-q8] "
-           "[--mmap-advice random|normal|sequential] [--no-mmap] [--verify-package] [--warmup] [--json]\n");
+           "[--mmap-advice random|normal|sequential] [--no-mmap] [--verify-package] [--strict-plan] [--warmup] [--json]\n");
     printf("  exynova_cli package <model.exyllm> [--json]\n");
     printf("  exynova_cli info <model.exyn>\n");
 }
@@ -585,6 +585,7 @@ int cmd_llm(const std::string& model_path,
             int64_t gpu_cache_mb_arg,
             bool use_mmap,
             bool verify_package,
+            bool strict_plan,
             bool kv_q8,
             const std::string& mmap_advice_name) {
     if (requested_backend != "auto" && requested_backend != "cpu" && requested_backend != "gpu") {
@@ -655,6 +656,7 @@ int cmd_llm(const std::string& model_path,
     exynova::llm::LlmEngine llm;
     llm.set_use_mmap(use_mmap);
     llm.set_verify_package(verify_package);
+    llm.set_strict_plan(strict_plan);
     llm.set_kv_cache_q8(kv_q8);
     llm.set_mmap_advice(mmap_advice);
     if (max_seq_len_override > 0u) {
@@ -666,7 +668,8 @@ int cmd_llm(const std::string& model_path,
     auto t_load0 = std::chrono::steady_clock::now();
     if (!llm.load_exyllm_file(model_path, vk, &err)) {
         if (json) {
-            printf("{\"ok\":false,\"requested_backend\":\"%s\",\"error\":\"", requested_backend.c_str());
+            printf("{\"ok\":false,\"requested_backend\":\"%s\",\"strict_plan\":%s,\"error\":\"",
+                   requested_backend.c_str(), strict_plan ? "true" : "false");
             print_json_escaped(err);
             printf("\"}\n");
         } else {
@@ -714,6 +717,17 @@ int cmd_llm(const std::string& model_path,
     };
 
     auto res = llm.generate_tokens(prompt_ids, max_tokens, 0.0f, cb);
+    if (!res.error_msg.empty()) {
+        if (json) {
+            printf("{\"ok\":false,\"requested_backend\":\"%s\",\"strict_plan\":%s,\"error\":\"",
+                   requested_backend.c_str(), strict_plan ? "true" : "false");
+            print_json_escaped(res.error_msg);
+            printf("\"}\n");
+        } else {
+            fprintf(stderr, "ERROR generating tokens: %s\n", res.error_msg.c_str());
+        }
+        return 1;
+    }
     if (!got_first_tok) {
         ttft_ms = res.prefill_ms;
     }
@@ -723,6 +737,17 @@ int cmd_llm(const std::string& model_path,
     if (has_turn2) {
         const std::vector<uint32_t> prompt2_ids = llm.encode_prompt(prompt2);
         res2 = llm.generate_tokens(prompt2_ids, max_tokens, 0.0f);
+        if (!res2.error_msg.empty()) {
+            if (json) {
+                printf("{\"ok\":false,\"requested_backend\":\"%s\",\"strict_plan\":%s,\"error\":\"",
+                       requested_backend.c_str(), strict_plan ? "true" : "false");
+                print_json_escaped(res2.error_msg);
+                printf("\"}\n");
+            } else {
+                fprintf(stderr, "ERROR generating turn2 tokens: %s\n", res2.error_msg.c_str());
+            }
+            return 1;
+        }
     }
 
     const double prefill_tok_s =
@@ -741,7 +766,7 @@ int cmd_llm(const std::string& model_path,
         res.used_vulkan_gpu ? "hybrid_vulkan_matvec_cpu_1d_attn" : "cpu_all_ops";
 
     if (json) {
-        printf("{\"ok\":true,\"requested_backend\":\"%s\",\"used_vulkan_gpu\":%s,"
+        printf("{\"ok\":true,\"requested_backend\":\"%s\",\"strict_plan\":%s,\"used_vulkan_gpu\":%s,"
                "\"operator_placement\":\"%s\",\"warm_start\":%s,"
                "\"q4_workgroup_size\":%u,\"wave64_us\":%.2f,\"wave128_us\":%.2f,"
                "\"mmap_weights\":%s,\"mmap_advice\":\"%s\",\"max_seq_len\":%u,"
@@ -756,6 +781,7 @@ int cmd_llm(const std::string& model_path,
                "\"vocab\":%u,\"layers\":%u,\"qkv_bias\":%s,"
                "\"package_v4\":%s,\"plan\":\"%s\",\"text\":\"",
                requested_backend.c_str(),
+               strict_plan ? "true" : "false",
                res.used_vulkan_gpu ? "true" : "false",
                operator_placement,
                warmup ? "true" : "false",
@@ -888,6 +914,7 @@ int main(int argc, char** argv) {
         int64_t gpu_cache_mb_arg = -1;
         bool use_mmap = true;
         bool verify_package = false;
+        bool strict_plan = false;
         bool kv_q8 = false;
         std::string mmap_advice_name = "random";
         std::string workgroup_size_arg = "auto";
@@ -901,6 +928,8 @@ int main(int argc, char** argv) {
                 use_mmap = false;
             } else if (a == "--verify-package") {
                 verify_package = true;
+            } else if (a == "--strict-plan") {
+                strict_plan = true;
             } else if (a == "--kv-q8") {
                 kv_q8 = true;
             } else if (a == "--workgroup-size" && i + 1 < argc) {
@@ -985,7 +1014,7 @@ int main(int argc, char** argv) {
         }
         return cmd_llm(model_path, prompt, prompt2, token_ids, max_toks, backend, workgroup_size_arg,
                        warmup, json, max_seq_len_override, gpu_cache_mb_arg, use_mmap,
-                       verify_package, kv_q8, mmap_advice_name);
+                       verify_package, strict_plan, kv_q8, mmap_advice_name);
     }
 
     for (int i = 2; i < argc; ++i) {

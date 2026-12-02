@@ -165,7 +165,9 @@ def export_exyllm_to_gguf(
 
     body_quant = cfg.quant
     emb_quant = QuantKind.F16 if cfg.fp16_embedding else QuantKind.F32
-    head_quant = QuantKind.Q8_0 if cfg.q8_head else cfg.quant
+    head_quant = core.lm_head_quant if (cfg.per_matrix_quant and core.lm_head_quant is not None) else (
+        QuantKind.Q8_0 if cfg.q8_head else cfg.quant
+    )
 
     kv_entries: list[bytes] = [
         _encode_kv_entry("general.architecture", _TYPE_STRING, _encode_str(arch)),
@@ -198,12 +200,13 @@ def export_exyllm_to_gguf(
     ]
     for i, layer in enumerate(core.layers):
         p = f"blk.{i}"
+        mq = layer.matrix_quants if cfg.per_matrix_quant else {}
         raw_tensors.extend(
             [
                 (f"{p}.attn_norm.weight", layer.attn_norm, QuantKind.F32),
-                (f"{p}.attn_q.weight", layer.wq, body_quant),
-                (f"{p}.attn_k.weight", layer.wk, body_quant),
-                (f"{p}.attn_v.weight", layer.wv, body_quant),
+                (f"{p}.attn_q.weight", layer.wq, mq.get("wq", body_quant)),
+                (f"{p}.attn_k.weight", layer.wk, mq.get("wk", body_quant)),
+                (f"{p}.attn_v.weight", layer.wv, mq.get("wv", body_quant)),
             ]
         )
         if cfg.has_qkv_bias and layer.bq is not None and layer.bk is not None and layer.bv is not None:
@@ -216,11 +219,11 @@ def export_exyllm_to_gguf(
             )
         raw_tensors.extend(
             [
-                (f"{p}.attn_output.weight", layer.wo, body_quant),
+                (f"{p}.attn_output.weight", layer.wo, mq.get("wo", body_quant)),
                 (f"{p}.ffn_norm.weight", layer.ffn_norm, QuantKind.F32),
-                (f"{p}.ffn_gate.weight", layer.w1, body_quant),
-                (f"{p}.ffn_down.weight", layer.w2, body_quant),
-                (f"{p}.ffn_up.weight", layer.w3, body_quant),
+                (f"{p}.ffn_gate.weight", layer.w1, mq.get("w1", body_quant)),
+                (f"{p}.ffn_down.weight", layer.w2, mq.get("w2", body_quant)),
+                (f"{p}.ffn_up.weight", layer.w3, mq.get("w3", body_quant)),
             ]
         )
     if core.final_norm is not None:

@@ -219,6 +219,7 @@ struct GenerationResult {
     std::string quant_name;
     size_t model_bytes = 0;
     std::vector<uint32_t> token_ids;
+    std::string error_msg;
 };
 
 using StreamCallback = std::function<bool(const std::string& piece, uint32_t step)>;
@@ -238,6 +239,9 @@ public:
 
     void set_use_mmap(bool enabled) { use_mmap_ = enabled; }
     void set_verify_package(bool enabled) { verify_package_ = enabled; }
+    void set_strict_plan(bool enabled) { strict_plan_ = enabled; }
+    bool strict_plan() const { return strict_plan_; }
+    bool validate_execution_plan(std::string* err = nullptr) const;
     void set_max_seq_len_override(uint32_t max_seq) { max_seq_len_override_ = max_seq; }
 
     /// Store the KV cache as per-row symmetric int8 (one scale per position).
@@ -266,6 +270,13 @@ public:
                        uint32_t pos,
                        std::vector<float>& logits,
                        std::string* err = nullptr);
+
+    bool prefill_tokens_batched(const uint32_t* token_ids,
+                                uint32_t count,
+                                uint32_t start_pos,
+                                std::vector<float>& logits,
+                                bool compute_last_logits = true,
+                                std::string* err = nullptr);
 
     GenerationResult generate(const std::string& prompt,
                               uint32_t max_new_tokens,
@@ -310,6 +321,14 @@ private:
                             uint64_t core_offset, uint64_t core_length,
                             gpu::VulkanComputeBackend* vk, std::string* err);
 
+    void load_token_embedding(uint32_t token_id, float* dst) const;
+    bool run_attention_step(uint32_t layer_idx,
+                            uint32_t pos,
+                            float* q_buf,
+                            float* k_buf,
+                            float* v_buf,
+                            float* attn_out,
+                            std::string* err);
     bool run_rmsnorm(const float* x, const float* w, float* out,
                      uint32_t cols, std::string* err);
     bool run_matvec(const WeightMatrix& w, const float* x, float* y,
@@ -332,6 +351,7 @@ private:
     bool has_vocab_ = false;
     bool use_mmap_ = true;
     bool verify_package_ = false;
+    bool strict_plan_ = false;
     bool mmap_weights_active_ = false;
     uint32_t max_seq_len_override_ = 0;
     uint32_t tok_style_ = 0;  // 0 = SentencePiece '▁', 1 = Byte-level BPE 'Ġ'

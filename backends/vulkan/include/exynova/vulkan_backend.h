@@ -106,6 +106,13 @@ public:
                            const float* x, uint32_t K,
                            double* gpu_us = nullptr, std::string* err = nullptr,
                            bool cache_weights = true);
+    bool matmul_q4_0_batched(const uint32_t* packed_q4, const float* scales,
+                             const float* x_batch, float* y_batch,
+                             uint32_t batch_tokens, uint32_t rows,
+                             uint32_t cols, uint32_t pad_cols,
+                             std::string* err = nullptr,
+                             double* gpu_us = nullptr,
+                             bool cache_weights = true);
     bool matvec_q8_0_batch(const Q8_0BatchItem* items, uint32_t count,
                            const float* x, uint32_t K,
                            double* gpu_us = nullptr, std::string* err = nullptr,

@@ -2,13 +2,18 @@
 // Integration & benchmark test for ExyNova VulkanComputeBackend on Android (Xclipse 540).
 
 #include "exynova/cpu_ref.h"
+#include "exynova/exyllm_package.h"
 #include "exynova/llm_engine.h"
+#include "exynova/sha256.h"
 #include "exynova/vulkan_backend.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -260,6 +265,133 @@ bool report_check(const char* name, bool ok, float max_err, float tol,
     printf("[%s] %-20s max_abs_err=%.3e (tol=%.1e)  gpu_time=%.2f us\n",
            pass ? "PASS" : "FAIL", name, max_err, tol, gpu_us);
     return pass;
+}
+
+template <typename T>
+void put_pod_bytes(std::vector<uint8_t>& out, const T& val) {
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(&val);
+    out.insert(out.end(), p, p + sizeof(T));
+}
+
+std::vector<uint8_t> build_gpu_v4_test_package(uint32_t backend_id) {
+    const uint32_t vocab = 64, dim = 32, hidden = 64, layers = 1, heads = 2, kv_heads = 2, seq = 32;
+    std::vector<uint8_t> core;
+    core.insert(core.end(), {'E', 'L', 'L', 'M'});
+    const uint32_t version = 3, quant = 2 /*Q4_0*/, rope_mode = 0, bos = 0, eos = 62, flags = 0, alt_eos = 0;
+    const float eps = 1e-5f, theta = 10000.0f;
+    put_pod_bytes(core, version);
+    put_pod_bytes(core, vocab);
+    put_pod_bytes(core, dim);
+    put_pod_bytes(core, hidden);
+    put_pod_bytes(core, layers);
+    put_pod_bytes(core, heads);
+    put_pod_bytes(core, kv_heads);
+    put_pod_bytes(core, seq);
+    put_pod_bytes(core, eps);
+    put_pod_bytes(core, theta);
+    put_pod_bytes(core, quant);
+    put_pod_bytes(core, rope_mode);
+    put_pod_bytes(core, bos);
+    put_pod_bytes(core, eos);
+    put_pod_bytes(core, flags);
+    put_pod_bytes(core, alt_eos);
+
+    uint32_t seed = 700;
+    auto emb = make_det_data(static_cast<size_t>(vocab) * dim, 0.4f, -0.2f, seed++);
+    core.insert(core.end(), reinterpret_cast<const uint8_t*>(emb.data()),
+                reinterpret_cast<const uint8_t*>(emb.data() + emb.size()));
+    auto put_q4 = [&](uint32_t r, uint32_t c) {
+        auto wf = make_det_data(static_cast<size_t>(r) * c, 0.2f, -0.1f, seed++);
+        auto q4 = exynova::llm::quantize_q4_0(wf.data(), r, c);
+        core.insert(core.end(), reinterpret_cast<const uint8_t*>(q4.packed_q4.data()),
+                    reinterpret_cast<const uint8_t*>(q4.packed_q4.data() + q4.packed_q4.size()));
+        core.insert(core.end(), reinterpret_cast<const uint8_t*>(q4.scales.data()),
+                    reinterpret_cast<const uint8_t*>(q4.scales.data() + q4.scales.size()));
+    };
+    std::vector<float> ones(dim, 1.0f);
+    core.insert(core.end(), reinterpret_cast<const uint8_t*>(ones.data()),
+                reinterpret_cast<const uint8_t*>(ones.data() + ones.size()));
+    put_q4(dim, dim);
+    put_q4(dim, dim);
+    put_q4(dim, dim);
+    put_q4(dim, dim);
+    core.insert(core.end(), reinterpret_cast<const uint8_t*>(ones.data()),
+                reinterpret_cast<const uint8_t*>(ones.data() + ones.size()));
+    put_q4(hidden, dim);
+    put_q4(dim, hidden);
+    put_q4(hidden, dim);
+    core.insert(core.end(), reinterpret_cast<const uint8_t*>(ones.data()),
+                reinterpret_cast<const uint8_t*>(ones.data() + ones.size()));
+    put_q4(vocab, dim);
+
+    std::vector<uint8_t> tok;
+    tok.insert(tok.end(), {'E', 'T', 'O', 'K'});
+    put_pod_bytes(tok, static_cast<uint32_t>(1));
+    put_pod_bytes(tok, vocab);
+    put_pod_bytes(tok, bos);
+    put_pod_bytes(tok, eos);
+    put_pod_bytes(tok, static_cast<uint32_t>(2));
+    for (uint32_t i = 0; i < vocab; ++i) {
+        std::string piece = (i == eos) ? "<|im_end|>" : std::string(1, static_cast<char>('a' + (i % 26)));
+        put_pod_bytes(tok, 0.0f);
+        put_pod_bytes(tok, static_cast<uint32_t>(piece.size()));
+        tok.insert(tok.end(), piece.begin(), piece.end());
+    }
+
+    std::vector<uint8_t> plan;
+    plan.insert(plan.end(), {'E', 'X', 'E', 'P'});
+    put_pod_bytes(plan, static_cast<uint32_t>(1));
+    put_pod_bytes(plan, static_cast<uint32_t>(3));
+    put_pod_bytes(plan, static_cast<uint32_t>(1));
+    put_pod_bytes(plan, static_cast<uint32_t>(4));
+    put_pod_bytes(plan, static_cast<uint32_t>(0));
+    put_pod_bytes(plan, static_cast<uint64_t>(1000));
+    put_pod_bytes(plan, static_cast<uint16_t>(0));
+    char target[22] = {};
+    std::strncpy(target, "sm-a566b", sizeof(target) - 1);
+    plan.insert(plan.end(), target, target + 22);
+    put_pod_bytes(plan, static_cast<uint32_t>(0));
+    put_pod_bytes(plan, backend_id);
+    put_pod_bytes(plan, static_cast<uint32_t>(0));
+    put_pod_bytes(plan, static_cast<uint32_t>(4));
+    put_pod_bytes(plan, static_cast<int32_t>(0));
+    put_pod_bytes(plan, static_cast<uint32_t>(0));
+    put_pod_bytes(plan, static_cast<uint64_t>(1000));
+
+    struct Sec {
+        std::string name;
+        std::vector<uint8_t> data;
+    };
+    std::vector<Sec> secs = {{"TOK", tok}, {"PLAN", plan}, {"CORE", core}};
+    std::string manifest = "{\"format\":\"exyllm-v4\"}";
+    const size_t payload_off = ((40 + manifest.size() + 40 * secs.size() + 4095) / 4096) * 4096;
+    std::vector<uint8_t> file(payload_off, 0);
+    std::memcpy(file.data(), "ELLM", 4);
+    const uint32_t v4 = 4, v4_flags = 3, mlen = static_cast<uint32_t>(manifest.size()), scnt = 3;
+    const uint64_t poff64 = payload_off;
+    std::memcpy(file.data() + 4, &v4, 4);
+    std::memcpy(file.data() + 8, &v4_flags, 4);
+    std::memcpy(file.data() + 12, &mlen, 4);
+    std::memcpy(file.data() + 16, &scnt, 4);
+    std::memcpy(file.data() + 20, &poff64, 8);
+    std::memcpy(file.data() + 40, manifest.data(), manifest.size());
+    size_t cursor = payload_off;
+    for (size_t i = 0; i < secs.size(); ++i) {
+        uint8_t* e = file.data() + 40 + manifest.size() + i * 40;
+        std::memset(e, 0, 40);
+        std::memcpy(e, secs[i].name.data(), std::min<size_t>(secs[i].name.size(), 16));
+        std::memcpy(e + 16, &cursor, 8);
+        const uint64_t len = secs[i].data.size();
+        std::memcpy(e + 24, &len, 8);
+        const uint32_t crc = exynova::llm::exyllm_crc32(secs[i].data.data(), secs[i].data.size());
+        std::memcpy(e + 32, &crc, 4);
+        file.insert(file.end(), secs[i].data.begin(), secs[i].data.end());
+        cursor += secs[i].data.size();
+    }
+    uint8_t digest[32];
+    exynova::crypto::sha256(file.data(), file.size(), digest);
+    file.insert(file.end(), digest, digest + 32);
+    return file;
 }
 
 }  // namespace
@@ -722,6 +854,115 @@ int main() {
                 }
             }
         }
+    }
+
+    // 18. MatMul Q4_0 Batched vs CPU Reference (B = 1, 4, 16 + unpadded cols)
+    {
+        struct BatchCase {
+            uint32_t B;
+            uint32_t M;
+            uint32_t cols;
+        };
+        const BatchCase cases[4] = {
+            {1u, 256u, 512u},
+            {4u, 256u, 512u},
+            {16u, 256u, 512u},
+            {4u, 64u, 45u},
+        };
+        for (uint32_t ci = 0; ci < 4u; ++ci) {
+            const uint32_t B = cases[ci].B;
+            const uint32_t M = cases[ci].M;
+            const uint32_t cols = cases[ci].cols;
+            auto w_f32 = make_det_data(static_cast<size_t>(M) * cols, 2.0f, -1.0f, 70u + ci * 2u);
+            auto x_batch = make_det_data(static_cast<size_t>(B) * cols, 2.0f, -1.0f, 71u + ci * 2u);
+            auto q4 = exynova::llm::quantize_q4_0(w_f32.data(), M, cols);
+            auto w_deq = exynova::llm::dequantize_q4_0(q4);
+            const uint32_t pad_cols = q4.padded_cols();
+
+            std::vector<float> ref(static_cast<size_t>(B) * M, 0.0f);
+            for (uint32_t b = 0; b < B; ++b) {
+                for (uint32_t m = 0; m < M; ++m) {
+                    double acc = 0.0;
+                    for (uint32_t k = 0; k < cols; ++k) {
+                        acc += static_cast<double>(w_deq[static_cast<size_t>(m) * cols + k]) *
+                               static_cast<double>(x_batch[static_cast<size_t>(b) * cols + k]);
+                    }
+                    ref[static_cast<size_t>(b) * M + m] = static_cast<float>(acc);
+                }
+            }
+
+            std::vector<float> y_batch(static_cast<size_t>(B) * M, 0.0f);
+            double b_us = 0.0;
+            bool ok = backend.matmul_q4_0_batched(
+                q4.packed_q4.data(), q4.scales.data(),
+                x_batch.data(), y_batch.data(),
+                B, M, cols, pad_cols, &err, &b_us, false);
+            char label[64];
+            std::snprintf(label, sizeof(label), "MatMul Q4_0 Batched (B=%u,%ux%u)", B, M, cols);
+            if (!report_check(label, ok, max_abs_diff(y_batch, ref), 1e-3f, b_us, err)) {
+                ++failures;
+            }
+        }
+    }
+
+    // 19. LlmEngine Batched Q4_0 Prefill Parity & --strict-plan with Vulkan Enabled
+    {
+        exynova::llm::LlmConfig cfg;
+        cfg.vocab_size = 128;
+        cfg.dim = 64;
+        cfg.hidden_dim = 128;
+        cfg.n_layers = 2;
+        cfg.n_heads = 4;
+        cfg.n_kv_heads = 2;
+        cfg.max_seq_len = 64;
+
+        exynova::llm::LlmEngine eng_seq;
+        exynova::llm::LlmEngine eng_batch;
+        exynova::llm::LlmEngine eng_cpu;
+        bool ok = eng_seq.init_demo_tiny_lm(cfg, &backend, &err, exynova::llm::QuantType::Q4_0) &&
+                  eng_batch.init_demo_tiny_lm(cfg, &backend, &err, exynova::llm::QuantType::Q4_0) &&
+                  eng_cpu.init_demo_tiny_lm(cfg, nullptr, &err, exynova::llm::QuantType::Q4_0);
+        const std::vector<uint32_t> prompt = {10u, 21u, 32u, 43u, 54u, 65u, 76u, 87u};
+        std::vector<float> logits_seq, logits_batch;
+        for (uint32_t i = 0; ok && i < static_cast<uint32_t>(prompt.size()); ++i) {
+            ok = eng_seq.forward_token(prompt[i], i, logits_seq, &err);
+        }
+        ok = ok && eng_batch.prefill_tokens_batched(
+            prompt.data(), static_cast<uint32_t>(prompt.size()), 0u, logits_batch, true, &err);
+        float max_e = (ok && logits_seq.size() == logits_batch.size())
+            ? max_abs_diff(logits_batch, logits_seq) : 999.0f;
+        size_t arg_seq = logits_seq.empty() ? 0 : static_cast<size_t>(std::max_element(logits_seq.begin(), logits_seq.end()) - logits_seq.begin());
+        size_t arg_bat = logits_batch.empty() ? 1 : static_cast<size_t>(std::max_element(logits_batch.begin(), logits_batch.end()) - logits_batch.begin());
+        eng_batch.reset_kv_cache();
+        auto gpu_gen = eng_batch.generate_tokens(prompt, 4u, 0.0f);
+        auto cpu_gen = eng_cpu.generate_tokens(prompt, 4u, 0.0f);
+        bool gen_parity = gpu_gen.used_vulkan_gpu && gpu_gen.token_ids == cpu_gen.token_ids;
+        if (!report_check("LlmEngine Batched Prefill Parity",
+                          ok && arg_seq == arg_bat && gen_parity,
+                          max_e, 1e-3f, 0.0, err)) {
+            ++failures;
+        }
+        backend.clear_weight_cache();
+
+        const auto v4_path = std::filesystem::temp_directory_path() / "exynova_vk_strict_plan.exyllm";
+        const auto v4_bytes = build_gpu_v4_test_package(2u /*GPU_VULKAN*/);
+        {
+            std::ofstream ofs(v4_path, std::ios::binary);
+            ofs.write(reinterpret_cast<const char*>(v4_bytes.data()),
+                      static_cast<std::streamsize>(v4_bytes.size()));
+        }
+        exynova::llm::LlmEngine strict_vk;
+        strict_vk.set_strict_plan(true);
+        const bool strict_loaded = strict_vk.load_exyllm_file(v4_path.string(), &backend, &err);
+        const bool strict_valid = strict_loaded && strict_vk.validate_execution_plan(&err);
+        const auto strict_res = strict_valid ? strict_vk.generate("abc", 4u, 0.0f) : exynova::llm::GenerationResult{};
+        if (!report_check("Strict-Plan GPU_VULKAN Enabled",
+                          strict_loaded && strict_valid && strict_res.tokens_generated == 4u && strict_res.error_msg.empty(),
+                          0.0f, 1e-3f, 0.0, err)) {
+            ++failures;
+        }
+        std::error_code ec;
+        std::filesystem::remove(v4_path, ec);
     }
 
     backend.shutdown();
