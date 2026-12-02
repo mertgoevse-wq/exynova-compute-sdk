@@ -9,7 +9,9 @@ from pathlib import Path
 
 from .container import ContainerError, read_container, describe
 from .core_reader import CoreFormatError, read_core_config
-from .pipeline import CompileError, compile_model, inspect, repack_v3
+from .gguf_export import export_exyllm_to_gguf
+from .ncp_v26 import emit_ncp_v26_package
+from .pipeline import CompileError, bundle_npu_hybrid, compile_model, inspect, repack_v3
 from .plan import NPU_STATUS_ENUM
 
 
@@ -42,6 +44,12 @@ def _print_compile(result, json_out: bool) -> None:
             f"  NPU lowering : {lowering.get('plan') or '(not written)'} — "
             f"{counts.get('decomposed', 0)} decomposed, "
             f"{counts.get('vendor_required', 0)} vendor_required"
+        )
+    if lowering.get("tflite"):
+        tf = lowering["tflite"]
+        print(
+            f"  NPU tflite   : {tf['path']} ({tf['op_count']} ops, "
+            f"executable={tf['executable']}, sha256={tf['sha256'][:12]}...)"
         )
     plan = result.plan
     gpu_nodes = sum(seg.node_count for seg in plan.segments if seg.backend == "GPU_VULKAN")
@@ -92,6 +100,7 @@ def _run_compile(args, *, force_repack: bool) -> int:
         progress=(None if args.quiet else (lambda m: print(f"  · {m}", file=sys.stderr))),
         verify=not args.no_verify,
         npu_plan=args.npu_plan,
+        npu_tflite=getattr(args, "npu_tflite", None),
     )
     if force_repack:
         result = repack_v3(args.source, args.output, **common)
@@ -119,6 +128,29 @@ def _cmd_inspect(args) -> int:
     info = inspect(args.model)
     _print_inspect(info, args.json)
     return 0 if info.get("verified") else 2
+
+
+def _cmd_npu_bundle(args) -> int:
+    res = bundle_npu_hybrid(
+        args.model,
+        args.segments,
+        args.output,
+        verify=not args.no_verify,
+        progress=(None if args.quiet else (lambda m: print(f"  · {m}", file=sys.stderr))),
+    )
+    if args.json:
+        print(json.dumps(res, indent=2))
+    else:
+        print(f"bundled {res['path']} ({_human_bytes(res['bytes'])})")
+        print(f"  NPU status   : {res['npu_status']}")
+        print(f"  LLM NPU gen  : {res['hybrid_pipeline']['llm_npu_codegen']}")
+        print(f"  sections     : {', '.join(res['sections'])}")
+        for seg in res["npu_segments"]:
+            print(
+                f"  {seg['section']:<12} : {seg['filename']} ({seg['magic']}, "
+                f"{_human_bytes(seg['bytes'])}, sha256={seg['sha256'][:12]}...)"
+            )
+    return 0 if res.get("verified") else 2
 
 
 def _cmd_verify(args) -> int:
@@ -169,6 +201,31 @@ def _cmd_verify(args) -> int:
     return 0 if ok else 2
 
 
+def _cmd_ncp_emit(args) -> int:
+    res = emit_ncp_v26_package(args.source, args.output, out_ncp_path=args.ncp_out)
+    if args.json:
+        print(json.dumps(res, indent=2))
+    else:
+        print(f"emitted {res['nnc_path']} ({_human_bytes(res['nnc_bytes'])})")
+        print(f"  NCP version  : v{res['hdr_version']} (magic2_valid={res['magic2_valid']})")
+        print(f"  ISA status   : {res['isa_status']} (isa_verified={res['isa_verified']})")
+        if res.get("ncp_path"):
+            print(f"  NCP binary   : {res['ncp_path']} ({_human_bytes(res['ncp_bytes'])})")
+    return 0
+
+
+def _cmd_export_gguf(args) -> int:
+    res = export_exyllm_to_gguf(args.model, args.output)
+    if args.json:
+        print(json.dumps(res, indent=2))
+    else:
+        print(f"exported {res['path']} ({_human_bytes(res['bytes'])})")
+        print(f"  architecture : {res['architecture']} ({res['tensor_count']} tensors)")
+        print(f"  quant        : body={res['quant']}, emb={res['embedding_quant']}, head={res['lm_head_quant']}")
+        print(f"  sha256       : {res['sha256']}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="exynova-compile",
@@ -206,6 +263,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--max-seq-len", type=int, default=None)
     c.add_argument("--tokenizer", type=Path, help="tokenizer.json to embed")
     c.add_argument("--from-exyllm", action="store_true", help="source is a v3 .exyllm file")
+    c.add_argument("--npu-tflite", type=Path, help="write non-executable decomposed NPU TFLite v3 subgraph")
     c.set_defaults(func=_cmd_compile)
 
     r = sub.add_parser("repack", help="wrap a v3 .exyllm + .tok into single-file v4")
@@ -213,6 +271,18 @@ def build_parser() -> argparse.ArgumentParser:
     add_common(r, quant=False)
     r.add_argument("--tokenizer", type=Path, help="ETOK sidecar (default: <model>.exyllm.tok)")
     r.set_defaults(func=_cmd_repack)
+
+    nb = sub.add_parser(
+        "npu-bundle",
+        help="bundle validated .nnc/.tflite NPU payloads into a .exyllm v4 container",
+    )
+    nb.add_argument("model", type=Path, help="existing .exyllm v4 container")
+    nb.add_argument("segments", nargs="+", type=Path, help=".nnc (ENNC) or .tflite (TFL3) NPU files")
+    nb.add_argument("-o", "--output", required=True, type=Path, help="output .exyllm v4 path")
+    nb.add_argument("--no-verify", action="store_true")
+    nb.add_argument("--json", action="store_true")
+    nb.add_argument("--quiet", action="store_true")
+    nb.set_defaults(func=_cmd_npu_bundle)
 
     i = sub.add_parser("inspect", help="print the manifest, plan and NPU status")
     i.add_argument("model", type=Path)
@@ -223,6 +293,22 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("model", type=Path)
     v.add_argument("--json", action="store_true")
     v.set_defaults(func=_cmd_verify)
+
+    ne = sub.add_parser(
+        "ncp-emit",
+        help="emit a structural NCP v26 binary wrapped in an ENNC .nnc container (isa_verified=False)",
+    )
+    ne.add_argument("source", type=Path, help="HF directory, GGUF file, or .exyllm v4 container")
+    ne.add_argument("-o", "--output", required=True, type=Path, help="output .nnc path")
+    ne.add_argument("--ncp-out", type=Path, default=None, help="optional raw NCP v26 binary path")
+    ne.add_argument("--json", action="store_true")
+    ne.set_defaults(func=_cmd_ncp_emit)
+
+    eg = sub.add_parser("export-gguf", help="export a .exyllm v4 container to GGUF v3")
+    eg.add_argument("model", type=Path, help="input .exyllm v4 container")
+    eg.add_argument("-o", "--output", required=True, type=Path, help="output .gguf v3 path")
+    eg.add_argument("--json", action="store_true")
+    eg.set_defaults(func=_cmd_export_gguf)
     return p
 
 

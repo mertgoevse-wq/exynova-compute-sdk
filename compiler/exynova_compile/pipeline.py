@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
+import struct
 import zlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable, Sequence
 
 from .container import (
     ContainerInfo,
@@ -23,7 +25,15 @@ from .frontends.gguf import FrontendError, load_gguf, resolve_gguf_shards
 from .frontends.hf import HfModel, load_hf
 from .ir import Graph
 from .npu_lowering import plan_npu_lowering, write_npu_plan
-from .plan import ExecutionPlan, NpuSegment, TargetProfile, load_npu_segments, partition
+from .npu_tflite import emit_npu_tflite_subgraph, inspect_npu_bundle_segment
+from .plan import (
+    NPU_STATUS_ENUM,
+    ExecutionPlan,
+    NpuSegment,
+    TargetProfile,
+    load_npu_segments,
+    partition,
+)
 from .quant import QuantKind, QuantPolicy
 from .spec import ModelSpec, build_graph, write_core_stream
 
@@ -77,10 +87,17 @@ def _result_stats(
     }
 
 
+def _source_date_epoch() -> int | None:
+    raw = os.environ.get("SOURCE_DATE_EPOCH")
+    if raw is None or not raw.strip():
+        return None
+    return int(raw.strip())
+
+
 def _utc_now() -> str:
-    epoch = os.environ.get("SOURCE_DATE_EPOCH")
-    if epoch:
-        return datetime.fromtimestamp(int(epoch), tz=timezone.utc).isoformat()
+    epoch = _source_date_epoch()
+    if epoch is not None:
+        return datetime.fromtimestamp(epoch, tz=timezone.utc).isoformat()
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
@@ -218,12 +235,16 @@ def _build_manifest(
             quant[key] = core_stats[key]
     return {
         "format": "exyllm-v4",
+        # CORE never exists as one in-memory bytes object: fresh compiles stage it
+        # tensor-by-tensor in *.core.tmp, repacks stream the v3 file directly, and
+        # write_container() copies the section from that path into the container.
+        "core_emitter": {"file_backed": True, "section_source": "path"},
         "created_utc": _utc_now(),
         "compiler": {"name": COMPILER_NAME, "version": COMPILER_VERSION},
         "source": {
             "kind": source_kind,
             # basename only: packages are shareable and must not leak local user paths
-            "path": source_path.name,
+            "path": Path(source_path).name or str(source_path),
             "sha256": source_sha,
             "bytes": source_bytes,
         },
@@ -253,6 +274,42 @@ def _build_manifest(
     }
 
 
+def _emit_npu_lowering_artifacts(
+    graph: Graph,
+    model_name: str,
+    *,
+    npu_plan: str | Path | None,
+    npu_tflite: str | Path | None,
+    log: Callable[[str], None],
+) -> dict[str, object]:
+    """Emit optional NPU lowering JSON plan / TFLite v3 subgraph (never executable)."""
+    lowering = plan_npu_lowering(graph, model=model_name)
+    if npu_plan:
+        write_npu_plan(lowering, npu_plan)
+        log(f"wrote NPU lowering plan to {npu_plan}: {lowering.counts()}")
+
+    reproducible = _source_date_epoch() is not None
+    entry: dict[str, object] = {
+        "plan": (Path(npu_plan).name if reproducible else str(npu_plan)) if npu_plan else None,
+        "executable": False,
+        "counts": lowering.counts(),
+        "vendor_compiler": "nncontainer-gen (NCP v26)",
+    }
+    if npu_tflite:
+        tflite_info = emit_npu_tflite_subgraph(lowering, npu_tflite, graph=graph)
+        log(
+            f"wrote NPU TFLite subgraph to {npu_tflite}: "
+            f"{tflite_info['op_count']} ops (executable=False)"
+        )
+        entry["tflite"] = {
+            "path": Path(tflite_info["path"]).name if reproducible else tflite_info["path"],
+            "sha256": tflite_info["sha256"],
+            "op_count": tflite_info["op_count"],
+            "executable": False,
+        }
+    return entry
+
+
 def compile_model(
     source_path: str | Path,
     output_path: str | Path,
@@ -269,6 +326,7 @@ def compile_model(
     progress: Callable[[str], None] | None = None,
     verify: bool = True,
     npu_plan: str | Path | None = None,
+    npu_tflite: str | Path | None = None,
 ) -> CompileResult:
     log = progress or (lambda _msg: None)
     src = Path(source_path)
@@ -287,6 +345,8 @@ def compile_model(
             gpu=gpu,
             progress=progress,
             verify=verify,
+            npu_plan=npu_plan,
+            npu_tflite=npu_tflite,
         )
 
     policy = QuantPolicy.parse(quant)
@@ -304,10 +364,13 @@ def compile_model(
     )
     graph = build_graph(spec, policy)
     graph.validate()
-    lowering = plan_npu_lowering(graph, model=spec.name)
-    if npu_plan:
-        write_npu_plan(lowering, npu_plan)
-        log(f"wrote NPU lowering plan to {npu_plan}: {lowering.counts()}")
+    npu_lowering_entry = _emit_npu_lowering_artifacts(
+        graph,
+        spec.name,
+        npu_plan=npu_plan,
+        npu_tflite=npu_tflite,
+        log=log,
+    )
 
     npu_segments: list[NpuSegment] = []
     if npu_dir and npu != "off":
@@ -364,12 +427,7 @@ def compile_model(
             plan=plan,
             npu_segments=npu_segments,
         )
-        manifest["npu_lowering"] = {
-            "plan": str(npu_plan) if npu_plan else None,
-            "executable": False,
-            "counts": lowering.counts(),
-            "vendor_compiler": "nncontainer-gen (NCP v26)",
-        }
+        manifest["npu_lowering"] = npu_lowering_entry
 
         # CORE is written last so the runtime can seek straight to it without a copy.
         sections = [Section("TOK", tok_bytes), Section("PLAN", plan_bytes)]
@@ -451,6 +509,8 @@ def repack_v3(
     gpu: bool | None = None,
     progress: Callable[[str], None] | None = None,
     verify: bool = True,
+    npu_plan: str | Path | None = None,
+    npu_tflite: str | Path | None = None,
 ) -> CompileResult:
     """Wrap an existing v3 object stream + tokenizer into the single-file v4 format.
 
@@ -502,6 +562,13 @@ def repack_v3(
     policy = _policy_from_v3(cfg)
     graph = build_graph(spec, policy)
     graph.validate()
+    npu_lowering_entry = _emit_npu_lowering_artifacts(
+        graph,
+        spec.name,
+        npu_plan=npu_plan,
+        npu_tflite=npu_tflite,
+        log=log,
+    )
     npu_segments = load_npu_segments(npu_dir) if (npu_dir and npu != "off") else []
     profile = _target_profile(target, gpu)
     if npu == "require" and not npu_segments:
@@ -533,6 +600,7 @@ def repack_v3(
         plan=plan,
         npu_segments=npu_segments,
     )
+    manifest["npu_lowering"] = npu_lowering_entry
     sections = [Section("TOK", tok_bytes), Section("PLAN", plan_bytes)]
     sections.extend(Section(f"NPU{i}", seg.blob) for i, seg in enumerate(npu_segments))
     sections.append(Section("CORE", path=src, byte_length=core_len, crc32=core_crc))
@@ -554,6 +622,210 @@ def repack_v3(
         compression_ratio=None,
     )
     return CompileResult(out, info, manifest, plan, graph, spec, stats)
+
+
+def bundle_npu_hybrid(
+    v4_model_path: str | Path,
+    npu_segments_paths: Sequence[str | Path] | str | Path,
+    output_path: str | Path,
+    *,
+    verify: bool = True,
+    progress: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Bundle 1..N validated ``.nnc``/``.tflite`` payloads into an existing ``.exyllm`` v4 container.
+
+    Preserves ``CORE`` and ``TOK`` byte-for-byte (zero weight re-encoding or
+    transpose), embeds validated segments as ``NPU0``..``NPU{k-1}``, sets
+    ``plan.npu.status = "packaged"`` when verified ``ENNC`` payloads are
+    present, and records ``manifest["hybrid_pipeline"]`` while keeping
+    ``llm_npu_codegen: "BLOCKED"``.
+    """
+    log = progress or (lambda _msg: None)
+    if isinstance(npu_segments_paths, (str, Path)):
+        seg_paths = [Path(npu_segments_paths)]
+    else:
+        seg_paths = [Path(p) for p in npu_segments_paths]
+    if not seg_paths:
+        raise CompileError("at least one NPU segment (.nnc or .tflite) is required")
+    if len(seg_paths) > 10:
+        raise CompileError("at most 10 NPU segments can be bundled (sections NPU0..NPU9)")
+
+    segment_records: list[dict[str, Any]] = []
+    segment_blobs: list[bytes] = []
+    for seg_path in seg_paths:
+        seg_info = inspect_npu_bundle_segment(seg_path)
+        segment_records.append(seg_info)
+        segment_blobs.append(seg_path.read_bytes())
+        log(f"validated {seg_info['magic']} segment {seg_path.name} ({seg_info['bytes']} B)")
+
+    src_path = Path(v4_model_path)
+    src_info = read_container(src_path, verify=True)
+    if not src_info.verified:
+        raise CompileError(f"{src_path}: source v4 container failed verification: {src_info.problems}")
+    core_sec = src_info.section("CORE")
+    if core_sec is None:
+        raise CompileError(f"{src_path}: source container has no CORE section")
+    tok_bytes = src_info.read_section("TOK")
+    if tok_bytes[:4] != b"ETOK":
+        raise CompileError(f"{src_path}: TOK section has no ETOK magic")
+    plan_bytes = bytearray(src_info.read_section("PLAN"))
+
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    core_tmp = out.with_suffix(out.suffix + ".core.tmp")
+    try:
+        core_crc = 0
+        core_hasher = hashlib.sha256()
+        remaining = core_sec.length
+        with src_path.open("rb") as src_f, core_tmp.open("wb") as dst_f:
+            src_f.seek(core_sec.offset)
+            while remaining > 0:
+                chunk = src_f.read(min(4 * 1024 * 1024, remaining))
+                if not chunk:
+                    raise CompileError(f"{src_path}: truncated CORE section")
+                dst_f.write(chunk)
+                core_hasher.update(chunk)
+                core_crc = zlib.crc32(chunk, core_crc)
+                remaining -= len(chunk)
+        core_crc &= 0xFFFFFFFF
+        if core_crc != core_sec.crc32:
+            raise CompileError(f"{src_path}: CORE section CRC32 mismatch")
+        core_sha256 = core_hasher.hexdigest()
+
+        manifest = copy.deepcopy(src_info.manifest)
+        if _source_date_epoch() is not None:
+            manifest["created_utc"] = _utc_now()
+            src_meta = manifest.get("source")
+            if isinstance(src_meta, dict) and src_meta.get("path"):
+                src_meta["path"] = Path(str(src_meta["path"])).name or str(src_meta["path"])
+        plan_dict = manifest.setdefault("plan", {})
+        npu_dict = plan_dict.setdefault("npu", {})
+        has_ennc = any(seg["magic"] == "ENNC" for seg in segment_records)
+        if has_ennc:
+            npu_status = "packaged"
+            npu_reason = (
+                "NPU segments are vendor-compiled .nnc (ENNC) payloads embedded in this container. "
+                "They are packaged alongside the GPU/CPU LLM core; arbitrary LLM NPU codegen "
+                "(BLK-05) remains blocked without nncontainer-gen."
+            )
+        else:
+            npu_status = "blocked"
+            npu_reason = (
+                "TFLite (TFL3) subgraph(s) embedded in this container; executable ENN_NPU .nnc "
+                "compilation remains blocked without nncontainer-gen (NCP v26)."
+            )
+        npu_dict["status"] = npu_status
+        npu_dict["reason"] = npu_reason
+        npu_dict["packaged_segments"] = [
+            {
+                "name": seg["name"],
+                "bytes": seg["bytes"],
+                "layer": -1,
+                "ops": seg["kind"],
+                "magic": seg["magic"],
+                "sha256": seg["sha256"],
+            }
+            for seg in segment_records
+        ]
+
+        if plan_bytes[:4] == b"EXEP" and len(plan_bytes) >= 56:
+            struct.pack_into("<I", plan_bytes, 20, len(segment_records))
+            struct.pack_into("<H", plan_bytes, 32, NPU_STATUS_ENUM.get(npu_status, 0))
+        plan_blob = bytes(plan_bytes)
+
+        integrity = manifest.setdefault("integrity", {})
+        integrity["core_sha256"] = core_sha256
+        integrity["tokenizer_sha256"] = hashlib.sha256(tok_bytes).hexdigest()
+        integrity["plan_sha256"] = hashlib.sha256(plan_blob).hexdigest()
+        integrity["npu_sha256"] = [seg["sha256"] for seg in segment_records]
+
+        model_info = manifest.get("model", {})
+        quant_info = manifest.get("quant", {})
+        target_info = plan_dict.get("target", {})
+        hybrid_pipeline = {
+            "format": "exynova-hybrid-pipeline-1",
+            "stage_order": [
+                {
+                    "stage": 0,
+                    "name": "npu_segments",
+                    "backend": "NPU_ENN",
+                    "sections": [f"NPU{i}" for i in range(len(segment_records))],
+                    "executable": has_ennc,
+                },
+                {
+                    "stage": 1,
+                    "name": "llm_core",
+                    "backend": "GPU_VULKAN" if target_info.get("gpu_available") else "CPU_NEON",
+                    "section": "CORE",
+                    "executable": True,
+                },
+            ],
+            "npu_segments": [
+                {
+                    "section": f"NPU{i}",
+                    "name": seg["name"],
+                    "filename": seg["filename"],
+                    "magic": seg["magic"],
+                    "kind": seg["kind"],
+                    "bytes": seg["bytes"],
+                    "sha256": seg["sha256"],
+                }
+                for i, seg in enumerate(segment_records)
+            ],
+            "gpu_llm_core": {
+                "architecture": model_info.get("architecture"),
+                "layers": model_info.get("layers"),
+                "dim": model_info.get("dim"),
+                "vocab_size": model_info.get("vocab_size"),
+                "quant_body": quant_info.get("body"),
+                "quant_lm_head": quant_info.get("lm_head"),
+                "target": target_info.get("target"),
+                "gpu": target_info.get("gpu"),
+                "gpu_available": bool(target_info.get("gpu_available", False)),
+                "core_sha256": core_sha256,
+                "core_bytes": core_sec.length,
+            },
+            "llm_npu_codegen": "BLOCKED",
+            "llm_npu_codegen_reason": (
+                "BLK-05: arbitrary transformer matmul/attention NPU codegen requires closed "
+                "nncontainer-gen (NCP v26)."
+            ),
+        }
+        manifest["hybrid_pipeline"] = hybrid_pipeline
+
+        sections = [Section("TOK", tok_bytes), Section("PLAN", plan_blob)]
+        sections.extend(Section(f"NPU{i}", blob) for i, blob in enumerate(segment_blobs))
+        sections.append(
+            Section("CORE", path=core_tmp, byte_length=core_sec.length, crc32=core_crc)
+        )
+
+        log(f"writing hybrid bundle {out}")
+        write_info = write_container(out, manifest, sections)
+    finally:
+        core_tmp.unlink(missing_ok=True)
+
+    info = read_container(out, verify=verify)
+    if verify:
+        if not info.verified:
+            raise CompileError(f"container verification failed: {info.problems}")
+        if info.section("CORE") is None:
+            raise CompileError("hybrid bundle has no CORE section")
+        if info.read_section("TOK")[:4] != b"ETOK":
+            raise CompileError("hybrid bundle TOK section has no ETOK magic")
+
+    return {
+        "ok": True,
+        "path": str(out),
+        "bytes": write_info["bytes"],
+        "sha256": write_info["sha256"],
+        "file_sha256": write_info["file_sha256"],
+        "verified": info.verified,
+        "sections": [s.name for s in info.sections],
+        "npu_status": npu_status,
+        "npu_segments": hybrid_pipeline["npu_segments"],
+        "hybrid_pipeline": hybrid_pipeline,
+        "manifest": info.manifest,
+    }
 
 
 def inspect(path: str | Path) -> dict[str, object]:

@@ -231,6 +231,8 @@ def read_container(path: str | Path, verify: bool = True) -> ContainerInfo:
         raise ContainerError(f"{path}: too small to be an .exyllm container")
     with path.open("rb") as f:
         raw_header = f.read(HEADER_SIZE)
+        if len(raw_header) != HEADER_SIZE:
+            raise ContainerError(f"{path}: truncated header")
         magic, version, flags, manifest_len, section_count, payload_offset, _r0, _r1, _r2 = HEADER.unpack(raw_header)
         if magic != MAGIC:
             raise ContainerError(f"{path}: bad magic {magic!r} (expected {MAGIC!r})")
@@ -244,10 +246,14 @@ def read_container(path: str | Path, verify: bool = True) -> ContainerInfo:
         if payload_offset < table_end or payload_offset > size - DIGEST_SIZE:
             raise ContainerError(f"{path}: invalid payload offset {payload_offset}")
         manifest_raw = f.read(manifest_len)
+        if len(manifest_raw) != manifest_len:
+            raise ContainerError(f"{path}: truncated manifest")
         try:
-            manifest = json.loads(manifest_raw)
-        except json.JSONDecodeError as exc:
+            manifest = json.loads(manifest_raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError, ValueError) as exc:
             raise ContainerError(f"{path}: manifest is not valid JSON: {exc}") from exc
+        if not isinstance(manifest, dict):
+            raise ContainerError(f"{path}: manifest JSON must be an object, got {type(manifest).__name__}")
         sections: list[SectionInfo] = []
         for _ in range(section_count):
             raw = f.read(SECTION_SIZE)
@@ -260,6 +266,8 @@ def read_container(path: str | Path, verify: bool = True) -> ContainerInfo:
             sections.append(SectionInfo(name, off, length, crc))
         f.seek(size - DIGEST_SIZE)
         digest = f.read(DIGEST_SIZE)
+        if len(digest) != DIGEST_SIZE:
+            raise ContainerError(f"{path}: truncated trailing digest")
 
     info = ContainerInfo(
         path=path,

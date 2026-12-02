@@ -206,9 +206,10 @@ def find_cli() -> Path | None:
     return None
 
 
-def cpp_token_ids(cli: Path, model: Path, ids: str, count: int) -> list[int]:
+def cpp_token_ids(cli: Path, model: Path, ids: str, count: int, extra: list[str] | None = None) -> list[int]:
     proc = subprocess.run(
-        [str(cli), "llm", str(model), "--token-ids", ids, str(count), "--backend", "cpu", "--json"],
+        [str(cli), "llm", str(model), "--token-ids", ids, str(count), "--backend", "cpu", "--json",
+         *(extra or [])],
         capture_output=True,
         text=True,
         timeout=120,
@@ -504,6 +505,45 @@ class CompilerTest(unittest.TestCase):
         self.assertEqual(manifest_entry["counts"], plan["counts"])
         self.assertFalse(manifest_entry["executable"])
         self.assertEqual(manifest_entry["plan"], str(plan_path))
+
+    def test_cli_q8_kv_and_mmap_advice_keep_the_tokens(self) -> None:
+        gguf = build_tiny_gguf(self.tmp / "tiny_kv.gguf", self.source, q4=True)
+        out = self.tmp / "tiny_kv.exyllm"
+        compile_model(gguf, out, quant="q4_0")
+        cli = find_cli()
+        if cli is None:
+            self.skipTest("exynova_cli host binary not built; run the CMake host build")
+        base = cpp_token_ids(cli, out, "1,5,9", 4)
+        variants = [
+            ["--kv-q8"],
+            ["--mmap-advice", "normal"],
+            ["--mmap-advice", "sequential"],
+            ["--kv-q8", "--mmap-advice", "sequential"],
+        ]
+        for extra in variants:
+            self.assertEqual(cpp_token_ids(cli, out, "1,5,9", 4, extra=extra), base, msg=" ".join(extra))
+        proc = subprocess.run(
+            [str(cli), "llm", str(out), "--token-ids", "1,5,9", "4", "--backend", "cpu",
+             "--kv-q8", "--mmap-advice", "sequential", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        payload = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["kv_cache_quant"], "Q8_0")
+        self.assertEqual(payload["mmap_advice"], "sequential")
+        self.assertGreater(payload["kv_cache_bytes"], 0)
+
+    def test_manifest_records_the_file_backed_core_emitter(self) -> None:
+        out = self.tmp / "tiny_file_backed.exyllm"
+        result = compile_model(self.source, out, quant="q4_0")
+        emitter = result.manifest["core_emitter"]
+        self.assertTrue(emitter["file_backed"])
+        self.assertEqual(emitter["section_source"], "path")
+        info = read_container(out)
+        self.assertTrue(info.manifest["core_emitter"]["file_backed"])
+        self.assertIsNotNone(info.section("CORE"))
 
     def test_streaming_core_matches_buffered_and_cleans_temp(self) -> None:
         hf = load_hf(self.source)

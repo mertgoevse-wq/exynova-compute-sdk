@@ -1,0 +1,256 @@
+"""Tests for clean-room NCP v26 emission, GGUF v3 export roundtrip, and reproducible builds."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+import numpy as np
+
+from compiler.exynova_compile.cli import main as cli_main
+from compiler.exynova_compile.container import read_container
+from compiler.exynova_compile.core_reader import read_core
+from compiler.exynova_compile.gguf_export import export_exyllm_to_gguf
+from compiler.exynova_compile.ncp_v26 import (
+    ISA_STATUS,
+    NCP_HDR_SIZE,
+    NCP_HDR_VERSION,
+    build_ncp_v26_binary,
+    emit_ncp_v26_package,
+    wrap_ncp_v26_in_ennc,
+)
+from compiler.exynova_compile.npu_tflite import inspect_npu_bundle_segment
+from compiler.exynova_compile.pipeline import compile_model
+from compiler.exynova_compile.quant import QuantPolicy
+from compiler.exynova_compile.spec import build_graph
+from compiler.exynova_compile.frontends.hf import load_hf
+from inference.gguf.gguf_parser import parse_gguf_file
+from tests.test_compiler_compile import build_tiny_hf
+from tools.nnc_inspect import parse_ncp_header, parse_nnc
+
+
+def _cosine(a: np.ndarray, b: np.ndarray) -> float:
+    fa = a.astype(np.float64).ravel()
+    fb = b.astype(np.float64).ravel()
+    denom = float(np.linalg.norm(fa) * np.linalg.norm(fb))
+    if denom == 0.0:
+        return 1.0 if np.allclose(fa, fb) else 0.0
+    return float(np.dot(fa, fb) / denom)
+
+
+class NcpV26AndGgufExportTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.tmp = Path(tempfile.mkdtemp(prefix="exynova_ncp_gguf_test_"))
+        cls.hf_dir = build_tiny_hf(cls.tmp / "tiny_hf")
+        cls.v4_q4 = cls.tmp / "tiny_q4.exyllm"
+        cls.v4_q8 = cls.tmp / "tiny_q8.exyllm"
+        cls.v4_f32 = cls.tmp / "tiny_f32.exyllm"
+        compile_model(cls.hf_dir, cls.v4_q4, quant="q4_0", target="sm-a566b")
+        compile_model(cls.hf_dir, cls.v4_q8, quant="q8_0", target="sm-a566b")
+        compile_model(cls.hf_dir, cls.v4_f32, quant="f32", target="sm-a566b")
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_ncp_v26_binary_and_ennc_wrapper_parse_with_nnc_inspect(self) -> None:
+        hf = load_hf(self.hf_dir)
+        graph = build_graph(hf.spec, QuantPolicy.parse("q4_0"))
+        ncp_bytes, ncp_meta = build_ncp_v26_binary(graph, model_name="tiny_npu")
+
+        self.assertGreater(len(ncp_bytes), NCP_HDR_SIZE)
+        self.assertEqual(ncp_meta["hdr_version"], NCP_HDR_VERSION)
+        self.assertEqual(ncp_meta["hdr_size"], NCP_HDR_SIZE)
+        self.assertIs(ncp_meta["isa_verified"], False)
+        self.assertEqual(ncp_meta["isa_status"], ISA_STATUS)
+
+        parsed_hdr = parse_ncp_header(ncp_bytes, 0, len(ncp_bytes))
+        self.assertIsNotNone(parsed_hdr)
+        assert parsed_hdr is not None
+        self.assertEqual(parsed_hdr["hdr_version"], 26)
+        self.assertEqual(parsed_hdr["hdr_size"], 0xC8)
+        self.assertEqual(parsed_hdr["magic1"], "0x0c0ffee0")
+        self.assertEqual(parsed_hdr["magic2"], "0xc0dec0de")
+        self.assertTrue(parsed_hdr["magic2_valid"])
+        self.assertGreater(parsed_hdr["address_vector_cnt"], 0)
+        self.assertGreater(parsed_hdr["memory_vector_cnt"], 0)
+        self.assertGreater(parsed_hdr["group_vector_cnt"], 0)
+        self.assertGreater(parsed_hdr["thread_vector_cnt"], 0)
+        self.assertGreater(parsed_hdr["io_vector_cnt"], 0)
+        self.assertGreater(parsed_hdr["llc_vector_cnt"], 0)
+
+        nnc_path = self.tmp / "wrapped.nnc"
+        ennc_bytes = wrap_ncp_v26_in_ennc(
+            ncp_bytes,
+            model_name="tiny_npu",
+            input_shapes=ncp_meta["input_shapes"],
+            output_shapes=ncp_meta["output_shapes"],
+            out_path=nnc_path,
+        )
+        self.assertEqual(ennc_bytes[4:8], b"ENNC")
+        seg = inspect_npu_bundle_segment(nnc_path)
+        self.assertEqual(seg["magic"], "ENNC")
+
+        nnc_info = parse_nnc(nnc_path)
+        self.assertEqual(nnc_info["magic"], "ENNC")
+        self.assertEqual(nnc_info["schema_version"], 211)
+        self.assertEqual(len(nnc_info["ncp_sections"]), 1)
+        sec = nnc_info["ncp_sections"][0]
+        self.assertEqual(sec["hdr_version"], 26)
+        self.assertTrue(sec["magic2_valid"])
+        self.assertEqual(sec["model_name"], "tiny_npu")
+        self.assertEqual(nnc_info["compiler_metadata"]["SOC_TYPE"], "S5E8855")
+        self.assertEqual(str(nnc_info["compiler_metadata"]["NCP_VERSION"]), "26")
+        self.assertIs(nnc_info["compiler_metadata"]["ISA_VERIFIED"], False)
+        self.assertEqual(nnc_info["compiler_metadata"]["ISA_STATUS"], ISA_STATUS)
+
+    def test_emit_ncp_v26_package_and_cli_ncp_emit(self) -> None:
+        out_nnc = self.tmp / "cli_out.nnc"
+        out_ncp = self.tmp / "cli_out.ncp"
+        stdout_buf = io.StringIO()
+        with redirect_stdout(stdout_buf):
+            rc = cli_main(
+                [
+                    "ncp-emit",
+                    str(self.v4_q4),
+                    "-o",
+                    str(out_nnc),
+                    "--ncp-out",
+                    str(out_ncp),
+                    "--json",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        payload = json.loads(stdout_buf.getvalue())
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["hdr_version"], 26)
+        self.assertTrue(payload["magic2_valid"])
+        self.assertIs(payload["isa_verified"], False)
+        self.assertEqual(payload["isa_status"], ISA_STATUS)
+        self.assertTrue(out_nnc.is_file())
+        self.assertTrue(out_ncp.is_file())
+
+        nnc_info = parse_nnc(out_nnc)
+        self.assertEqual(len(nnc_info["ncp_sections"]), 1)
+        self.assertEqual(nnc_info["ncp_sections"][0]["hdr_version"], 26)
+        self.assertTrue(nnc_info["ncp_sections"][0]["magic2_valid"])
+
+        raw_hdr = parse_ncp_header(out_ncp.read_bytes(), 0, out_ncp.stat().st_size)
+        self.assertIsNotNone(raw_hdr)
+        assert raw_hdr is not None
+        self.assertEqual(raw_hdr["hdr_version"], 26)
+        self.assertTrue(raw_hdr["magic2_valid"])
+
+        # Direct Python API from HF directory as well
+        hf_nnc = self.tmp / "hf_out.nnc"
+        pkg = emit_ncp_v26_package(self.hf_dir, hf_nnc)
+        self.assertIs(pkg["isa_verified"], False)
+        self.assertEqual(parse_nnc(hf_nnc)["ncp_sections"][0]["hdr_version"], 26)
+
+    def _assert_gguf_roundtrip(self, v4_path: Path, quant: str, *, min_cos: float, max_diff: float) -> None:
+        gguf_path = self.tmp / f"exported_{quant}.gguf"
+        recompiled_path = self.tmp / f"recompiled_{quant}.exyllm"
+
+        exp_info = export_exyllm_to_gguf(v4_path, gguf_path)
+        self.assertTrue(exp_info["ok"])
+        self.assertEqual(exp_info["version"], 3)
+        self.assertTrue(gguf_path.is_file())
+
+        meta = parse_gguf_file(gguf_path)
+        self.assertEqual(meta.version, 3)
+        self.assertEqual(meta.alignment, 32)
+        self.assertIsNotNone(meta.data_offset)
+        assert meta.data_offset is not None
+        self.assertEqual(meta.data_offset % 32, 0)
+        for t in meta.tensors:
+            self.assertEqual(t.offset % 32, 0)
+
+        res = compile_model(gguf_path, recompiled_path, quant=quant, target="sm-a566b")
+        self.assertTrue(res.info.verified, msg=str(res.info.problems))
+
+        orig_core = read_core(read_container(v4_path).read_section("CORE"))
+        rt_core = read_core(read_container(recompiled_path).read_section("CORE"))
+
+        self.assertEqual(orig_core.config.vocab_size, rt_core.config.vocab_size)
+        self.assertEqual(orig_core.config.dim, rt_core.config.dim)
+        self.assertEqual(orig_core.config.hidden_dim, rt_core.config.hidden_dim)
+        self.assertEqual(orig_core.config.n_layers, rt_core.config.n_layers)
+        self.assertEqual(orig_core.config.n_heads, rt_core.config.n_heads)
+        self.assertEqual(orig_core.config.n_kv_heads, rt_core.config.n_kv_heads)
+        self.assertEqual(orig_core.config.bos_id, rt_core.config.bos_id)
+        self.assertEqual(orig_core.config.eos_id, rt_core.config.eos_id)
+
+        self.assertEqual(orig_core.embedding.shape, rt_core.embedding.shape)
+        self.assertGreater(_cosine(orig_core.embedding, rt_core.embedding), min_cos)
+        self.assertLess(float(np.max(np.abs(orig_core.embedding - rt_core.embedding))), max_diff)
+
+        assert orig_core.final_norm is not None and rt_core.final_norm is not None
+        np.testing.assert_allclose(orig_core.final_norm, rt_core.final_norm, rtol=1e-5, atol=1e-5)
+
+        assert orig_core.lm_head is not None and rt_core.lm_head is not None
+        self.assertEqual(orig_core.lm_head.shape, rt_core.lm_head.shape)
+        self.assertGreater(_cosine(orig_core.lm_head, rt_core.lm_head), min_cos)
+
+        for l_orig, l_rt in zip(orig_core.layers, rt_core.layers):
+            for attr in ("wq", "wk", "wv", "wo", "w1", "w2", "w3"):
+                a = getattr(l_orig, attr)
+                b = getattr(l_rt, attr)
+                self.assertEqual(a.shape, b.shape)
+                self.assertGreater(_cosine(a, b), min_cos, msg=f"{quant} {attr}")
+                self.assertLess(float(np.max(np.abs(a - b))), max_diff, msg=f"{quant} {attr}")
+
+    def test_gguf_export_roundtrip_f32_q8_0_q4_0_and_cli(self) -> None:
+        self._assert_gguf_roundtrip(self.v4_f32, "f32", min_cos=0.999999, max_diff=1e-5)
+        self._assert_gguf_roundtrip(self.v4_q8, "q8_0", min_cos=0.9995, max_diff=0.01)
+        self._assert_gguf_roundtrip(self.v4_q4, "q4_0", min_cos=0.99, max_diff=0.05)
+
+        cli_gguf = self.tmp / "cli_exported.gguf"
+        stdout_buf = io.StringIO()
+        with redirect_stdout(stdout_buf):
+            rc = cli_main(["export-gguf", str(self.v4_q4), "-o", str(cli_gguf), "--json"])
+        self.assertEqual(rc, 0)
+        payload = json.loads(stdout_buf.getvalue())
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["version"], 3)
+        self.assertTrue(cli_gguf.is_file())
+
+    def test_source_date_epoch_reproducible_builds_across_different_dirs(self) -> None:
+        dir_a = self.tmp / "repro_dir_alpha"
+        dir_b = self.tmp / "repro_dir_beta"
+        src_a = build_tiny_hf(dir_a / "model_src", seed=42)
+        src_b = build_tiny_hf(dir_b / "model_src", seed=42)
+        out_a = dir_a / "pkg_a.exyllm"
+        out_b = dir_b / "pkg_b.exyllm"
+        plan_a = dir_a / "npu_plan.json"
+        plan_b = dir_b / "npu_plan.json"
+
+        old = os.environ.get("SOURCE_DATE_EPOCH")
+        os.environ["SOURCE_DATE_EPOCH"] = "1700000000"
+        try:
+            ra = compile_model(src_a, out_a, quant="q4_0", npu_plan=plan_a)
+            rb = compile_model(src_b, out_b, quant="q4_0", npu_plan=plan_b)
+        finally:
+            if old is None:
+                os.environ.pop("SOURCE_DATE_EPOCH", None)
+            else:
+                os.environ["SOURCE_DATE_EPOCH"] = old
+
+        self.assertEqual(ra.manifest["created_utc"], rb.manifest["created_utc"])
+        self.assertEqual(ra.manifest["source"]["path"], "model_src")
+        self.assertEqual(rb.manifest["source"]["path"], "model_src")
+        self.assertEqual(ra.manifest["npu_lowering"]["plan"], "npu_plan.json")
+        self.assertEqual(rb.manifest["npu_lowering"]["plan"], "npu_plan.json")
+        self.assertEqual(ra.stats["sha256"], rb.stats["sha256"])
+        self.assertEqual(ra.stats["file_sha256"], rb.stats["file_sha256"])
+        self.assertEqual(out_a.read_bytes(), out_b.read_bytes())
+
+
+if __name__ == "__main__":
+    unittest.main()
