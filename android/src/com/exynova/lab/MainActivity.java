@@ -3571,7 +3571,13 @@ public class MainActivity extends Activity {
                 double gpuMs = o.optDouble("gpu_ms", 0.0);
                 double npuMs = o.optDouble("npu_ms", 0.0);
                 double gain = o.optDouble("concurrency_gain_x", 1.0);
-                double tps = o.optDouble("tok_per_sec", o.optDouble("ops_per_sec", 0.0));
+                // Keep the units honest: only LLM modes report tok/s; the NPU row
+                // measures a separate NNC workload and reports ops/s.
+                double tokPerSec = o.optDouble("tok_per_sec", 0.0);
+                double opsPerSec = o.optDouble("ops_per_sec", 0.0);
+                String rateLabel = tokPerSec > 0.0
+                        ? String.format(Locale.US, " [%.1f tok/s]", tokPerSec)
+                        : (opsPerSec > 0.0 ? String.format(Locale.US, " [%.1f ops/s]", opsPerSec) : "");
                 // active_units is a JSON array; optString() would print ["NPU"] and
                 // the label wrapped it again as [["NPU"]]. Show the measured wall time
                 // for modes without a token rate instead.
@@ -3583,8 +3589,7 @@ public class MainActivity extends Activity {
                                 wallMs, gain, cpuMs, gpuMs, npuMs)
                         : ("ERR: " + o.optString("error", "fail"));
                 addMetricBar(card.rowsContainer,
-                        name + (tps > 0.0 ? String.format(Locale.US, " [%.1f/s]", tps)
-                                : String.format(Locale.US, " [%.1f ms]", wall)),
+                        name + (rateLabel.isEmpty() ? String.format(Locale.US, " [%.1f ms]", wall) : rateLabel),
                         wallMs / maxWall, valStr, ok ? col : C_RED);
             }
         }

@@ -21,7 +21,7 @@ from typing import Any, Iterable, Sequence
 
 import numpy as np
 
-from compiler.exynova_compile.onnx_bridge import OnnxModel, OnnxNode
+from compiler.exynova_compile.onnx_bridge import Initializer, OnnxModel, OnnxNode
 
 
 class OnnxExecError(RuntimeError):
@@ -126,7 +126,16 @@ def _conv(node: OnnxNode, inputs: Sequence[Any], env: dict[str, np.ndarray]) -> 
                     out[:, g * per_group + mi, oy, ox] = np.sum(patch * wm, axis=(1, 2, 3))
     if b is not None:
         out += b.reshape(1, -1, 1, 1)
-    return out
+    return out.astype(x.dtype, copy=False)
+
+
+def _softmax_node(node: OnnxNode, inputs: Sequence[Any], env: dict[str, Any]) -> np.ndarray:
+    x = _as_array(inputs[0], "Softmax")
+    axis = node.attrs.get("axis")
+    if not isinstance(axis, int):
+        # ONNX < 13 defaults to axis 1; 13+ defaults to the last axis.
+        axis = -1 if int(env.get("@opset", 13)) >= 13 else 1
+    return _softmax(x, axis)
 
 
 def _pool(node: OnnxNode, x: np.ndarray, mode: str) -> np.ndarray:
@@ -146,22 +155,29 @@ def _pool(node: OnnxNode, x: np.ndarray, mode: str) -> np.ndarray:
     fill = -np.inf if mode == "max" else 0.0
     padded = np.pad(x, ((0, 0), (0, 0), (pads[0], pads[2]), (pads[1], pads[3])),
                     mode="constant", constant_values=fill)
+    # AveragePool excludes padded cells by default (count_include_pad=0); a
+    # mask makes that explicit instead of dividing by the full kernel area.
+    mask = np.pad(np.ones((n, c, h, w), dtype=np.float64),
+                  ((0, 0), (0, 0), (pads[0], pads[2]), (pads[1], pads[3])),
+                  mode="constant", constant_values=0.0)
     out = np.zeros((n, c, out_h, out_w), dtype=np.float64)
-    counts = np.zeros((out_h, out_w), dtype=np.float64)
     for oy in range(out_h):
         for ox in range(out_w):
-            patch = padded[
-                :, :,
-                oy * stride[0]: oy * stride[0] + dilation[0] * (kernel[0] - 1) + 1: dilation[0],
-                ox * stride[1]: ox * stride[1] + dilation[1] * (kernel[1] - 1) + 1: dilation[1],
-            ]
+            sl = (
+                slice(None), slice(None),
+                slice(oy * stride[0], oy * stride[0] + dilation[0] * (kernel[0] - 1) + 1, dilation[0]),
+                slice(ox * stride[1], ox * stride[1] + dilation[1] * (kernel[1] - 1) + 1, dilation[1]),
+            )
+            patch = padded[sl]
             if mode == "max":
                 out[:, :, oy, ox] = np.max(patch, axis=(2, 3))
             else:
-                out[:, :, oy, ox] = np.sum(patch, axis=(2, 3))
-                counts[oy, ox] = patch.shape[2] * patch.shape[3]
-    if mode == "avg":
-        out /= np.maximum(counts.reshape(1, 1, out_h, out_w), 1.0)
+                total = np.sum(patch, axis=(2, 3))
+                if node.attr_int("count_include_pad", 0):
+                    denom = float(patch.shape[2] * patch.shape[3])
+                else:
+                    denom = np.sum(mask[sl], axis=(2, 3))
+                out[:, :, oy, ox] = total / np.maximum(denom, 1.0)
     return out
 
 
@@ -227,12 +243,21 @@ def _unsqueeze(node: OnnxNode, inputs: Sequence[Any]) -> np.ndarray:
 
 def _constant(node: OnnxNode, _inputs: Sequence[Any]) -> np.ndarray:
     value = node.attrs.get("value")
+    if isinstance(value, Initializer):
+        decoded = value.values()
+        if decoded is None:
+            raise OnnxExecError(f"Constant at node {node.index} has an undecodable tensor")
+        return np.asarray(decoded)
     if isinstance(value, np.ndarray):
         return value
     if isinstance(value, (list, tuple)):
         return np.asarray(value)
     if isinstance(value, (int, float)):
         return np.asarray(value)
+    for key in ("value_float", "value_int", "value_floats", "value_ints"):
+        scalar = node.attrs.get(key)
+        if isinstance(scalar, (int, float, list, tuple)):
+            return np.asarray(scalar)
     raise OnnxExecError(f"Constant at node {node.index} has no usable value attribute")
 
 
@@ -259,12 +284,15 @@ _OPS = {
                                          n.attr_float("alpha", 0.01) * _as_array(i[0], "LeakyRelu")),
     "Sigmoid": lambda n, i, e: 1.0 / (1.0 + np.exp(-_as_array(i[0], "Sigmoid"))),
     "Tanh": lambda n, i, e: np.tanh(_as_array(i[0], "Tanh")),
-    "Softmax": lambda n, i, e: _softmax(_as_array(i[0], "Softmax"), n.attr_int("axis", -1)),
+    "Softmax": lambda n, i, e: _softmax_node(n, i, e),
     "Clip": lambda n, i, e: _clip(n, i),
     "Reshape": lambda n, i, e: _reshape(n, i),
     "Flatten": lambda n, i, e: np.reshape(
         _as_array(i[0], "Flatten"),
-        (int(np.prod(_as_array(i[0], "Flatten").shape[:n.attr_int("axis", 1)])),
+        (int(np.prod(_as_array(i[0], "Flatten").shape[:(
+            n.attr_int("axis", 1) if n.attr_int("axis", 1) >= 0
+            else n.attr_int("axis", 1) + _as_array(i[0], "Flatten").ndim
+        )])),
          -1),
     ),
     "Identity": lambda n, i, e: _as_array(i[0], "Identity"),
@@ -307,7 +335,8 @@ def execute_onnx(
         detail = ", ".join(f"#{i} {op}" for i, op in missing[:6])
         raise OnnxExecError(f"unsupported op(s): {detail}")
 
-    env: dict[str, np.ndarray] = {}
+    env: dict[str, Any] = {}
+    env["@opset"] = int(model.opset.get("", max(model.opset.values(), default=13)))
     for name, init in model.initializers.items():
         values = init.values()
         if values is None:

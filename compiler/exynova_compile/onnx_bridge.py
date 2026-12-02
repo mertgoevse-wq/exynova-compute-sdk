@@ -1344,6 +1344,16 @@ def _classify(node: OnnxNode, shapes: list[Shape | None], flops: int, dtype: str
     return "CPU", "CPU_NEON", f"no GPU kernel for {op}; NPU rejected: {reason_suffix}"
 
 
+# Op subset implemented by compiler/exynova_compile/onnx_exec.py. Kept here so a
+# plan never claims host executability for a graph the reference cannot run.
+HOST_EXECUTOR_OPS = frozenset({
+    "MatMul", "Gemm", "Add", "Sub", "Mul", "Div", "Relu", "LeakyRelu",
+    "Sigmoid", "Tanh", "Softmax", "Clip", "Reshape", "Flatten", "Identity",
+    "Transpose", "Concat", "Squeeze", "Unsqueeze", "Cast", "Conv", "MaxPool",
+    "AveragePool", "GlobalAveragePool", "Constant",
+})
+
+
 def build_plan(model: OnnxModel) -> dict[str, Any]:
     """Build the deterministic ``.exynn`` plan dictionary."""
     _, node_shapes, node_flops = infer_shapes(model)
@@ -1382,7 +1392,7 @@ def build_plan(model: OnnxModel) -> dict[str, Any]:
                 "runtime_backend": runtime,
                 # A kernel exists for this op, but no ONNX graph executor is wired
                 # into the runtime yet. Do not claim it runs.
-                "kernel_available": True,
+                "kernel_available": node.op_type in NPU_OPS or node.op_type in GPU_OPS,
                 "runnable_today": False,
                 "reason_execution": "structural plan only: no ONNX graph executor is wired into the runtime in this build",
                 "flops": flops,
@@ -1467,7 +1477,8 @@ def build_plan(model: OnnxModel) -> dict[str, Any]:
             # through compiler/exynova_compile/onnx_exec.py, never silently.
             "gpu_executable": False,
             "cpu_executable": False,
-            "host_reference_executable": True,
+            "host_reference_executable": all(n.op_type in HOST_EXECUTOR_OPS for n in model.nodes),
+            "host_unsupported_ops": sorted({n.op_type for n in model.nodes if n.op_type not in HOST_EXECUTOR_OPS}),
             "executor": "none",
             "executor_reason": "no ONNX graph executor in runtime/sdk/android; use tools/exynova_onnx.py exec for host reference output",
             "blocker": "BLK-05",

@@ -98,6 +98,55 @@ class OnnxExecTest(unittest.TestCase):
             execute_onnx(model, {"x": np.asarray([1.0, 2.0], dtype=np.float32)})
         self.assertIn("Einsum", str(ctx.exception))
 
+    def test_average_pool_excludes_padding_by_default(self) -> None:
+        raw = encode_model(
+            "avgpool",
+            [encode_node("AveragePool", ["x"], ["y"], attrs=None)],
+            [],
+            [encode_value_info("x", [1, 1, 2, 2])],
+            [encode_value_info("y", [1, 1, 3, 3])],
+        )
+        model = read_onnx(raw)
+        model.nodes[0].attrs["kernel_shape"] = [2, 2]
+        model.nodes[0].attrs["pads"] = [1, 1, 1, 1]
+        out = execute_onnx(model, {"x": np.ones((1, 1, 2, 2), dtype=np.float32)})
+        # Padding is excluded from the count, so every window averages to 1.0.
+        np.testing.assert_allclose(out["y"], np.ones((1, 1, 3, 3)), atol=1e-6)
+        model.nodes[0].attrs["count_include_pad"] = 1
+        padded = execute_onnx(model, {"x": np.ones((1, 1, 2, 2), dtype=np.float32)})
+        self.assertAlmostEqual(float(padded["y"][0, 0, 0, 0]), 0.25, places=6)
+
+    def test_softmax_default_axis_follows_opset(self) -> None:
+        raw = encode_model(
+            "softmax_opset",
+            [encode_node("Softmax", ["x"], ["y"], attrs=None)],
+            [],
+            [encode_value_info("x", [2, 2])],
+            [encode_value_info("y", [2, 2])],
+        )
+        model = read_onnx(raw)
+        # opset 12 default axis is 1 (per row); 13+ default is the last axis.
+        model.opset = {"": 12}
+        out = execute_onnx(model, {"x": np.asarray([[0.0, 0.0], [10.0, 0.0]], dtype=np.float32)})
+        np.testing.assert_allclose(out["y"][0], [0.5, 0.5], atol=1e-6)
+        self.assertGreater(float(out["y"][1, 0]), 0.99)
+        model.opset = {"": 13}
+        out13 = execute_onnx(model, {"x": np.asarray([[0.0, 0.0], [10.0, 0.0]], dtype=np.float32)})
+        np.testing.assert_allclose(out13["y"][:, 0], [0.5, 0.99995], atol=1e-3)
+
+    def test_constant_node_accepts_decoded_initializer(self) -> None:
+        raw = encode_model(
+            "const",
+            [encode_node("Constant", [], ["c"], attrs=None), encode_node("Identity", ["c"], ["y"])],
+            [encode_tensor("w", np.asarray([2.0, 3.0], dtype=np.float32))],
+            [],
+            [encode_value_info("y", [2])],
+        )
+        model = read_onnx(raw)
+        model.nodes[0].attrs["value"] = model.initializers["w"]
+        out = execute_onnx(model, {})
+        np.testing.assert_allclose(out["y"], np.asarray([2.0, 3.0]), atol=1e-6)
+
     def test_missing_feed_is_rejected(self) -> None:
         raw = encode_model(
             "id",
