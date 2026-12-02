@@ -43,3 +43,4 @@ harness/rust/target/
 .exynova/memory/
 .exynova/training/
 .exynova/studio/
+tmp_*.py

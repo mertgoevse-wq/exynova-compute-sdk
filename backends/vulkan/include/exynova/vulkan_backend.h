@@ -150,6 +150,10 @@ public:
     // host round-trips are what make a single-op-at-a-time GPU slower than the
     // CPU on a phone, so this is the path that actually uses the GPU.
     bool graph_supported();
+    // Identifies the plan whose weights are cached on the device. When the id
+    // changes (another model in the same process), all device buffers are
+    // dropped so stale weights cannot be reused.
+    void graph_note_plan(const std::string& plan_id);
     bool graph_begin(std::string* err = nullptr);
     // Tiled general conv: one invocation owns four consecutive pixels of one
     // output row, so each weight load feeds four accumulators.

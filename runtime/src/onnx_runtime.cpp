@@ -37,7 +37,6 @@
 #include <mutex>
 #include <thread>
 #include <unordered_map>
-#include <unordered_set>
 
 #if defined(__ARM_NEON)
 #include <arm_neon.h>
@@ -1089,9 +1088,14 @@ bool run_slice(const Plan& plan, const float* input, uint32_t slice, Mode mode,
     // A device-resident graph records many kernels into one command buffer and
     // submits once. Per-dispatch submit latency is ~1-4 ms on the A56, so this
     // is the difference between the GPU losing and winning against the CPU.
+    if (gpu_ok) {
+        // A different plan may reuse the address of an old weight tensor. Tell
+        // the backend which plan it is about to run so cached constants from a
+        // previous model can never be mistaken for the new ones.
+        gpu().backend.graph_note_plan(plan.source_sha256());
+    }
     bool graph_ok = gpu_ok && gpu().backend.graph_supported();
     bool graph_open = false;
-    std::vector<const void*> graph_written;
     // A failed readback leaves the recorded outputs on the device. Continuing
     // would compute the rest of the graph from stale host tensors, which is a
     // silent wrong answer, so a graph_end failure aborts the run instead.
@@ -1111,7 +1115,6 @@ bool run_slice(const Plan& plan, const float* input, uint32_t slice, Mode mode,
             return;
         }
         if (stats) stats->gpu_ms += ms_since(flush_start);
-        graph_written.clear();
     };
     auto graph_open_ok = [&]() -> bool {
         if (graph_open) return true;
@@ -1122,7 +1125,6 @@ bool run_slice(const Plan& plan, const float* input, uint32_t slice, Mode mode,
             return false;
         }
         graph_open = true;
-        graph_written.clear();
         return true;
     };
 
@@ -1210,7 +1212,6 @@ bool run_slice(const Plan& plan, const float* input, uint32_t slice, Mode mode,
             if (recorded) {
                 handled = true;
                 used_gpu = true;
-                graph_written.push_back(out->out);
             } else if (attempted) {
                 if (std::getenv("EXYNOVA_ONNX_TRACE") != nullptr) {
                     std::fprintf(stderr, "graph node %zu op=%d failed: %s\n", ni, node.op,

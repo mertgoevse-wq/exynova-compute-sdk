@@ -207,6 +207,7 @@ bool VulkanComputeBackend::conv2d_nchw(const float*, const float*, const float*,
 }
 
 bool VulkanComputeBackend::graph_supported() { return false; }
+void VulkanComputeBackend::graph_note_plan(const std::string&) {}
 bool VulkanComputeBackend::graph_begin(std::string* err) {
     set_error(err, "VulkanComputeBackend is only supported on Android");
     return false;
@@ -331,6 +332,18 @@ struct GpuBuffer {
     VkDeviceSize   size     = 0;
     bool           coherent = true;
     void*          mapped   = nullptr;
+};
+
+struct ScopeTimer {
+    std::chrono::steady_clock::time_point start;
+    double* sink;
+    ~ScopeTimer() {
+        if (sink) {
+            *sink += std::chrono::duration<double, std::milli>(
+                         std::chrono::steady_clock::now() - start)
+                         .count();
+        }
+    }
 };
 
 struct BufferBinding {
@@ -581,6 +594,7 @@ struct VulkanComputeBackend::Impl {
     // 161 ms GPU run (only 84 ms of it was actual submission). Sizes repeat
     // exactly between inferences, so a best-fit spare removes that cost.
     std::vector<GpuBuffer> graph_spare;
+    std::string graph_plan_tag;
     bool graph_active = false;
     bool graph_need_barrier = false;
     double graph_last_ms = 0.0;
@@ -606,12 +620,14 @@ struct VulkanComputeBackend::Impl {
     }
 
     void keep_spare(GpuBuffer buf) {
-        if (buf.buffer != VK_NULL_HANDLE) graph_spare.push_back(buf);
-    }
-
-    void graph_flush_entry(GraphEntry& e) {
-        if (!e.buf.mapped || !e.buf.coherent) return;
-        // coherent host-visible memory: nothing to flush
+        if (buf.buffer == VK_NULL_HANDLE) return;
+        graph_spare.push_back(buf);
+        // Bound the pool: a process that loads many different shapes must not
+        // accumulate every activation buffer it has ever seen.
+        if (graph_spare.size() > 512) {
+            destroy_buffer(graph_spare.front());
+            graph_spare.erase(graph_spare.begin());
+        }
     }
 
     bool graph_ensure(const void* host, VkDeviceSize bytes, bool constant, std::string* err,
@@ -675,16 +691,7 @@ struct VulkanComputeBackend::Impl {
     bool graph_record(KernelId id, const void* const* hosts, const VkDeviceSize* sizes,
                       const bool* constants, uint32_t n, const void* pc, uint32_t pc_size,
                       uint32_t gx, std::string* err) {
-        const auto record_start = std::chrono::steady_clock::now();
-        struct RecordTimer {
-            std::chrono::steady_clock::time_point start;
-            double* sink;
-            ~RecordTimer() {
-                *sink += std::chrono::duration<double, std::milli>(
-                             std::chrono::steady_clock::now() - start)
-                             .count();
-            }
-        } record_timer{record_start, &graph_record_ms};
+        ScopeTimer record_timer{std::chrono::steady_clock::now(), &graph_record_ms};
         if (!graph_active) {
             set_error(err, "graph_record without graph_begin");
             return false;
@@ -2289,19 +2296,19 @@ bool VulkanComputeBackend::graph_supported() {
     return impl_ && impl_->initialized;
 }
 
+void VulkanComputeBackend::graph_note_plan(const std::string& plan_id) {
+    if (!impl_ || !impl_->initialized || impl_->graph_active) return;
+    if (impl_->graph_plan_tag == plan_id) return;
+    for (auto& kv : impl_->graph_buffers) impl_->destroy_buffer(kv.second.buf);
+    impl_->graph_buffers.clear();
+    for (auto& spare : impl_->graph_spare) impl_->destroy_buffer(spare);
+    impl_->graph_spare.clear();
+    impl_->graph_plan_tag = plan_id;
+}
+
 bool VulkanComputeBackend::graph_begin(std::string* err) {
-    const auto begin_start = std::chrono::steady_clock::now();
-    struct BeginTimer {
-        std::chrono::steady_clock::time_point start;
-        double* sink;
-        ~BeginTimer() {
-            if (sink) {
-                *sink += std::chrono::duration<double, std::milli>(
-                             std::chrono::steady_clock::now() - start)
-                             .count();
-            }
-        }
-    } begin_timer{begin_start, impl_ ? &impl_->graph_begin_ms : nullptr};
+    ScopeTimer begin_timer{std::chrono::steady_clock::now(),
+                           impl_ ? &impl_->graph_begin_ms : nullptr};
     if (!impl_ || !impl_->initialized) {
         set_error(err, "VulkanComputeBackend is not initialized");
         return false;

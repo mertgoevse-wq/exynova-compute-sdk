@@ -42,7 +42,7 @@ Ausgaben werden als FNV-1a-Hash plus Argmax zurückgegeben.
 Befehl: `exynova_onnx_bench <plan> --iters N --json`, identisch in der App über
 `nativeRunOnnxBenchJson` (gleiche Hashes je Modus).
 
-| Modell | Modus | ms (Median; neue Zeilen best/mean) | min–max | Speedup vs. scalar |
+| Modell | Modus | ms | min–max / best | Speedup vs. scalar |
 |---|---|---:|---:|---:|
 | MNIST-12 b8 (30 Iter.) | scalar | 2,55 | 2,41–2,83 | 1,00× |
 | MNIST-12 b8 | CPU (Threads) | 2,66 | 2,31–3,06 | 0,96× |
@@ -51,7 +51,7 @@ Befehl: `exynova_onnx_bench <plan> --iters N --json`, identisch in der App über
 | MobileNetV2 b1 (5 Iter.) | scalar | 122,05 | 117,1–138,6 | 1,00× |
 | MobileNetV2 b1 | CPU | 166,63 | 157,0–177,0 | 0,75× |
 | MobileNetV2 b1 | GPU, alter Pfad | 344,09 | 322,4–350,8 | 0,37× |
-| MobileNetV2 b1, Graph ohne Overhead-Fix | GPU | 161,35 / 182,06 | – | 0,72× |
+| MobileNetV2 b1, Graph ohne Overhead-Fix | GPU | 161,35 best / 182,06 mean | – | 0,72× |
 | **MobileNetV2 b1, 2.12. Lauf 2** | **scalar** | **141,74** (median) | 116,90–… (best 116,90) | 1,00× |
 | **MobileNetV2 b1, 2.12. Lauf 2** | **CPU** | **170,25** (median, best 153,32) | – | – |
 | **MobileNetV2 b1, 2.12. Lauf 2** | **GPU** | **103,34** (median, best 96,20) | – | **1,37× vs scalar, 1,65× vs CPU** |
@@ -285,13 +285,14 @@ adb shell am start -n com.exynova.lab/.MainActivity \
 
 ## 7. Ehrliche Grenzen
 
-- **Kein 2× für MobileNet b1 auf diesem Gerät.** Der beste gemessene ONNX-Wert ist
-  CPU 1,02–1,35× gegenüber scalar; GPU liegt bei 0,41×. Die Behauptung „mindestens
+- **Kein 2× für MobileNet b1 auf diesem Gerät.** Gemessen sind GPU 1,37× (b1) und
+  1,54× (b8) gegenüber scalar im selben Lauf (§3). Die Behauptung „mindestens
   doppelt“ ist mit diesem Modell, dieser Batch-Größe und diesen Kernen nicht belegbar.
 - **Turbo-Decke:** Für zwei ungleich lange Beine ist der maximale Speedup
   `1 + min/max`. Bei 31 ms ONNX und 66 ms ENN sind das 1,47× theoretisch, im
   Median 1,44× gemessen (Einzelbestmarke 1,53×). Mehr geht nur, wenn beide Beine
   gleich lang sind oder ein Bein schneller wird.
 - **GPU-Hash:** Der Graph-Pfad liefert für MNIST und MobileNet denselben Hash wie
-  scalar/CPU (bit-identisch). Der partielle Readback ist deaktiviert, bis die
-  Aliasing-Fälle sauber aufgelöst sind.
+  scalar/CPU (bit-identisch). Der Readback ist auf die Tensoren begrenzt, die eine
+  CPU-Node oder der Aufrufer tatsächlich liest (`graph_end(err, host_needed)`);
+  jede Größe hat dabei einen eigenen Buffer, es gibt keine Offset-Aliase.
