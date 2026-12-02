@@ -1,5 +1,12 @@
 # ExyNova — Changelog
 
+## S5E8855 NCP v26 ABI, Android UI Overhaul, Desktop REA & Roadmap Sync (`2026-12-02`)
+
+### Added & Verified
+- **S5E8855 NCP v26 ABI & `exynova-npu` Sync ([ncp_v26.py](compiler/exynova_compile/ncp_v26.py), [NPU_COMPILER_ARCHITECTURE.md](docs/NPU_COMPILER_ARCHITECTURE.md)):** Vector-Strides (`16/36/68/28/16`), `hdr_size==body_offset`, `intrinsic_ver=0x18`, `abi_ver=0x03010100`, `ENNC v211` externes 4096-Byte-aligned `Buffer[1]` (`NPU_BINARY`), `TargetHw=4` & Live-A56-Probe (`RequestUniqueId v5 Failed, errno(22) EINVAL` nach `EFAULT`-Fix, `a56_ncp26_abi_probe.json`) + `ncp_v26_emitter.py` (`8/8` Tests) im eigenständigen Repo `exynova-npu`.
+- **Android UI Visual Overhaul (`MainActivity.java`, `FlappyBirdView.java`, `NeonSwarmView.java`, `AndroidManifest.xml`):** `singleTop`, Bottom-Nav-Bar, einheitliche Dark-OLED-Flächen, ExyNova-Logo, ehrliche `Vulkan GPU`-Pille, gefilterte `<s>`-Tokens, vorbelegtes Studio-Vorschaubild, unclipped `FPS`-HUD & Hardware-Telemetry-Card — per Live-Screenshots (`ui_after_tab_0..3.png`) auf `SM-A566B` geprüft.
+- **Desktop Phase 5 & Roadmap Sync:** `/api/rea`, `/api/compiler/ncp-emit`, `/api/compiler/export-gguf` + `Compiler & REA Lab` UI (`28/28` Controller/Device-Tests, Desktop-Self-Test `84,01 tok/s`), `ROADMAP.md` & `.exynova/tasks.json` vollständig abgeglichen.
+
 ## Clean-Room NCP v26 Emitter, Wave128 Autotuning, KV-Shift & Alle 11 Follow-Ups (`2026-12-02`)
 
 ### Added & Hardware-Verified on `SM-A566B`
