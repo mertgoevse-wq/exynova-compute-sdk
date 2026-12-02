@@ -41,6 +41,7 @@ from compiler.exynova_compile.quant import (  # noqa: E402
     quantize_q4_0,
 )
 from compiler.exynova_compile.reference import greedy_generate  # noqa: E402
+from compiler.exynova_compile.npu_lowering import read_npu_plan  # noqa: E402
 from compiler.exynova_compile.spec import build_core_stream, write_core_stream  # noqa: E402
 from compiler.exynova_compile.tokenizer import from_hf_tokenizer_json  # noqa: E402
 from inference.gguf.gguf_parser import build_minimal_gguf_bytes  # noqa: E402
@@ -489,6 +490,20 @@ class CompilerTest(unittest.TestCase):
             read_core(read_container(out).read_section("CORE")), [1, 5, 9], 6
         )["token_ids"]
         self.assertEqual(cpp_token_ids(cli, out, "1,5,9", 6), expected)
+
+    def test_npu_plan_is_written_and_matches_the_manifest(self) -> None:
+        out = self.tmp / "tiny_npu_plan.exyllm"
+        plan_path = self.tmp / "npu_plan.json"
+        result = compile_model(self.source, out, quant="q4_0", npu_plan=plan_path)
+        self.assertTrue(plan_path.is_file())
+        plan = read_npu_plan(plan_path)
+        self.assertFalse(plan["executable"])
+        self.assertGreater(plan["counts"]["vendor_required"], 0)
+        self.assertGreater(plan["counts"]["decomposed"], 0)
+        manifest_entry = result.manifest["npu_lowering"]
+        self.assertEqual(manifest_entry["counts"], plan["counts"])
+        self.assertFalse(manifest_entry["executable"])
+        self.assertEqual(manifest_entry["plan"], str(plan_path))
 
     def test_streaming_core_matches_buffered_and_cleans_temp(self) -> None:
         hf = load_hf(self.source)

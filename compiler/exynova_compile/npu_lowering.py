@@ -240,7 +240,17 @@ def read_npu_plan(path: str | Path) -> dict[str, Any]:
             f"{path}: a lowering plan cannot declare itself executable "
             "(only a verified vendor run may upgrade a plan)"
         )
-    for op in data.get("ops", []):
-        if op.get("status") not in ("decomposed", "vendor_required", "metadata"):
-            raise NpuLoweringError(f"{path}: invalid op status {op.get('status')!r}")
+    ops = data.get("ops")
+    if not isinstance(ops, list) or not ops:
+        raise NpuLoweringError(f"{path}: plan has no ops; an empty plan proves nothing")
+    counted: dict[str, int] = {}
+    for op in ops:
+        status = op.get("status")
+        if status not in ("decomposed", "vendor_required", "metadata"):
+            raise NpuLoweringError(f"{path}: invalid op status {status!r}")
+        counted[status] = counted.get(status, 0) + 1
+    if data.get("counts") != counted:
+        raise NpuLoweringError(
+            f"{path}: counts {data.get('counts')!r} do not match the ops {counted!r}"
+        )
     return data

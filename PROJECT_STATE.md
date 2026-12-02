@@ -52,7 +52,7 @@
 
 ## 4. Test-Nachweise (alle nach dem letzten Edit ausgeführt)
 
-- `python -m unittest discover -s tests -p "test_*.py"`: **`108/108 PASS`** (inkl. 29 Compiler-Tests: HF, GGUF-F32/Q4_0/Q4_K/Q6_K/Q5_0, Sharding, Orientierung, Repack, CPU-/GPU-Plan, NPU; 6 Multi-Provider-Tests; 30 SSOT-/Controller-/NPU-Tests)
+- `python -m unittest discover -s tests -p "test_*.py"`: **`109/109 PASS`** (inkl. 29 Compiler-Tests: HF, GGUF-F32/Q4_0/Q4_K/Q6_K/Q5_0, Sharding, Orientierung, Repack, CPU-/GPU-Plan, NPU; 6 Multi-Provider-Tests; 30 SSOT-/Controller-/NPU-Tests)
 - `python tools/sync_benchmark_docs.py --check`: **grün** — SSOT, alle 7 Docs-Tabellen (README + 5 i18n + BENCHMARKS) und 16 Evidenzdateien stimmen überein
 - Standalone-NPU-Repo: **`5/5 PASS`** (`local_artifacts/exynova-npu-repo`, öffentlich)
 - `cargo test --manifest-path harness/rust/Cargo.toml`: **`8/8 PASS`**

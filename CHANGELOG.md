@@ -16,11 +16,20 @@
   `tools/model_to_nnc.py` geparitet (RSQRT-Korrektur 74 statt 76).
 ### Added
 - **NPU-Lowering-Planer:** `compiler/exynova_compile/npu_lowering.py` zerlegt RMSNorm (MUL/MEAN/ADD/RSQRT/MUL), RoPE (SLICE/NEG/CONCAT/MUL/ADD), SwiGLU (LOGISTIC/MUL ×2) und Embedding (GATHER) in Standard-TFLite-Builtins mit exakten Op-IDs; `LINEAR`/`LM_HEAD`/`ATTENTION` bleiben `vendor_required`, `require_executable=True` wirft `NpuLoweringError` statt ein ausführbares NPU-Blob vorzutäuschen. Plan-JSON mit `format: exynova-npu-plan-1`, Lesen/Schreiben getestet (5 Tests).
-- **Desktop-Split:** `windows/exynova_desktop.py` delegiert Chat an `chat_controller.handle_desktop_chat()` (lokale Telemetrie, `.exyllm`-Host-CPU, Provider, Gateway) und Skills an `studio_controller.skills_state()`/`save_user_skills_action()`; der Desktop ist von 1.729 auf ~1.430 Zeilen geschrumpft, 8 neue Controller-Tests, Suite 108/108, HTTP-Self-Test PASS (TinyStories 83,02 tok/s).
+- **Desktop-Split:** `windows/exynova_desktop.py` delegiert Chat an `chat_controller.handle_desktop_chat()` (lokale Telemetrie, `.exyllm`-Host-CPU, Provider, Gateway) und Skills an `studio_controller.skills_state()`/`save_user_skills_action()`; der Desktop ist von 1.729 auf ~1.430 Zeilen geschrumpft, 8 neue Controller-Tests, Suite 109/109, HTTP-Self-Test PASS (TinyStories 83,02 tok/s).
+
+### Verified limits
+- **ENN-Shell-Probe:** ein synthetisches FC/MLP-ENNC mit `TargetHw=2` lädt in der Shell nicht:
+  `/dev/vertex10 rw=NO`, `EnnInitialize = ENN_RET_FAILED (1)`; nur der signierte APK-Kontext führt
+  Vendor-HumanSeg auf der NPU aus (`7,03 ms`). Evidenz `local_artifacts/evidence/npu_*_ennc_shell_probe.log`.
+  Damit ist die `vendor_required`-Markierung des NPU-Plans gemessen, nicht behauptet.
+- **README-Korrektur:** die drei Läufe sind die ersten **mmap/bounded-cache**-GPU-Läufe, nicht die ersten
+  GPU-Läufe (ältere 32/4-Token-Läufe existieren); der 0.5B-Lauf ist mit 256-MB-Cache langsamer
+  (7,69 vs. 15,07 tok/s) und wird so eingeordnet.
 
 ### Changed
 - **Follow-ups neu geordnet:** `docs/FOLLOW_UPS.md` nennt den file-backed CORE-Emitter als erledigt (Code + Test), den NPU-Lowering-Plan als neuen Rang 2, den Desktop-Split als weitgehend erledigt und „kleinere Modelle zuerst auf dem A56“ als Rang 4; neue Ideen: Prefix-/KV-Reuse, `.exyllm`→GGUF-Export, Thermik-/Leistungstelemetrie, Container-Fuzzing.
-- **Zahlen:** Suite 108/108 (30 SSOT-/Controller-/NPU-Tests), SSOT-Check grün (16 Evidenz-/Telemetriedateien), CTest 7/7, Cargo 8/8.
+- **Zahlen:** Suite 109/109 (30 SSOT-/Controller-/NPU-Tests), SSOT-Check grün (16 Evidenz-/Telemetriedateien), CTest 7/7, Cargo 8/8.
 
 ## Compiler v4 Skalierung, K-Quants & Multi-Provider (`2026-12-01`)
 
@@ -42,7 +51,7 @@
 - **Qwen2.5-0.5B A56:** neueste 32-Token-Läufe GPU **6,36 tok/s**, CPU **1,83 tok/s** → **3,5×**; 737 MiB RSS. Frühere Läufe: 4,65–5,10/2,12–2,14.
 - **Qwen2.5-1.5B A56:** neueste 32-Token-Läufe GPU **2,70 tok/s**, CPU **0,76 tok/s** → **3,6×**; 1,63 GiB RSS. Frühere Läufe: 3,25–3,49/0,70. Text kohärent.
 - **Qwen2.5-3B A56:** neueste 32-Token-Läufe GPU **1,67 tok/s**, CPU **0,35 tok/s** → **4,8×**; 2,72 GB RSS. Frühere GPU-Läufe: 0,84 kalt/1,65 warm.
-- **Tests:** Python **108/108** (29 Compiler inkl. K-Quants/Orientierung/Sharding, 8 Multi-Provider, 30 SSOT/Controller/NPU), CTest **7/7**, öffentliches NPU-Repo **5/5**, `sync_benchmark_docs.py --check` grün.
+- **Tests:** Python **109/109** (29 Compiler inkl. K-Quants/Orientierung/Sharding, 8 Multi-Provider, 30 SSOT/Controller/NPU), CTest **7/7**, öffentliches NPU-Repo **5/5**, `sync_benchmark_docs.py --check` grün.
 - **NPU:** Bildmodell im APK-Kontext real (`NPU 12,2 ms, 0,8× vs CPU` im älteren UI-Lauf; aktueller `live_report.json`: `6,46–7,44 ms` NPU vs. `6,48–7,60 ms` CPU); Shell bleibt SELinux-blockiert; LiteCore 1.2 unterstützt S5E8855 nicht. LLM-Lowering bleibt `blocked`, ohne Fake-Erfolg.
 
 ## Phase 3.5 — `exynova-compile` & Single-File `.exyllm v4` (`2026-12-01`)
