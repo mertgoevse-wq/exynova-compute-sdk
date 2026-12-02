@@ -142,9 +142,8 @@ public:
                        std::string* err = nullptr);
     bool graph_matmul(const float* a, const float* b, float* c, uint32_t M, uint32_t N,
                       uint32_t K, bool b_is_constant = true, std::string* err = nullptr);
-    // Only tensors marked here are copied back to host memory at graph_end;
-    // activations that the CPU never reads stay on the device.
-    void graph_mark_output(const float* host);
+    // Submits the recorded graph, waits, and copies every written tensor back
+    // to the host pointer it was recorded with.
     bool graph_end(std::string* err = nullptr);
 
 private:

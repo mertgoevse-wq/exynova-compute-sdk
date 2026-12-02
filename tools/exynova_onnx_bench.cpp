@@ -2,37 +2,22 @@
 //
 // On-device benchmark for `.exyndev` plans. Runs the same plan through the
 // scalar baseline, the NEON/thread CPU path, the Vulkan GPU path and the
-// CPU+GPU batch split, and prints one JSON object.
+// CPU+GPU batch split. All measurement and JSON rendering lives in
+// runtime/src/onnx_bench.cpp, shared with the app's JNI bridge.
 //
 // Usage:
 //   exynova_onnx_bench plan.exyndev [--iters N] [--threads T] [--mode all|cpu|scalar|gpu|hybrid]
 //                                    [--input zeros|pattern|FILE] [--json]
 
-#include "exynova/onnx_runtime.h"
+#include "exynova/onnx_bench.h"
 
-#include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <fstream>
-#include <sstream>
 #include <string>
 #include <vector>
 
 namespace {
-
-std::string json_escape(const std::string& s) {
-    std::string out;
-    for (char c : s) {
-        switch (c) {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n"; break;
-            default: out += c; break;
-        }
-    }
-    return out;
-}
 
 std::vector<float> make_input(size_t count, const std::string& kind) {
     std::vector<float> v(count, 0.0f);
@@ -50,73 +35,15 @@ std::vector<float> make_input(size_t count, const std::string& kind) {
     return v;
 }
 
-struct ModeResult {
-    std::string mode;
-    bool ok = false;
-    std::string error;
-    double best_ms = 0.0;
-    double mean_ms = 0.0;
-    double ips = 0.0;
-    uint32_t nodes_gpu = 0;
-    uint32_t nodes_cpu = 0;
-    std::string output_hash;
-    int argmax = -1;
-    float checksum = 0.0f;
-};
-
-ModeResult bench(const exynova::onnx::Plan& plan, exynova::onnx::Mode mode, const std::vector<float>& input,
-                 int iters, uint32_t threads) {
-    ModeResult r;
-    r.mode = exynova::onnx::mode_name(mode);
-    exynova::onnx::RunOptions opt;
-    opt.mode = mode;
-    opt.threads = threads;
-    double total = 0.0;
-    double best = 1e30;
-    for (int i = 0; i < iters; ++i) {
-        auto res = exynova::onnx::run_plan(plan, input, opt);
-        if (!res.ok) {
-            r.error = res.error;
-            return r;
-        }
-        total += res.total_ms;
-        best = std::min(best, res.total_ms);
-        if (i == 0) {
-            r.nodes_gpu = res.nodes_gpu;
-            r.nodes_cpu = res.nodes_cpu;
-            char hash[32];
-            std::snprintf(hash, sizeof(hash), "%016llx", static_cast<unsigned long long>(res.output_fnv1a));
-            r.output_hash = hash;
-            size_t arg = 0;
-            for (size_t k = 1; k < res.output.size(); ++k) {
-                if (res.output[k] > res.output[arg]) arg = k;
-            }
-            r.argmax = static_cast<int>(arg);
-            double sum = 0.0;
-            for (float v : res.output) sum += v;
-            r.checksum = static_cast<float>(sum);
-        }
+size_t plan_input_count(const exynova::onnx::Plan& plan) {
+    for (const auto& t : plan.tensors()) {
+        if (t.name == plan.inputs()[0]) return t.count();
     }
-    r.ok = true;
-    r.mean_ms = total / std::max(1, iters);
-    r.best_ms = best;
-    const double batch = static_cast<double>(plan.batch());
-    r.ips = best > 0.0 ? (batch * 1000.0 / best) : 0.0;
-    return r;
+    return 0;
 }
 
-void emit(const ModeResult& r, bool first, const ModeResult* baseline, std::ostringstream& oss) {
-    if (!first) oss << ",";
-    oss << "{\"mode\":\"" << r.mode << "\",\"ok\":" << (r.ok ? "true" : "false")
-        << ",\"error\":\"" << json_escape(r.error) << "\""
-        << ",\"best_ms\":" << r.best_ms << ",\"mean_ms\":" << r.mean_ms << ",\"ips\":" << r.ips
-        << ",\"nodes_gpu\":" << r.nodes_gpu << ",\"nodes_cpu\":" << r.nodes_cpu
-        << ",\"output_hash\":\"" << r.output_hash << "\",\"argmax\":" << r.argmax
-        << ",\"checksum\":" << r.checksum;
-    if (baseline && baseline->ok && r.ok && r.best_ms > 0.0) {
-        oss << ",\"speedup_vs_scalar\":" << (baseline->best_ms / r.best_ms);
-    }
-    oss << "}";
+bool mode_wanted(const std::string& requested, const std::string& candidate) {
+    return requested == "all" || requested == candidate;
 }
 
 }  // namespace
@@ -142,89 +69,85 @@ int main(int argc, char** argv) {
                              "[--mode all|cpu|scalar|gpu|hybrid] [--input pattern|zeros|FILE] [--json]\n");
         return 2;
     }
+
+    exynova::onnx::BenchReport report;
+    report.plan_path = plan_path;
+    report.iters = iters < 1 ? 1 : iters;
+    report.threads = threads;
+
     exynova::onnx::Plan plan;
     std::string error;
     if (!plan.load(plan_path, &error)) {
         std::fprintf(stderr, "error: cannot load %s: %s\n", plan_path.c_str(), error.c_str());
         return 1;
     }
-    const auto& in_tensor = plan.tensors()[0];
-    size_t input_count = 1;
-    for (uint32_t d : plan.tensors()[0].dims) input_count *= d;
-    for (const auto& t : plan.tensors()) {
-        if (!t.name.empty() && t.name == plan.inputs()[0]) {
-            input_count = 1;
-            for (uint32_t d : t.dims) input_count *= d;
-        }
-    }
-    (void)in_tensor;
-    std::vector<float> input = make_input(input_count, input_kind);
+    report.batch = plan.batch();
+    report.nodes = plan.nodes().size();
+    report.weight_bytes = plan.weight_bytes();
+    report.plan_sha256 = plan.source_sha256();
+    report.gpu_available = exynova::onnx::gpu_available(&report.gpu_reason);
 
-    std::string gpu_reason;
-    const bool gpu = exynova::onnx::gpu_available(&gpu_reason);
+    const std::vector<float> input = make_input(plan_input_count(plan), input_kind);
+    const bool hybrid = report.batch >= 2 && report.gpu_available;
 
-    std::vector<ModeResult> results;
-    auto run_mode = [&](exynova::onnx::Mode m) {
-        if (m == exynova::onnx::Mode::Gpu && !gpu) {
-            ModeResult r;
-            r.mode = exynova::onnx::mode_name(m);
-            r.error = gpu_reason;
-            results.push_back(r);
-            return;
-        }
-        if (m == exynova::onnx::Mode::Hybrid && (!gpu || plan.batch() < 2)) {
-            ModeResult r;
-            r.mode = exynova::onnx::mode_name(m);
-            r.error = !gpu ? gpu_reason : "hybrid needs a batch >= 2 plan";
-            results.push_back(r);
-            return;
-        }
-        results.push_back(bench(plan, m, input, iters, threads));
+    struct Request {
+        const char* name;
+        exynova::onnx::Mode mode;
     };
-    if (mode == "all" || mode == "scalar") run_mode(exynova::onnx::Mode::Scalar);
-    if (mode == "all" || mode == "cpu") run_mode(exynova::onnx::Mode::Cpu);
-    if (mode == "all" || mode == "gpu") run_mode(exynova::onnx::Mode::Gpu);
-    if (mode == "all" || mode == "hybrid") run_mode(exynova::onnx::Mode::Hybrid);
+    const Request requests[] = {
+        {"scalar", exynova::onnx::Mode::Scalar},
+        {"cpu", exynova::onnx::Mode::Cpu},
+        {"gpu", exynova::onnx::Mode::Gpu},
+        {"hybrid", exynova::onnx::Mode::Hybrid},
+    };
+    for (const auto& req : requests) {
+        if (!mode_wanted(mode, req.name)) continue;
+        exynova::onnx::BenchModeResult r;
+        r.mode = req.name;
+        if (req.mode == exynova::onnx::Mode::Gpu && !report.gpu_available) {
+            r.error = report.gpu_reason;
+        } else if (req.mode == exynova::onnx::Mode::Hybrid && !hybrid) {
+            r.error = report.gpu_available ? "hybrid needs a batch >= 2 plan" : report.gpu_reason;
+        } else {
+            r = exynova::onnx::bench_single_mode(plan, input, req.mode, report.iters, threads);
+        }
+        report.modes.push_back(r);
+    }
 
-    const ModeResult* baseline = nullptr;
-    for (const auto& r : results) {
-        if (r.mode == "scalar" && r.ok) baseline = &r;
+    for (const auto& r : report.modes) {
+        if (r.mode == "scalar" && r.ok) report.ok = true;
     }
-    std::ostringstream oss;
-    oss.setf(std::ios::fixed);
-    oss.precision(4);
-    oss << "{\"schema\":\"exynova.onnx.device_bench.v1\",\"plan\":\"" << json_escape(plan_path)
-        << "\",\"plan_sha256\":\"" << plan.source_sha256() << "\""
-        << ",\"batch\":" << plan.batch() << ",\"iters\":" << iters
-        << ",\"threads\":" << (threads ? threads : 0)
-        << ",\"weight_bytes\":" << plan.weight_bytes()
-        << ",\"activation_bytes\":" << plan.activation_bytes()
-        << ",\"gpu_available\":" << (gpu ? "true" : "false")
-        << ",\"gpu_reason\":\"" << json_escape(gpu_reason) << "\""
-        << ",\"modes\":[";
-    bool first = true;
-    for (const auto& r : results) {
-        emit(r, first, baseline, oss);
-        first = false;
+    const exynova::onnx::BenchModeResult* baseline = nullptr;
+    for (const auto& r : report.modes) {
+        if (r.mode == "scalar" && r.ok) {
+            baseline = &r;
+            break;
+        }
     }
-    oss << "]}";
+    for (auto& r : report.modes) {
+        if (baseline && r.ok && r.best_ms > 0.0) {
+            r.speedup_vs_scalar = baseline->best_ms / r.best_ms;
+        }
+    }
 
     if (json) {
-        std::printf("%s\n", oss.str().c_str());
+        std::printf("%s\n", exynova::onnx::bench_report_json(report).c_str());
         return 0;
     }
+
     std::printf("plan %s  batch=%u  weights=%llu B  gpu=%s\n", plan_path.c_str(), plan.batch(),
-                static_cast<unsigned long long>(plan.weight_bytes()), gpu ? "yes" : "no");
-    for (const auto& r : results) {
+                static_cast<unsigned long long>(plan.weight_bytes()),
+                report.gpu_available ? "yes" : "no");
+    for (const auto& r : report.modes) {
         if (!r.ok) {
             std::printf("  %-7s FAILED: %s\n", r.mode.c_str(), r.error.c_str());
             continue;
         }
-        std::printf("  %-7s %8.3f ms  %8.2f ips  nodes gpu/cpu=%u/%u  hash=%s argmax=%d%s\n",
-                    r.mode.c_str(), r.best_ms, r.ips, r.nodes_gpu, r.nodes_cpu, r.output_hash.c_str(),
-                    r.argmax, baseline && baseline->ok ? "" : " (no scalar baseline)");
-        if (baseline && baseline->ok && r.mode != "scalar") {
-            std::printf("          %.2fx vs scalar\n", baseline->best_ms / r.best_ms);
+        std::printf("  %-7s %8.3f ms  %8.2f ips  nodes gpu/cpu=%u/%u  hash=%016llx argmax=%d\n",
+                    r.mode.c_str(), r.best_ms, r.ips, r.nodes_gpu, r.nodes_cpu,
+                    static_cast<unsigned long long>(r.output_hash), r.argmax);
+        if (r.speedup_vs_scalar > 0.0) {
+            std::printf("          %.2fx vs scalar\n", r.speedup_vs_scalar);
         }
     }
     return 0;

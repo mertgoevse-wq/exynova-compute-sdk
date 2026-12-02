@@ -1064,24 +1064,11 @@ bool run_slice(const Plan& plan, const float* input, uint32_t slice, Mode mode,
     bool graph_ok = gpu_ok && gpu().backend.graph_supported();
     bool graph_open = false;
     std::vector<const void*> graph_written;
-    auto graph_flush = [&](const std::vector<View*>* needed) {
+    // graph_end copies every written tensor back: a partial readback by
+    // consumer set returned stale host data for aliased views, and a stale
+    // activation is a silent wrong answer.
+    auto graph_flush = [&]() {
         if (!graph_open) return;
-        if (needed) {
-            for (const void* w : graph_written) {
-                bool need = false;
-                for (const View* v : *needed) {
-                    if (v && v->data == w) {
-                        need = true;
-                        break;
-                    }
-                }
-                // Copy every recorded output: a tensor that is not the direct
-                // input of the next CPU node can still be read later (aliased
-                // views), and a stale host value is a silent wrong answer.
-                (void)need;
-                gpu().backend.graph_mark_output(static_cast<const float*>(w));
-            }
-        }
         graph_open = false;
         const auto flush_start = Clock::now();
         std::string flush_err;
@@ -1167,12 +1154,12 @@ bool run_slice(const Plan& plan, const float* input, uint32_t slice, Mode mode,
                 used_gpu = true;
                 graph_written.push_back(out->out);
             } else if (attempted) {
-                graph_flush(&ins);
+                graph_flush();
                 graph_ok = false;
             }
         }
 
-        if (!handled && graph_open) graph_flush(&ins);
+        if (!handled && graph_open) graph_flush();
 
         if (!handled && gpu_ok && (node.op == kOpConv || node.op == kOpMatMul || node.op == kOpRelu ||
                        (node.op == kOpAdd && ins.size() == 2 && ins[0]->count == ins[1]->count &&
@@ -1341,14 +1328,7 @@ bool run_slice(const Plan& plan, const float* input, uint32_t slice, Mode mode,
         stats->ops.push_back(OpStat{std::to_string(node.op), node.outputs[0], elapsed, used_gpu});
     }
 
-    {
-        std::vector<View*> graph_needed;
-        for (const auto& name : plan.outputs()) {
-            auto it = views.find(name);
-            if (it != views.end()) graph_needed.push_back(&it->second);
-        }
-        graph_flush(&graph_needed);
-    }
+    graph_flush();
 
     for (const auto& name : plan.outputs()) {
         auto it = views.find(name);

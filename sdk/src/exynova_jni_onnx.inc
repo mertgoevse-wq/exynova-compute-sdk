@@ -30,52 +30,6 @@ std::vector<float> onnx_pattern_input(size_t count) {
     return v;
 }
 
-struct OnnxModeRun {
-    bool ok = false;
-    std::string error;
-    double best_ms = 0.0;
-    double mean_ms = 0.0;
-    double ips = 0.0;
-    uint32_t nodes_gpu = 0;
-    uint32_t nodes_cpu = 0;
-    uint64_t hash = 0;
-    int argmax = -1;
-};
-
-OnnxModeRun run_onnx_mode(const exynova::onnx::Plan& plan, const std::vector<float>& input,
-                          exynova::onnx::Mode mode, int iters, uint32_t threads) {
-    OnnxModeRun r;
-    exynova::onnx::RunOptions opt;
-    opt.mode = mode;
-    opt.threads = threads;
-    double total = 0.0;
-    double best = 1e30;
-    for (int i = 0; i < iters; ++i) {
-        auto res = exynova::onnx::run_plan(plan, input, opt);
-        if (!res.ok) {
-            r.error = res.error;
-            return r;
-        }
-        total += res.total_ms;
-        best = std::min(best, res.total_ms);
-        if (i == 0) {
-            r.nodes_gpu = res.nodes_gpu;
-            r.nodes_cpu = res.nodes_cpu;
-            r.hash = res.output_fnv1a;
-            size_t arg = 0;
-            for (size_t k = 1; k < res.output.size(); ++k) {
-                if (res.output[k] > res.output[arg]) arg = k;
-            }
-            r.argmax = static_cast<int>(arg);
-        }
-    }
-    r.ok = true;
-    r.best_ms = best;
-    r.mean_ms = total / std::max(1, iters);
-    r.ips = best > 0.0 ? (static_cast<double>(plan.batch()) * 1000.0 / best) : 0.0;
-    return r;
-}
-
 size_t plan_input_count(const exynova::onnx::Plan& plan) {
     for (const auto& t : plan.tensors()) {
         if (t.name == plan.inputs()[0]) return t.count();
@@ -96,73 +50,8 @@ Java_com_exynova_lab_ExyNovaNative_nativeRunOnnxBenchJson(JNIEnv* env, jclass /*
     const uint32_t threads = threads_j > 0 ? static_cast<uint32_t>(threads_j) : 0;
 
     std::lock_guard<std::mutex> lock(g_onnx_mutex);
-    std::ostringstream oss;
-    oss.setf(std::ios::fixed);
-    oss.precision(3);
-
-    exynova::onnx::Plan plan;
-    std::string load_error;
-    if (plan_path.empty() || !plan.load(plan_path, &load_error)) {
-        oss << "{\"ok\":false,\"error\":\""
-            << json_escape(plan_path.empty() ? std::string("empty plan path") : load_error) << "\"}";
-        return env->NewStringUTF(oss.str().c_str());
-    }
-    const size_t in_count = plan_input_count(plan);
-    const std::vector<float> input = onnx_pattern_input(in_count);
-    const uint32_t batch = plan.batch();
-
-    std::string gpu_reason;
-    const bool gpu = exynova::onnx::gpu_available(&gpu_reason);
-    const bool hybrid = batch >= 2 && gpu;
-    std::vector<exynova::onnx::Mode> modes{exynova::onnx::Mode::Scalar, exynova::onnx::Mode::Cpu,
-                                           exynova::onnx::Mode::Gpu, exynova::onnx::Mode::Hybrid};
-    std::vector<OnnxModeRun> runs;
-    for (auto mode : modes) {
-        if (mode == exynova::onnx::Mode::Gpu && !gpu) {
-            OnnxModeRun r;
-            r.error = gpu_reason;
-            runs.push_back(r);
-            continue;
-        }
-        if (mode == exynova::onnx::Mode::Hybrid && !hybrid) {
-            OnnxModeRun r;
-            r.error = gpu ? "hybrid needs a batch >= 2 plan" : gpu_reason;
-            runs.push_back(r);
-            continue;
-        }
-        runs.push_back(run_onnx_mode(plan, input, mode, iters, threads));
-    }
-
-    const OnnxModeRun* scalar = &runs[0];
-    oss << "{\"ok\":true,\"plan\":\"" << json_escape(plan_path) << "\""
-        << ",\"plan_sha256\":\"" << plan.source_sha256() << "\""
-        << ",\"batch\":" << batch << ",\"iters\":" << iters
-        << ",\"threads\":" << threads
-        << ",\"nodes\":" << plan.nodes().size()
-        << ",\"weight_bytes\":" << plan.weight_bytes()
-        << ",\"gpu_available\":" << (gpu ? "true" : "false")
-        << ",\"gpu_reason\":\"" << json_escape(gpu_reason) << "\""
-        << ",\"npu_executable\":false"
-        << ",\"npu_note\":\"BLK-05: no NCP v26 compiler for this SoC; no ONNX node is reported as NPU-executed\""
-        << ",\"modes\":[";
-    for (size_t i = 0; i < runs.size(); ++i) {
-        if (i) oss << ",";
-        const auto& r = runs[i];
-        oss << "{\"mode\":\"" << onnx_mode_label(modes[i]) << "\""
-            << ",\"ok\":" << (r.ok ? "true" : "false")
-            << ",\"error\":\"" << json_escape(r.error) << "\""
-            << ",\"best_ms\":" << r.best_ms << ",\"mean_ms\":" << r.mean_ms
-            << ",\"ips\":" << r.ips << ",\"nodes_gpu\":" << r.nodes_gpu
-            << ",\"nodes_cpu\":" << r.nodes_cpu
-            << ",\"argmax\":" << r.argmax
-            << ",\"output_hash\":\"" << hex64(r.hash) << "\"";
-        if (scalar->ok && r.ok && r.best_ms > 0.0) {
-            oss << ",\"speedup_vs_scalar\":" << (scalar->best_ms / r.best_ms);
-        }
-        oss << "}";
-    }
-    oss << "]}";
-    return env->NewStringUTF(oss.str().c_str());
+    const auto report = exynova::onnx::bench_plan_file(plan_path, iters, threads);
+    return env->NewStringUTF(exynova::onnx::bench_report_json(report).c_str());
 }
 
 JNIEXPORT jstring JNICALL

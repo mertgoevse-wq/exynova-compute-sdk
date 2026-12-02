@@ -110,17 +110,19 @@ Die Tabelle nutzt die neuesten 32-Token-Läufe; frühere Werte (0.5B 4,65–5,10
 Gemessen mit `exynova_onnx_bench` und identisch in der App über `nativeRunOnnxBenchJson`
 (siehe [`docs/ONNX_DEVICE.md`](docs/ONNX_DEVICE.md) für Aufbau, Grenzen und Repro-Befehle):
 
-| Modell | Modus | best ms | ips | vs. scalar |
+| Modell | Modus | Median ms | min–max | vs. scalar |
 |---|---|---:|---:|---:|
-| MNIST-12 b8 | scalar | 2,58 | 3.100 | 1,00× |
-| MNIST-12 b8 | CPU | 1,92 | 4.174 | 1,35× |
-| MNIST-12 b8 | GPU | 6,60 | 1.212 | 0,39× |
-| MobileNetV2 b1 | scalar | 90,96 | 11,0 | 1,00× |
-| MobileNetV2 b1 | CPU | 89,43 | 11,2 | 1,02× |
-| MobileNetV2 b1 | GPU | 219,99 | 4,5 | 0,41× |
+| MNIST-12 b8 | scalar | 2,55 | 2,41–2,83 | 1,00× |
+| MNIST-12 b8 | CPU | 2,66 | 2,31–3,06 | 0,96× |
+| MNIST-12 b8 | GPU | 7,05 | 6,66–7,78 | 0,36× |
+| MobileNetV2 b1 | scalar | 122,05 | 117,1–138,6 | 1,00× |
+| MobileNetV2 b1 | CPU | 166,63 | 157,0–177,0 | 0,75× |
+| MobileNetV2 b1 | GPU | 344,09 | 322,4–350,8 | 0,37× |
 
-Turbo (ONNX-Plan + Samsung-ENN parallel): 105,55 ms sequenziell → 69,07 ms parallel,
-**1,53×**. Die GPU verliert bei Batch 1 an per-Dispatch-Submit-Latenz (1,5–5 ms pro
-Knoten); der device-residente Graph senkte MobileNet GPU von 335 auf 220 ms. Ein
-2×-Nachweis für MobileNet b1 ist mit diesem Shader und dieser Batch-Größe nicht
-erbracht und wird hier nicht behauptet.
+Turbo (ONNX-Plan + Samsung-ENN parallel): 105,6 ms sequenziell → 69,1 ms parallel,
+**1,53×** (Median aus 3 Läufen). Die GPU verliert bei Batch 1 an per-Dispatch-
+Submit-Latenz (1,5–5 ms pro Knoten); der device-residente Graph senkte MobileNet
+GPU von 335 auf 220 ms (einzelne Bestmarke), im Median bleiben 344 ms. Ein 2×-Nachweis
+für MobileNet b1 ist mit diesem Shader, dieser Batch-Größe und diesem Gerät nicht
+erbracht und wird hier nicht behauptet. Die CPU ist speicherbandbreitenbegrenzt; ein
+getileter FP16-Conv ist der nächste Schritt, nicht implementiert.

@@ -37,33 +37,41 @@ MaxPool/AveragePool (inkl. `ceil_mode`), elementweise Ops mit Broadcast, Softmax
 (opset-13-Semantik, Achse), BatchNorm, GlobalAveragePool, Transpose und Concat.
 Ausgaben werden als FNV-1a-Hash plus Argmax zurückgegeben.
 
-## 3. Gemessene Werte (A56, 2026-12-02)
+## 3. Gemessene Werte (A56, 2026-12-02, Median aus 5 Läufen)
 
-Befehl: `exynova_onnx_bench <plan> --iters N --json`, zusätzlich in der App über
-`nativeRunOnnxBenchJson` reproduziert (identische Hashes).
+Befehl: `exynova_onnx_bench <plan> --iters N --json`, identisch in der App über
+`nativeRunOnnxBenchJson` (gleiche Hashes je Modus).
 
-| Modell | Modus | best ms | ips | Speedup vs. scalar |
+| Modell | Modus | Median ms | min–max | Speedup vs. scalar |
 |---|---|---:|---:|---:|
-| MNIST-12 b8 | scalar (1 Thread) | 2,58 | 3.100 | 1,00× |
-| MNIST-12 b8 | CPU (Threads) | 1,92 | 4.174 | **1,35×** |
-| MNIST-12 b8 | GPU (Vulkan) | 6,60 | 1.212 | 0,39× |
-| MNIST-12 b8 | Hybrid (Batch-Split) | 9,64 | 830 | 0,27× |
-| MobileNetV2 b1 | scalar | 90,96 (App) | 11,0 | 1,00× |
-| MobileNetV2 b1 | CPU | 89,43 (App) | 11,2 | 1,02× |
-| MobileNetV2 b1 | GPU | 219,99 (App) | 4,5 | 0,41× |
+| MNIST-12 b8 (30 Iter.) | scalar | 2,55 | 2,41–2,83 | 1,00× |
+| MNIST-12 b8 | CPU (Threads) | 2,66 | 2,31–3,06 | 0,96× |
+| MNIST-12 b8 | GPU (Vulkan) | 7,05 | 6,66–7,78 | 0,36× |
+| MNIST-12 b8 | Hybrid | 8,42 | 7,18–11,21 | 0,30× |
+| MobileNetV2 b1 (5 Iter.) | scalar | 122,05 | 117,1–138,6 | 1,00× |
+| MobileNetV2 b1 | CPU | 166,63 | 157,0–177,0 | 0,75× |
+| MobileNetV2 b1 | GPU | 344,09 | 322,4–350,8 | 0,37× |
 
-Turbo (ONNX-Plan und Samsung-ENN-Modell gleichzeitig, `nativeRunOnnxTurboJson`):
+Turbo (ONNX-Plan und Samsung-ENN parallel), 10 Iterationen, 3 Läufe:
 
-| Größe | Wert |
+| Größe | Median |
 |---|---:|
-| sequenziell (ONNX b8 + ENN, je 10 Iterationen) | 105,55 ms |
-| parallel (2 Threads) | 69,07 ms |
-| Speedup | **1,53×** |
-| ONNX-Anteil parallel | 30,81 ms |
-| ENN-Anteil parallel | 66,18 ms |
+| sequenziell (ONNX b8 + ENN) | 105,6 ms (104,7–111,2) |
+| parallel | 69,1 ms (66,1–69,6) |
+| Speedup | **1,44×** Median (1,42–1,53×) |
+| ONNX-Anteil parallel | 30,8 ms |
+| ENN-Anteil parallel | 66,2 ms |
 
 Gerät: Exynos 1580, Xclipse 540 (Vulkan 1.3.304, Treiber 25.6.3), Android 17,
-ENN 2.3.30, Modell `SRIB_HumanSegVideoLite_INT8_V101_ex8845_enn225k.nnc`.
+ENN 2.3.30, `SRIB_HumanSegVideoLite_INT8_V101_ex8845_enn225k.nnc`.
+
+**Ehrlich:** Diese Medianwerte stützen **keinen** 2×- oder 4×-Gewinn. Einzelne
+Läufe schwanken thermisch (CPU 0,96–1,35×, GPU 0,36–0,41×), deshalb steht hier
+der Median und keine Bestmarke. Die GPU verliert bei Batch 1 an Latenz, der CPU-Pfad
+ist speicherbandbreitenbegrenzt (siehe §4). Der einzige gemessene Gewinn ist der
+Turbo-Split mit **1,44×** (Median, 1,42–1,53×), und der ist durch die
+ENN-Laufzeit gedeckelt: bei 31 ms ONNX und 66 ms ENN liegt die Decke bei
+1 + 31/66 = 1,47×, mehr geht nur mit gleich langen Beinen.
 
 ## 4. Warum die GPU (noch) nicht gewinnt — und was dagegen gebaut wurde
 

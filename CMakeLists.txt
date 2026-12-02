@@ -54,6 +54,7 @@ if(EXYNOVA_BUILD_HOST_TOOLS)
         runtime/src/heterogeneous_executor.cpp
         runtime/src/llm_engine.cpp
         runtime/src/onnx_runtime.cpp
+        runtime/src/onnx_bench.cpp
         backends/vulkan/src/vulkan_backend.cpp
         backends/npu_enn/src/enn_backend.cpp
     )
@@ -150,6 +151,7 @@ if(EXYNOVA_BUILD_ANDROID AND DEFINED CMAKE_TOOLCHAIN_FILE)
         runtime/src/heterogeneous_executor.cpp
         runtime/src/llm_engine.cpp
         runtime/src/onnx_runtime.cpp
+        runtime/src/onnx_bench.cpp
         backends/vulkan/src/vulkan_backend.cpp
         backends/npu_enn/src/enn_backend.cpp
     )

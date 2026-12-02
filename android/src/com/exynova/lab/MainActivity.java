@@ -2795,9 +2795,47 @@ public class MainActivity extends Activity {
         }
     }
 
+    // The Lab shows a four-line readout, not a JSON wall; the full report is
+    // written to onnx_bench.json / onnx_turbo.json for evidence.
+    // The Lab shows a four-line readout, not a JSON wall; the full report is
+    // written to onnx_bench.json / onnx_turbo.json for evidence.
+    // The Lab shows a four-line readout, not a JSON wall; the full report is
+    // written to onnx_bench.json / onnx_turbo.json for evidence.
     private String prettyJson(String raw) {
         try {
-            return new JSONObject(raw).toString(2);
+            JSONObject root = new JSONObject(raw);
+            if (!root.optBoolean("ok", false)) {
+                return "Fehlgeschlagen: " + root.optString("error", "unbekannt");
+            }
+            StringBuilder sb = new StringBuilder();
+            if (root.has("modes")) {
+                sb.append(root.optString("plan").replaceAll(".*/", ""))
+                        .append(" · batch ").append(root.optInt("batch"))
+                        .append(" · ").append(root.optInt("nodes")).append(" Knoten\n");
+                org.json.JSONArray modes = root.optJSONArray("modes");
+                for (int i = 0; modes != null && i < modes.length(); i++) {
+                    JSONObject m = modes.optJSONObject(i);
+                    if (m == null) continue;
+                    sb.append(m.optString("mode")).append("  ");
+                    if (!m.optBoolean("ok", false)) {
+                        sb.append("— ").append(m.optString("error", "nicht verfügbar"));
+                    } else {
+                        sb.append(String.format(java.util.Locale.US, "%.2f ms", m.optDouble("best_ms")));
+                        double s = m.optDouble("speedup_vs_scalar", 0.0);
+                        if (s > 0.0) sb.append(String.format(java.util.Locale.US, "  ·  %.2fx", s));
+                    }
+                    sb.append("\n");
+                }
+                if (root.has("npu_note")) sb.append("NPU: ").append(root.optString("npu_note"));
+            } else {
+                sb.append("sequenziell ").append(String.format(java.util.Locale.US, "%.1f ms", root.optDouble("seq_ms")))
+                        .append("  →  parallel ").append(String.format(java.util.Locale.US, "%.1f ms", root.optDouble("par_ms")))
+                        .append(String.format(java.util.Locale.US, "  ·  %.2fx", root.optDouble("speedup")))
+                        .append("\nONNX ").append(root.optString("onnx_mode"))
+                        .append(" · ENN ").append(String.format(java.util.Locale.US, "%.1f ms", root.optDouble("enn_seq_ms")))
+                        .append("\n").append(root.optString("npu_note"));
+            }
+            return sb.toString().trim();
         } catch (Throwable t) {
             return raw;
         }

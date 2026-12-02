@@ -216,7 +216,6 @@ bool VulkanComputeBackend::graph_conv(const float*, const float*, const float*, 
     set_error(err, "VulkanComputeBackend is only supported on Android");
     return false;
 }
-void VulkanComputeBackend::graph_mark_output(const float*) {}
 bool VulkanComputeBackend::graph_relu(const float*, float*, size_t, std::string*) { return false; }
 bool VulkanComputeBackend::graph_add(const float*, const float*, float*, size_t, std::string*) {
     return false;
@@ -549,7 +548,6 @@ struct VulkanComputeBackend::Impl {
         bool written = false;
     };
     std::unordered_map<const void*, GraphEntry> graph_buffers;
-    std::vector<const void*> graph_outputs;
     bool graph_active = false;
     bool graph_need_barrier = false;
     double graph_last_ms = 0.0;
@@ -2234,16 +2232,7 @@ bool VulkanComputeBackend::graph_begin(std::string* err) {
     d.graph_active = true;
     d.graph_need_barrier = false;
     d.graph_last_ms = 0.0;
-    d.graph_outputs.clear();
     return true;
-}
-
-void VulkanComputeBackend::graph_mark_output(const float* host) {
-    if (!impl_ || !host) return;
-    for (const void* p : impl_->graph_outputs) {
-        if (p == host) return;
-    }
-    impl_->graph_outputs.push_back(host);
 }
 
 bool VulkanComputeBackend::graph_conv(const float* input, const float* weight, const float* bias,
@@ -2395,20 +2384,14 @@ bool VulkanComputeBackend::graph_end(std::string* err) {
     }
     const auto t1 = std::chrono::steady_clock::now();
     d.graph_last_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-    if (std::getenv("EXYNOVA_ONNX_TRACE")) {
-        size_t written = 0;
-        for (const auto& kv : d.graph_buffers) {
-            if (kv.second.written) ++written;
+    for (auto& kv : d.graph_buffers) {
+        if (kv.second.written && kv.second.buf.mapped) {
+            std::memcpy(const_cast<void*>(kv.first), kv.second.buf.mapped,
+                        static_cast<size_t>(kv.second.bytes));
         }
-        std::fprintf(stderr, "[graph] submit %.2f ms written=%zu downloaded=%zu\n", d.graph_last_ms,
-                     written, d.graph_outputs.size());
     }
-    for (const void* wanted : d.graph_outputs) {
-        auto it = d.graph_buffers.find(wanted);
-        if (it != d.graph_buffers.end() && it->second.written && it->second.buf.mapped) {
-            std::memcpy(const_cast<void*>(it->first), it->second.buf.mapped,
-                        static_cast<size_t>(it->second.bytes));
-        }
+    if (std::getenv("EXYNOVA_ONNX_TRACE")) {
+        std::fprintf(stderr, "[graph] submit %.2f ms\n", d.graph_last_ms);
     }
     for (auto it = d.graph_buffers.begin(); it != d.graph_buffers.end();) {
         if (!it->second.constant) {
