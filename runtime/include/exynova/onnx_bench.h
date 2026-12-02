@@ -19,6 +19,7 @@ struct BenchModeResult {
     bool ok = false;
     std::string error;
     double best_ms = 0.0;
+    double median_ms = 0.0;
     double mean_ms = 0.0;
     double ips = 0.0;
     uint32_t nodes_gpu = 0;

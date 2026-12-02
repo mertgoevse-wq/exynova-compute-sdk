@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstring>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace exynova {
@@ -234,7 +235,9 @@ bool VulkanComputeBackend::graph_matmul(const float*, const float*, float*, uint
                                         uint32_t, bool, std::string*) {
     return false;
 }
-bool VulkanComputeBackend::graph_end(std::string*) { return false; }
+bool VulkanComputeBackend::graph_end(std::string*, const std::vector<const void*>*) {
+    return false;
+}
 
 #else  // EXYNOVA_ANDROID
 
@@ -351,6 +354,9 @@ struct VulkanComputeBackend::Impl {
     VkCommandPool                    cmd_pool             = VK_NULL_HANDLE;
     VkCommandBuffer                  cmd_buf              = VK_NULL_HANDLE;
     VkDescriptorPool                 desc_pool            = VK_NULL_HANDLE;
+    // Separate pool for graph descriptor sets: the single-shot kernels reset
+    // desc_pool, which would invalidate every cached graph set.
+    VkDescriptorPool                 graph_desc_pool      = VK_NULL_HANDLE;
     VkFence                          fence                = VK_NULL_HANDLE;
     VkQueryPool                      query_pool           = VK_NULL_HANDLE;
     float                            timestamp_period_ns  = 0.0f;
@@ -416,9 +422,15 @@ struct VulkanComputeBackend::Impl {
                 vkDestroyFence(device, fence, nullptr);
                 fence = VK_NULL_HANDLE;
             }
+            for (auto& spare : graph_spare) destroy_buffer(spare);
+            graph_spare.clear();
             if (desc_pool != VK_NULL_HANDLE) {
                 vkDestroyDescriptorPool(device, desc_pool, nullptr);
                 desc_pool = VK_NULL_HANDLE;
+            }
+            if (graph_desc_pool != VK_NULL_HANDLE) {
+                vkDestroyDescriptorPool(device, graph_desc_pool, nullptr);
+                graph_desc_pool = VK_NULL_HANDLE;
             }
             if (cmd_pool != VK_NULL_HANDLE) {
                 vkDestroyCommandPool(device, cmd_pool, nullptr);
@@ -563,20 +575,52 @@ struct VulkanComputeBackend::Impl {
         bool written = false;
     };
     std::unordered_map<const void*, GraphEntry> graph_buffers;
+    // Device buffers of the previous inference are reused instead of being
+    // destroyed: a MobileNet graph needs ~100 activation buffers, and creating
+    // plus freeing 100 host-visible allocations per inference dominated the
+    // 161 ms GPU run (only 84 ms of it was actual submission). Sizes repeat
+    // exactly between inferences, so a best-fit spare removes that cost.
+    std::vector<GpuBuffer> graph_spare;
     bool graph_active = false;
     bool graph_need_barrier = false;
     double graph_last_ms = 0.0;
+    uint32_t graph_allocs = 0;
+    double graph_record_ms = 0.0;
+    double graph_readback_ms = 0.0;
+    uint64_t graph_upload_bytes = 0;
+    uint32_t graph_set_updates = 0;
+    double graph_begin_ms = 0.0;
+
+    GpuBuffer take_spare(VkDeviceSize bytes) {
+        size_t best = graph_spare.size();
+        for (size_t i = 0; i < graph_spare.size(); ++i) {
+            if (graph_spare[i].size >= bytes &&
+                (best == graph_spare.size() || graph_spare[i].size < graph_spare[best].size)) {
+                best = i;
+            }
+        }
+        if (best == graph_spare.size()) return GpuBuffer{};
+        GpuBuffer out = graph_spare[best];
+        graph_spare.erase(graph_spare.begin() + static_cast<std::ptrdiff_t>(best));
+        return out;
+    }
+
+    void keep_spare(GpuBuffer buf) {
+        if (buf.buffer != VK_NULL_HANDLE) graph_spare.push_back(buf);
+    }
 
     void graph_flush_entry(GraphEntry& e) {
         if (!e.buf.mapped || !e.buf.coherent) return;
         // coherent host-visible memory: nothing to flush
     }
 
-    bool graph_ensure(const void* host, VkDeviceSize bytes, bool constant, std::string* err) {
+    bool graph_ensure(const void* host, VkDeviceSize bytes, bool constant, std::string* err,
+                      bool upload = true) {
         auto it = graph_buffers.find(host);
         if (it != graph_buffers.end() && it->second.bytes >= bytes) {
             GraphEntry& e = it->second;
-            if (!constant && !e.written) {
+            if (!constant && !e.written && upload) {
+                graph_upload_bytes += bytes;
                 std::memcpy(e.buf.mapped, host, static_cast<size_t>(bytes));
                 if (!e.buf.coherent) {
                     VkMappedMemoryRange range{};
@@ -590,14 +634,19 @@ struct VulkanComputeBackend::Impl {
             return true;
         }
         if (it != graph_buffers.end()) {
-            destroy_buffer(it->second.buf);
+            keep_spare(it->second.buf);
             graph_buffers.erase(it);
         }
         GraphEntry e;
         e.bytes = bytes;
         e.constant = constant;
-        if (!create_buffer(bytes, e.buf, err)) return false;
+        e.buf = constant ? GpuBuffer{} : take_spare(bytes);
+        if (e.buf.buffer == VK_NULL_HANDLE) {
+            ++graph_allocs;
+            if (!create_buffer(bytes, e.buf, err)) return false;
+        }
         if (constant) {
+            graph_upload_bytes += bytes;
             std::memcpy(e.buf.mapped, host, static_cast<size_t>(bytes));
             if (!e.buf.coherent) {
                 VkMappedMemoryRange range{};
@@ -607,7 +656,8 @@ struct VulkanComputeBackend::Impl {
                 range.size = VK_WHOLE_SIZE;
                 vkFlushMappedMemoryRanges(device, 1, &range);
             }
-        } else {
+        } else if (upload) {
+            graph_upload_bytes += bytes;
             std::memcpy(e.buf.mapped, host, static_cast<size_t>(bytes));
             if (!e.buf.coherent) {
                 VkMappedMemoryRange range{};
@@ -625,6 +675,16 @@ struct VulkanComputeBackend::Impl {
     bool graph_record(KernelId id, const void* const* hosts, const VkDeviceSize* sizes,
                       const bool* constants, uint32_t n, const void* pc, uint32_t pc_size,
                       uint32_t gx, std::string* err) {
+        const auto record_start = std::chrono::steady_clock::now();
+        struct RecordTimer {
+            std::chrono::steady_clock::time_point start;
+            double* sink;
+            ~RecordTimer() {
+                *sink += std::chrono::duration<double, std::milli>(
+                             std::chrono::steady_clock::now() - start)
+                             .count();
+            }
+        } record_timer{record_start, &graph_record_ms};
         if (!graph_active) {
             set_error(err, "graph_record without graph_begin");
             return false;
@@ -635,12 +695,16 @@ struct VulkanComputeBackend::Impl {
             return false;
         }
         for (uint32_t i = 0; i < n; ++i) {
-            if (!graph_ensure(hosts[i], sizes[i], constants && constants[i], err)) return false;
+            // The last binding is the output of every graph kernel; its buffer is
+            // fully overwritten, so uploading the host contents is wasted work.
+            const bool upload = (i + 1 != n);
+            if (!graph_ensure(hosts[i], sizes[i], constants && constants[i], err, upload))
+                return false;
         }
 
         VkDescriptorSetAllocateInfo ds_alloc{};
         ds_alloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        ds_alloc.descriptorPool = desc_pool;
+        ds_alloc.descriptorPool = graph_desc_pool;
         ds_alloc.descriptorSetCount = 1;
         ds_alloc.pSetLayouts = &kp->desc_set_layout;
         VkDescriptorSet desc_set = VK_NULL_HANDLE;
@@ -665,6 +729,7 @@ struct VulkanComputeBackend::Impl {
             writes[i].pBufferInfo = &infos[i];
         }
         vkUpdateDescriptorSets(device, n, writes.data(), 0, nullptr);
+        ++graph_set_updates;
 
         if (graph_need_barrier) {
             VkMemoryBarrier mb{};
@@ -1507,6 +1572,17 @@ bool VulkanComputeBackend::initialize(std::string* err) {
         set_error(err, "vkCreateDescriptorPool failed: " + std::to_string(res));
         return false;
     }
+    dp_info.maxSets = 1024;
+    VkDescriptorPoolSize graph_pool_size{};
+    graph_pool_size.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    graph_pool_size.descriptorCount = 4096;
+    dp_info.pPoolSizes = &graph_pool_size;
+    res = vkCreateDescriptorPool(impl_->device, &dp_info, nullptr, &impl_->graph_desc_pool);
+    if (res != VK_SUCCESS) {
+        impl_->destroy_all();
+        set_error(err, "vkCreateDescriptorPool (graph) failed: " + std::to_string(res));
+        return false;
+    }
 
     VkFenceCreateInfo fence_info{};
     fence_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
@@ -2214,6 +2290,18 @@ bool VulkanComputeBackend::graph_supported() {
 }
 
 bool VulkanComputeBackend::graph_begin(std::string* err) {
+    const auto begin_start = std::chrono::steady_clock::now();
+    struct BeginTimer {
+        std::chrono::steady_clock::time_point start;
+        double* sink;
+        ~BeginTimer() {
+            if (sink) {
+                *sink += std::chrono::duration<double, std::milli>(
+                             std::chrono::steady_clock::now() - start)
+                             .count();
+            }
+        }
+    } begin_timer{begin_start, impl_ ? &impl_->graph_begin_ms : nullptr};
     if (!impl_ || !impl_->initialized) {
         set_error(err, "VulkanComputeBackend is not initialized");
         return false;
@@ -2223,8 +2311,11 @@ bool VulkanComputeBackend::graph_begin(std::string* err) {
         set_error(err, "graph_begin while another graph is recording");
         return false;
     }
-    if (vkResetDescriptorPool(d.device, d.desc_pool, 0) != VK_SUCCESS) {
-        set_error(err, "vkResetDescriptorPool failed in graph_begin");
+    // Fresh descriptor sets per inference. Reusing them across submissions
+    // crashed inside the Samsung Vulkan driver; allocating 102 sets from the
+    // dedicated graph pool costs under a millisecond, so correctness wins.
+    if (vkResetDescriptorPool(d.device, d.graph_desc_pool, 0) != VK_SUCCESS) {
+        set_error(err, "vkResetDescriptorPool (graph) failed in graph_begin");
         return false;
     }
     if (vkResetCommandBuffer(d.cmd_buf, 0) != VK_SUCCESS) {
@@ -2241,13 +2332,18 @@ bool VulkanComputeBackend::graph_begin(std::string* err) {
     // Activation buffers of the previous graph are not valid for this one.
     for (auto it = d.graph_buffers.begin(); it != d.graph_buffers.end();) {
         if (!it->second.constant) {
-            d.destroy_buffer(it->second.buf);
+            d.keep_spare(it->second.buf);
             it = d.graph_buffers.erase(it);
         } else {
             it->second.written = false;
             ++it;
         }
     }
+    d.graph_allocs = 0;
+    d.graph_record_ms = 0.0;
+    d.graph_readback_ms = 0.0;
+    d.graph_upload_bytes = 0;
+    d.graph_set_updates = 0;
     d.graph_active = true;
     d.graph_need_barrier = false;
     d.graph_last_ms = 0.0;
@@ -2426,7 +2522,7 @@ bool VulkanComputeBackend::graph_matmul(const float* a, const float* b, float* c
     return true;
 }
 
-bool VulkanComputeBackend::graph_end(std::string* err) {
+bool VulkanComputeBackend::graph_end(std::string* err, const std::vector<const void*>* host_needed) {
     if (!impl_ || !impl_->graph_active) {
         set_error(err, "graph_end without graph_begin");
         return false;
@@ -2452,24 +2548,36 @@ bool VulkanComputeBackend::graph_end(std::string* err) {
     }
     const auto t1 = std::chrono::steady_clock::now();
     d.graph_last_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    const auto read_start = std::chrono::steady_clock::now();
+    std::unordered_set<const void*> needed;
+    if (host_needed) needed.insert(host_needed->begin(), host_needed->end());
     for (auto& kv : d.graph_buffers) {
-        if (kv.second.written && kv.second.buf.mapped) {
-            std::memcpy(const_cast<void*>(kv.first), kv.second.buf.mapped,
-                        static_cast<size_t>(kv.second.bytes));
-        }
+        if (!kv.second.written || !kv.second.buf.mapped) continue;
+        if (host_needed && needed.find(kv.first) == needed.end()) continue;
+        std::memcpy(const_cast<void*>(kv.first), kv.second.buf.mapped,
+                    static_cast<size_t>(kv.second.bytes));
     }
+    d.graph_readback_ms = std::chrono::duration<double, std::milli>(
+                              std::chrono::steady_clock::now() - read_start)
+                              .count();
     if (std::getenv("EXYNOVA_ONNX_TRACE")) {
-        std::fprintf(stderr, "[graph] submit %.2f ms\n", d.graph_last_ms);
+        std::fprintf(stderr,
+                     "[graph] submit %.2f ms allocs %u spare %zu record %.2f read %.2f begin %.2f "
+                     "sets %u up %.1f MB\n",
+                     d.graph_last_ms, d.graph_allocs, d.graph_spare.size(), d.graph_record_ms,
+                     d.graph_readback_ms, d.graph_begin_ms, d.graph_set_updates,
+                     static_cast<double>(d.graph_upload_bytes) / (1024.0 * 1024.0));
     }
     for (auto it = d.graph_buffers.begin(); it != d.graph_buffers.end();) {
         if (!it->second.constant) {
-            d.destroy_buffer(it->second.buf);
+            d.keep_spare(it->second.buf);
             it = d.graph_buffers.erase(it);
         } else {
             it->second.written = false;
             ++it;
         }
     }
+    d.graph_allocs = 0;
     d.graph_active = false;
     d.graph_need_barrier = false;
     return true;

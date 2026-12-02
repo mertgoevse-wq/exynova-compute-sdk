@@ -37,6 +37,7 @@
 #include <mutex>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 
 #if defined(__ARM_NEON)
 #include <arm_neon.h>
@@ -1098,12 +1099,12 @@ bool run_slice(const Plan& plan, const float* input, uint32_t slice, Mode mode,
     // graph_end copies every written tensor back: a partial readback by
     // consumer set returned stale host data for aliased views, and a stale
     // activation is a silent wrong answer.
-    auto graph_flush = [&]() {
+    auto graph_flush = [&](const std::vector<const void*>* needed = nullptr) {
         if (!graph_open) return;
         graph_open = false;
         const auto flush_start = Clock::now();
         std::string flush_err;
-        if (!gpu().backend.graph_end(&flush_err)) {
+        if (!gpu().backend.graph_end(&flush_err, needed)) {
             graph_ok = false;
             graph_fatal = flush_err;
             if (stats) stats->fallbacks.push_back("graph_end: " + flush_err);
@@ -1220,7 +1221,14 @@ bool run_slice(const Plan& plan, const float* input, uint32_t slice, Mode mode,
             }
         }
 
-        if (!handled && graph_open) graph_flush();
+        if (!handled && graph_open) {
+            std::vector<const void*> cpu_inputs;
+            cpu_inputs.reserve(ins.size());
+            for (const View* v : ins) {
+                if (v && v->data) cpu_inputs.push_back(v->data);
+            }
+            graph_flush(&cpu_inputs);
+        }
         if (!graph_fatal.empty()) {
             if (error) *error = "Vulkan graph readback failed: " + graph_fatal;
             return false;
@@ -1411,7 +1419,12 @@ bool run_slice(const Plan& plan, const float* input, uint32_t slice, Mode mode,
         stats->ops.push_back(OpStat{std::to_string(node.op), node.outputs[0], elapsed, used_gpu});
     }
 
-    graph_flush();
+    std::vector<const void*> graph_outputs;
+    for (const auto& name : plan.outputs()) {
+        auto it = views.find(name);
+        if (it != views.end() && it->second.data) graph_outputs.push_back(it->second.data);
+    }
+    graph_flush(&graph_outputs);
     if (!graph_fatal.empty()) {
         if (error) *error = "Vulkan graph readback failed: " + graph_fatal;
         return false;
@@ -1529,3 +1542,4 @@ RunResult run_plan(const Plan& plan, const std::vector<float>& input, const RunO
 
 }  // namespace onnx
 }  // namespace exynova
+

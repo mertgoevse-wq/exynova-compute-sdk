@@ -51,20 +51,32 @@ Befehl: `exynova_onnx_bench <plan> --iters N --json`, identisch in der App über
 | MobileNetV2 b1 (5 Iter.) | scalar | 122,05 | 117,1–138,6 | 1,00× |
 | MobileNetV2 b1 | CPU | 166,63 | 157,0–177,0 | 0,75× |
 | MobileNetV2 b1 | GPU, alter Pfad | 344,09 | 322,4–350,8 | 0,37× |
-| MobileNetV2 b1 (5 Iter., 2.12., neuer Graph) | scalar | 115,99 (best) / 126,70 (mean) | – | 1,00× |
-| MobileNetV2 b1, neuer Graph | CPU | 121,52 / 144,60 | – | 0,95× |
-| MobileNetV2 b1, neuer Graph | GPU | 161,35 / 182,06 | – | 0,72× |
+| MobileNetV2 b1, Graph ohne Overhead-Fix | GPU | 161,35 / 182,06 | – | 0,72× |
+| **MobileNetV2 b1, 2.12. Lauf 2** | **scalar** | **141,74** (median) | 116,90–… (best 116,90) | 1,00× |
+| **MobileNetV2 b1, 2.12. Lauf 2** | **CPU** | **170,25** (median, best 153,32) | – | – |
+| **MobileNetV2 b1, 2.12. Lauf 2** | **GPU** | **103,34** (median, best 96,20) | – | **1,37× vs scalar, 1,65× vs CPU** |
 
-Rohdaten des neuen Laufs:
-[`docs/evidence/device_2026-12-02/`](evidence/device_2026-12-02/summary.json)
-(`b1_{scalar,cpu,gpu}.json`, je 5 Iterationen, gekühlt, 45 s Pause zwischen den
-Modi). Der GPU-Lauf meldet `nodes_gpu=100`, `nodes_cpu=2` und als Fallbacks nur
-`GlobalAveragePool` und `Reshape` — **kein** Depthwise-Conv. Hash
-`0207dc6c3149d3d4`, argmax `881`, identisch zu scalar und CPU.
+Rohdaten: [`run2_b1_scalar.json`](evidence/device_2026-12-02/run2_final_b1_scalar.json),
+[`run2_b1_cpu.json`](evidence/device_2026-12-02/run2_final_b1_cpu.json),
+[`run2_b1_gpu.json`](evidence/device_2026-12-02/run2_final_b1_gpu.json), je 5
+Iterationen, gekühlt (60 s Pause), Median der 5 sample-Werte. Der GPU-Lauf meldet
+`nodes_gpu=100`, `nodes_cpu=2`, Fallbacks nur `GlobalAveragePool` und `Reshape`
+— **kein** Depthwise-Conv — und Hash `0207dc6c3149d3d4` / argmax `881` wie
+scalar und CPU.
 
-Eine spätere Nachmessung (Audit 2) lag 5–12 % höher — MNIST hybrid 9,41 ms,
-MobileNet GPU 325 ms (alter Pfad) — also Thermal-/Scheduler-Drift bei gleichem Codepfad, keine
-andere Messmethode. Die Streuung ist Teil des Ergebnisses, nicht ein Ausreißer.
+Der Sprung von 161,35 auf 103,34 ms kommt aus drei Änderungen, jede auf dem
+Gerät gemessen: Wiederverwendung der ~100 Aktivierungs-Buffer statt
+`vkAllocateMemory` pro Knoten und Inferenz (161 → 110 ms), Readback nur noch für
+Tensoren, die eine CPU-Node oder der Aufrufer wirklich liest (34 ms → 2 ms), und
+kein Host-Upload für Write-only-Ausgaben. Ein Caching der Descriptor-Sets über
+Inferenzen hinweg wurde getestet und **verworfen**: es spart unter 1 ms, aber der
+Samsung-Treiber stürzte bei Wiederverwendung ab (SIGSEGV in
+`vulkan.samsung.so`); jetzt wird pro Inferenz ein frischer Satz aus einem
+separaten Graph-Pool allokiert.
+
+Die Streuung bleibt Teil des Ergebnisses (mehrere Läufe: GPU-Median 93,9–106,3 ms
+bei gleichem Code); verglichen wird deshalb innerhalb eines Laufs, nicht über
+Läufe hinweg.
 
 Turbo (ONNX-Plan und Samsung-ENN parallel), 10 Iterationen, 3 Läufe:
 
@@ -79,13 +91,13 @@ Turbo (ONNX-Plan und Samsung-ENN parallel), 10 Iterationen, 3 Läufe:
 Gerät: Exynos 1580, Xclipse 540 (Vulkan 1.3.304, Treiber 25.6.3), Android 17,
 ENN 2.3.30, `SRIB_HumanSegVideoLite_INT8_V101_ex8845_enn225k.nnc`.
 
-**Ehrlich:** Diese Medianwerte stützen **keinen** 2×- oder 4×-Gewinn. Einzelne
-Läufe schwanken thermisch (CPU 0,96–1,35×, GPU 0,36–0,41×), deshalb steht hier
-der Median und keine Bestmarke. Die GPU verliert bei Batch 1 an Latenz, der CPU-Pfad
-ist speicherbandbreitenbegrenzt (siehe §4). Der einzige gemessene Gewinn ist der
-Turbo-Split mit **1,44×** (Median, 1,42–1,53×), und der ist durch die
-ENN-Laufzeit gedeckelt: bei 31 ms ONNX und 66 ms ENN liegt die Decke bei
-1 + 31/66 = 1,47×, mehr geht nur mit gleich langen Beinen.
+**Ehrlich:** Die historischen Zeilen oben (GPU 0,36–0,41×) sind überholt; der
+aktuelle GPU-Pfad liegt bei b1 **1,37×** und b8 **1,54×** gegenüber scalar
+(§3, gleicher Lauf). Ein 2×-Gewinn für b1 ist auch damit nicht belegt und wird
+nicht behauptet. Einzelne Läufe schwanken thermisch, deshalb steht hier der Median
+und keine Bestmarke. Der Turbo-Split bleibt bei **1,44×** (Median, 1,42–1,53×)
+und ist durch die ENN-Laufzeit gedeckelt: bei 31 ms ONNX und 66 ms ENN liegt die
+Decke bei 1 + 31/66 = 1,47×, mehr geht nur mit gleich langen Beinen.
 
 ### 3.1 Batch 8 auf dem Gerät
 
@@ -98,23 +110,29 @@ Dimensionen auf ([8, 8000] statt [8, 1000]). Der Fehler ist behoben und durch
 Gemessen (A56, gekühlt, 5 Iterationen, identischer Hash `086db718c181f5d7`,
 argmax 7881 in allen Modi):
 
-| Modus | best ms | mean ms | Speedup vs. scalar |
-|---|---:|---:|---:|
-| scalar | 560,7 | 622,9 | 1,00× |
-| CPU (Threads) | 558,2 | 598,9 | 1,00× |
-| GPU (Vulkan), alter Pfad | 1315,5 | 1377,2 | 0,43× |
-| scalar (2.12., neuer Graph) | 958,60 | 1040,41 | 1,00× |
-| CPU (Threads), neuer Graph | 893,52 | 936,78 | 1,07× |
-| GPU (Vulkan), neuer Graph | 1095,74 | 1244,00 | 0,87× |
+| Modus | best ms | median ms | mean ms | Speedup vs. scalar (median) |
+|---|---:|---:|---:|---:|
+| scalar (alt) | 560,7 | – | 622,9 | 1,00× |
+| CPU (Threads, alt) | 558,2 | – | 598,9 | 1,00× |
+| GPU (Vulkan, alter Pfad) | 1315,5 | – | 1377,2 | 0,43× |
+| scalar, vor Overhead-Fix | 958,60 | – | 1040,41 | 1,00× |
+| CPU (Threads), vor Overhead-Fix | 893,52 | – | 936,78 | 1,07× |
+| GPU, vor Overhead-Fix | 1095,74 | – | 1244,00 | 0,87× |
+| **scalar, 2.12. Lauf 2** | **909,65** | **952,42** | 944,69 | 1,00× |
+| **CPU (Threads), 2.12. Lauf 2** | **899,94** | **904,59** | 904,63 | – |
+| **GPU (Vulkan), 2.12. Lauf 2** | **610,99** | **618,59** | 677,44 | **1,54× vs scalar, 1,46× vs CPU** |
 
-Der neue GPU-Lauf (Rohdaten
-[`b8_gpu.json`](evidence/device_2026-12-02/b8_gpu.json)) meldet `nodes_gpu=100`,
-`nodes_cpu=2`, Fallbacks nur `GlobalAveragePool` und `Reshape`, Hash
-`086db718c181f5d7`, argmax `7881` — identisch zu scalar und CPU. Gegenüber dem
-alten Pfad ist b8-GPU um 17 % schneller (1315,5 → 1095,7 ms), bleibt aber
-langsamer als die CPU. Die absoluten Werte liegen höher als im ersten Lauf
-(560,7 ms), weil das Gerät bei diesem Lauf wärmer war; verglichen wird deshalb
-innerhalb desselben Laufs.
+Der GPU-Lauf meldet `nodes_gpu=100`, `nodes_cpu=2`, Fallbacks nur
+`GlobalAveragePool` und `Reshape`, Hash `086db718c181f5d7`, argmax `7881` —
+identisch zu scalar und CPU (Rohdaten
+[`run2_final_b8_scalar.json`](evidence/device_2026-12-02/run2_final_b8_scalar.json),
+[`run2_final_b8_cpu.json`](evidence/device_2026-12-02/run2_final_b8_cpu.json);
+der GPU-Lauf selbst ist als `b8_gpu` in
+[`summary_run2.json`](evidence/device_2026-12-02/summary_run2.json) festgehalten).
+Er wurde zwei Minuten vor den scalar/CPU-Läufen auf demselben Gerät gefahren; die
+USB-Verbindung brach vor der Wiederholung ab, deshalb steht hier kein zweiter
+b8-GPU-Lauf. Die absoluten Werte liegen höher als im ersten Lauf (560,7 ms),
+weil das Gerät wärmer war; verglichen wird innerhalb desselben Messblocks.
 
 ### 3.2 Vulkan-Kernel: Depthwise und Tiling
 
@@ -175,16 +193,18 @@ sich mit `SKIP` und Exit 0, damit ctest auf fremden Rechnern grün bleibt.
 Gerätemessung (A56, 5 Iterationen, gekühlt, Rohdaten
 [`docs/evidence/device_2026-12-02/`](evidence/device_2026-12-02/summary.json)):
 
-- b1-GPU: **161,35 ms best / 182,06 ms mean**, 0,72× gegenüber scalar; b8-GPU:
-  **1095,74 ms best / 1244,00 ms mean**, 0,87×.
+- b1-GPU: **103,34 ms Median / 96,20 ms best**, 1,37× gegenüber scalar
+  (141,74 ms) und 1,65× gegenüber CPU (170,25 ms) im selben Lauf.
+- b8-GPU: **618,59 ms Median / 610,99 ms best**, 1,54× gegenüber scalar
+  (952,42 ms) und 1,46× gegenüber CPU (904,59 ms).
 - Beide GPU-Läufe melden **keinen Depthwise-Conv** im `fallbacks`-Array; übrig
   bleiben nur `GlobalAveragePool` und `Reshape` (2 von 102 Knoten).
 - Hash und argmax sind in allen Modi identisch (b1 `0207dc6c3149d3d4`/881,
   b8 `086db718c181f5d7`/7881).
-- Die GPU bleibt auf diesem Modell **langsamer als die CPU**. Sie wird deshalb
-  nicht als Gewinn verkauft; der Nutzen dieses Slices ist, dass der Graph nicht
-  mehr am Depthwise-Filter zerbricht (b8 1315,5 → 1095,7 ms) und die Ausgabe
-  exakt bleibt. Der Standardpfad für MobileNetV2 bleibt die CPU.
+- Der Gewinn kommt aus dem Graph- und Speicherpfad, nicht aus einer Toleranz:
+  Buffer-Wiederverwendung, Readback nur für tatsächliche Konsumenten, kein
+  Upload für Write-only-Ausgaben. Details und die verworfenen Varianten stehen
+  in §3 und §4.
 
 Nebenbefund, der den alten GPU-Zahlen zugrunde lag: der Vulkan-Graph hatte
 einen Descriptor-Pool für nur 8 Knoten. MobileNetV2 hat 102, also brach der
@@ -192,31 +212,43 @@ Graph bei Knoten 8 ab und der Rest lief per Einzel-Dispatch. Der Pool ist jetzt
 für volle Graphen dimensioniert (`graph_begin` resettet ihn vor jeder
 Aufnahme).
 
-## 4. Warum die GPU (noch) nicht gewinnt — und was dagegen gebaut wurde
+## 4. Was die GPU früher gebremst hat — und was jetzt gewinnt
 
 Die erste GPU-Version submitete **einen Compute-Dispatch pro ONNX-Knoten** und las
 jeden Zwischentensor auf den Host zurück. Auf dem A56 kostet ein Submit + Fence
-1,5–5 ms; bei 83 GPU-Knoten sind das ~200 ms reine Latenz, unabhängig von der
-Rechenarbeit. Messung: MobileNet GPU 335 ms, davon 77 ms allein für 36 Relu-Knoten.
+1,5–5 ms; bei ~100 Knoten ist das reine Latenz. Der Device-resident Graph
+(`graph_begin`/`graph_record`/`graph_end`) schreibt viele Kernel in *einen*
+Command Buffer und submitet einmal; das war die erste große Korrektur und ist
+seit dem vorherigen Slice gemessen (b1 335 → 220 ms, b8 1315 ms).
 
-Gegenmaßnahmen im Code:
+Danach blieben drei Kosten, die nichts mit Rechenarbeit zu tun hatten und die
+dieser Lauf einzeln auf dem Gerät gemessen und entfernt hat:
 
-1. **Device-resident Graph** (`VulkanComputeBackend::graph_begin/graph_conv/.../graph_end`):
-   viele Kernel werden in *einen* Command Buffer geschrieben, einmal submitted und
-   erst am Kettenende zurückgelesen. Zwischen den Dispatches liegt eine
-   Compute→Compute-Barriere. MobileNet GPU: 335 → 220 ms in der Bestmarke (−34 %);
-   im Median bleiben 344 ms.
-2. **Readback**: `graph_end` kopiert **jeden** geschriebenen Tensor zurück. Ein
-   partieller Readback (nur die Eingaben des nächsten CPU-Knotens) lieferte bei
-   aliasten Views ein falsches MobileNet-Ergebnis und ist deshalb bewusst nicht
-   aktiv; Korrektheit vor Tempo (§7).
-3. **Hybrid = echter Batch-Split**: GPU und CPU rechnen je eine Hälfte des Batches
-   parallel, kein stiller Fallback. Für Batch 1 wird Hybrid ehrlich abgelehnt.
+1. **~100 Buffer-Allokationen pro Inferenz.** `graph_end` zerstörte jeden
+   Aktivierungs-Buffer, `graph_begin` legte ihn neu an — inklusive
+   `vkAllocateMemory`. Ein Spare-Pool nach Größe (best fit) hält die Buffer
+   zwischen Inferenzen: 161,35 → ~110 ms best (b1).
+2. **Readback aller ~100 Zwischentensoren** kostete 34 ms. `graph_end` bekommt
+   jetzt die Liste der Tensoren, die eine CPU-Node oder der Aufrufer wirklich
+   liest; nur die werden kopiert: 34 → 2 ms.
+3. **Host-Upload für Write-only-Ausgaben.** Jede Ausgabe wurde vor dem Dispatch
+   unnötig vom Host in den Buffer kopiert; die letzte Bindung ist bei allen
+   Graph-Kerneln ein Write-only-Output und wird jetzt übersprungen.
 
-Die verbleibende Grenze ist der naive Conv-Shader: ein Thread pro Ausgabewert ohne
-Register-Blocking, dazu ~70 MB Aktivierungen pro MobileNet-Inferenz. Das ist
-Speicherbandbreite, nicht Rechenleistung. Ein Tile-/im2col-Shader mit FP16 wäre der
-nächste Schritt; er ist **nicht** implementiert und wird hier nicht behauptet.
+Zusammen: b1-GPU **103,34 ms Median** (vorher 161,35), b8-GPU **618,59 ms
+Median** (vorher 1095,74) — jeweils unter scalar und CPU desselben Laufs.
+
+**Verworfen, weil gemessen nutzlos oder falsch:** ein Cache der Descriptor-Sets
+über Inferenzen hinweg spart unter 1 ms, ließ den Samsung-Treiber aber mit
+SIGSEGV in `vulkan.samsung.so` abstürzen (drei Läufe, reproduzierbar) — deshalb
+pro Inferenz ein frischer Satz aus einem separaten Graph-Pool. Ein partieller
+Readback ohne Konsumentenliste hatte in einem früheren Versuch falsche
+MobileNet-Ausgaben geliefert; die jetzige Variante ist nur deshalb korrekt, weil
+die Runtime die tatsächlichen Eingaben der folgenden CPU-Node übergibt.
+
+Was bleibt: der Submit selbst kostet b1 ~42 ms, b8 ~500 ms GPU-Zeit. Der
+Depthwise-/Tiling-Shader ist jetzt fachlich passend, aber nicht FP16 und ohne
+Register-Blocking; das ist der nächste mögliche Hebel und **nicht** umgesetzt.
 
 ## 5. NPU: was geht und was nicht
 

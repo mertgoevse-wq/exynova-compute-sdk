@@ -174,7 +174,11 @@ public:
                       uint32_t K, bool b_is_constant = true, std::string* err = nullptr);
     // Submits the recorded graph, waits, and copies every written tensor back
     // to the host pointer it was recorded with.
-    bool graph_end(std::string* err = nullptr);
+    // host_needed limits the device->host copy to tensors a CPU node (or the
+    // caller) will actually read. Copying all ~100 activations cost 34 ms of a
+    // 137 ms GPU inference on the A56.
+    bool graph_end(std::string* err = nullptr,
+                   const std::vector<const void*>* host_needed = nullptr);
 
 private:
     struct Impl;

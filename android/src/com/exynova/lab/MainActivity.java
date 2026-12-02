@@ -2790,10 +2790,6 @@ public class MainActivity extends Activity {
 
     // The Lab shows a four-line readout, not a JSON wall; the full report is
     // written to onnx_bench.json / onnx_turbo.json for evidence.
-    // The Lab shows a four-line readout, not a JSON wall; the full report is
-    // written to onnx_bench.json / onnx_turbo.json for evidence.
-    // The Lab shows a four-line readout, not a JSON wall; the full report is
-    // written to onnx_bench.json / onnx_turbo.json for evidence.
     private String prettyJson(String raw) {
         try {
             JSONObject root = new JSONObject(raw);
