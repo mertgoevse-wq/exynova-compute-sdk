@@ -85,26 +85,31 @@ Die Streuung bleibt Teil des Ergebnisses (mehrere Läufe: GPU-Median 93,9–106,
 bei gleichem Code); verglichen wird deshalb innerhalb eines Laufs, nicht über
 Läufe hinweg.
 
-Turbo (ONNX-Plan und Samsung-ENN parallel), 10 Iterationen, 3 Läufe:
+Turbo (ONNX-Plan und Samsung-ENN parallel), 10 Iterationen, frischer Lauf vom
+3.12. über den App-Pfad, Rohdaten
+[`app_turbo_b8_enn.json`](evidence/device_2026-12-02/app_turbo_b8_enn.json):
 
-| Größe | Median |
+| Größe | Wert |
 |---|---:|
-| sequenziell (ONNX b8 + ENN) | 105,6 ms (104,7–111,2) |
-| parallel | 69,1 ms (66,1–69,6) |
-| Speedup | **1,44×** Median (1,42–1,53×) |
-| ONNX-Anteil parallel | 30,8 ms |
-| ENN-Anteil parallel | 66,2 ms |
+| sequenziell (ONNX b8 + ENN) | 90,58 ms |
+| parallel | 67,35 ms |
+| Speedup | **1,35×** |
+| ONNX-Anteil parallel | 28,55 ms |
+| ENN-Anteil parallel | 64,20 ms |
 
 Gerät: Exynos 1580, Xclipse 540 (Vulkan 1.3.304, Treiber 25.6.3), Android 17,
-ENN 2.3.30, `SRIB_HumanSegVideoLite_INT8_V101_ex8845_enn225k.nnc`.
+ENN 2.3.30, `SRIB_HumanSegVideoLite_INT8_V101_ex8845_enn225k.nnc`. Ein früherer
+Dreifach-Lauf mit Median 1,44× wird hier nicht mehr als Zahl geführt, weil seine
+Rohdateien nicht archiviert wurden; der frische Lauf ist vollständig belegt.
 
 **Ehrlich:** Die historischen Zeilen oben (GPU 0,36–0,41×) sind überholt; der
 aktuelle GPU-Pfad liegt bei b1 **1,37×** und b8 **1,54×** gegenüber scalar
 (§3, gleicher Lauf). Ein 2×-Gewinn für b1 ist auch damit nicht belegt und wird
 nicht behauptet. Einzelne Läufe schwanken thermisch, deshalb steht hier der Median
-und keine Bestmarke. Der Turbo-Split bleibt bei **1,44×** (Median, 1,42–1,53×)
-und ist durch die ENN-Laufzeit gedeckelt: bei 31 ms ONNX und 66 ms ENN liegt die
-Decke bei 1 + 31/66 = 1,47×, mehr geht nur mit gleich langen Beinen.
+und keine Bestmarke. Der frische Turbo-Lauf liegt bei **1,35×** (90,58 → 67,35 ms)
+und ist durch die ENN-Laufzeit gedeckelt: bei 28,55 ms ONNX und 64,20 ms ENN
+liegt die Decke bei 1 + 28,55/64,20 = 1,44×, mehr geht nur mit gleich langen
+Beinen.
 
 ### 3.1 Batch 8 auf dem Gerät
 
@@ -137,9 +142,46 @@ identisch zu scalar und CPU (Rohdaten
 der GPU-Lauf selbst ist als `b8_gpu` in
 [`summary_run2.json`](evidence/device_2026-12-02/summary_run2.json) festgehalten).
 Er wurde zwei Minuten vor den scalar/CPU-Läufen auf demselben Gerät gefahren; die
-USB-Verbindung brach vor der Wiederholung ab, deshalb steht hier kein zweiter
-b8-GPU-Lauf. Die absoluten Werte liegen höher als im ersten Lauf (560,7 ms),
-weil das Gerät wärmer war; verglichen wird innerhalb desselben Messblocks.
+USB-Verbindung brach vor der Wiederholung ab. Nach dem Reconnect am 3.12. lief
+ein frischer b8-GPU-Lauf derselben Builds
+([`cli_b8_gpu_run3.json`](evidence/device_2026-12-02/cli_b8_gpu_run3.json)):
+**691,20 ms Median** (best 652,47; die erste Iteration enthält den Warmup mit
+1282,11 ms), `nodes_gpu=100`, `nodes_cpu=2`, dieselben zwei Fallbacks und
+Hash/argmax `086db718c181f5d7`/7881. Der dokumentierte Blockwert bleibt
+**618,59 ms**; der neue Lauf ist eine separate Verifikation, keine Ersetzung.
+Die absoluten Werte liegen höher als im ersten Lauf (560,7 ms), weil das Gerät
+wärmer war; verglichen wird innerhalb desselben Messblocks.
+
+### 3.2b App-Reproduktion auf dem A56 (3.12.)
+
+Die frisch gebaute APK (`15.066.004 B`, SHA-256 in der Vergleichsdatei) wurde per
+`adb install -r` installiert; beide Pläne lagen unter
+`/sdcard/Android/data/com.exynova.lab/files/`. Der Bench lief zweimal über den
+realen App-Pfad (`am start ... --ez run_onnx_bench true`), die App schrieb
+`onnx_bench.json`, das nach jedem Lauf gezogen wurde:
+
+| Modell | Modus | Median ms | Hash | argmax | nodes_gpu / nodes_cpu |
+|---|---|---:|---|---:|---:|
+| b1 | scalar | 91,44 | `0207dc6c3149d3d4` | 881 | 0 / 102 |
+| b1 | CPU | 91,56 | `0207dc6c3149d3d4` | 881 | 0 / 102 |
+| b1 | **GPU** | **54,35** | `0207dc6c3149d3d4` | 881 | **100 / 2** |
+| b8 | scalar | 694,05 | `086db718c181f5d7` | 7881 | 0 / 102 |
+| b8 | CPU | 740,93 | `086db718c181f5d7` | 7881 | 0 / 102 |
+| b8 | **GPU** | **464,13** | `086db718c181f5d7` | 7881 | **100 / 2** |
+| b8 | Hybrid | 419,77 | `086db718c181f5d7` | 7881 | 100 / 104 |
+
+Rohdaten: [`app_b1_bench.json`](evidence/device_2026-12-02/app_b1_bench.json),
+[`app_b8_bench.json`](evidence/device_2026-12-02/app_b8_bench.json), frischer
+CLI-Vergleichslauf derselben Session
+[`cli_b1_gpu_run3.json`](evidence/device_2026-12-02/cli_b1_gpu_run3.json),
+[`cli_b8_gpu_run3.json`](evidence/device_2026-12-02/cli_b8_gpu_run3.json) und die
+maschinell geprüfte Gegenüberstellung
+[`app_vs_cli_2026-12-02.json`](evidence/device_2026-12-02/app_vs_cli_2026-12-02.json).
+Für b1 und b8 sind `output_hash`, `argmax`, `nodes_gpu`, `nodes_cpu` und die
+`fallbacks`-Liste zwischen App und CLI **identisch**, und in keinem Fallback
+steht ein Depthwise-Conv. Die App lief wärmer als der CLI-Lauf davor, deshalb
+sind die ms-Zahlen dieses Blocks nicht mit §3 gleichzusetzen; §3 behält die
+dokumentierten 103,34 / 618,59 ms.
 
 ### 3.2 Vulkan-Kernel: Depthwise und Tiling
 
@@ -188,7 +230,17 @@ Host-Beweis (dieser Lauf, Rohdaten in
 
 Fallback-Einträge nennen die Conv-Art jetzt beim Namen (`Conv(depthwise)`,
 `Conv(group=N)`, sonst nur `Conv`), damit die Zielvorgabe „kein Depthwise-Conv im
-`fallbacks`-Array" überhaupt prüfbar ist. Asymmetrische Pads (`pads=[t,l,b,r]` mit
+`fallbacks`-Array" überhaupt prüfbar ist.
+
+Geprüfter Write-only-Vertrag statt Konvention: `vulkan_graph_contract.h` führt
+für alle 17 graph-fähigen Kernel Name, Binding-Anzahl und Write-only-Maske;
+jeder `graph_*`-Aufruf übergibt seine Maske explizit an `graph_record`, das sie
+gegen diesen Vertrag prüft. `tests/test_graph_contract.cpp` (ctest) akzeptiert
+die echten Masken und lehnt fehlende (`0`), umsortierte (Ausgabe auf Binding 0),
+aus dem Kernel herausragende und zu einem anderen Kernel gehörende Masken ab.
+Dieselbe Testdatei belegt den Readback-Filter: eine Aktivierung, die nur ein
+weiterer GPU-Knoten liest, wird **nicht** zurückgelesen; eine von einer CPU-Node
+oder als Plan-Ausgabe gelesene **schon**. Asymmetrische Pads (`pads=[t,l,b,r]` mit
 `t != b` oder `l != r`) bleiben bewusst auf der CPU: beide Shader nehmen einen
 Pad-Wert pro Achse, ein anderer Output-Rahmen würde sonst über den Puffer
 schreiben.
@@ -235,12 +287,18 @@ dieser Lauf einzeln auf dem Gerät gemessen und entfernt hat:
    Aktivierungs-Buffer, `graph_begin` legte ihn neu an — inklusive
    `vkAllocateMemory`. Ein Spare-Pool nach Größe (best fit) hält die Buffer
    zwischen Inferenzen: 161,35 → ~110 ms best (b1).
-2. **Readback aller ~100 Zwischentensoren** kostete 34 ms. `graph_end` bekommt
-   jetzt die Liste der Tensoren, die eine CPU-Node oder der Aufrufer wirklich
-   liest; nur die werden kopiert: 34 → 2 ms.
+2. **Readback aller ~100 Zwischentensoren.** `graph_end` bekommt jetzt die Liste
+   der Tensoren, die eine CPU-Node oder der Aufrufer wirklich liest; nur die
+   werden kopiert. Die archivierte Trace-Datei zeigt `read 0,01–0,38 ms` und
+   `allocs 206 → 0/2`; vorher kopierte `graph_end` jeden geschriebenen Tensor.
 3. **Host-Upload für Write-only-Ausgaben.** Jede Ausgabe wurde vor dem Dispatch
-   unnötig vom Host in den Buffer kopiert; die letzte Bindung ist bei allen
-   Graph-Kerneln ein Write-only-Output und wird jetzt übersprungen.
+   unnötig vom Host in den Buffer kopiert. Welche Bindings nur geschrieben
+   werden, steht jetzt pro Kernel als explizite Maske in
+   `backends/vulkan/include/exynova/vulkan_graph_contract.h` (kein
+   „Binding n-1 ist die Ausgabe" mehr); `graph_record` prüft die Maske gegen den
+   Vertrag und meldet eine falsche, fehlende oder umsortierte Angabe als Fehler,
+   statt still veraltete Bytes zu lesen. `tests/test_graph_contract.cpp` deckt
+   genau diese Fälle ab (siehe §3.2).
 
 Zusammen: b1-GPU **103,34 ms Median** (vorher 161,35), b8-GPU **618,59 ms
 Median** (vorher 1095,74) — jeweils unter scalar und CPU desselben Laufs.
@@ -296,9 +354,10 @@ adb shell am start -n com.exynova.lab/.MainActivity \
   1,54× (b8) gegenüber scalar im selben Lauf (§3). Die Behauptung „mindestens
   doppelt“ ist mit diesem Modell, dieser Batch-Größe und diesen Kernen nicht belegbar.
 - **Turbo-Decke:** Für zwei ungleich lange Beine ist der maximale Speedup
-  `1 + min/max`. Bei 31 ms ONNX und 66 ms ENN sind das 1,47× theoretisch, im
-  Median 1,44× gemessen (Einzelbestmarke 1,53×). Mehr geht nur, wenn beide Beine
-  gleich lang sind oder ein Bein schneller wird.
+  `1 + min/max`. Bei 28,55 ms ONNX und 64,20 ms ENN sind das 1,44× theoretisch,
+  im frischen Lauf 1,35× gemessen
+  ([`app_turbo_b8_enn.json`](evidence/device_2026-12-02/app_turbo_b8_enn.json)).
+  Mehr geht nur, wenn beide Beine gleich lang sind oder ein Bein schneller wird.
 - **GPU-Hash:** Der Graph-Pfad liefert für MNIST und MobileNet denselben Hash wie
   scalar/CPU (bit-identisch). Der Readback ist auf die Tensoren begrenzt, die eine
   CPU-Node oder der Aufrufer tatsächlich liest (`graph_end(err, host_needed)`);

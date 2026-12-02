@@ -108,8 +108,10 @@ Die Tabelle nutzt die neuesten 32-Token-Läufe; frühere Werte (0.5B 4,65–5,10
 ## 5. ONNX auf dem Gerät (A56, 2026-12-02)
 
 Gemessen mit `exynova_onnx_bench`; die App ruft denselben Pfad über
-`nativeRunOnnxBenchJson` auf. Die Reproduktion in der installierten App auf dem
-Gerät steht noch aus (USB-Verbindung nach der CLI-Messung verloren); siehe
+`nativeRunOnnxBenchJson` auf. Die installierte App auf dem A56 reproduzierte die
+CLI-Werte für b1 und b8 (gleicher Hash, argmax, `nodes_gpu/nodes_cpu`,
+`fallbacks`), Rohdaten in `docs/evidence/device_2026-12-02/app_*_bench.json` und
+`app_vs_cli_2026-12-02.json`; siehe
 [`docs/ONNX_DEVICE.md`](docs/ONNX_DEVICE.md) für Aufbau, Grenzen und Repro-Befehle:
 
 | Modell | Modus | Median ms | min–max | vs. scalar |
@@ -127,8 +129,8 @@ Gerät steht noch aus (USB-Verbindung nach der CLI-Messung verloren); siehe
 | **MobileNetV2 b8 (2.12., Lauf 2)** | **CPU** | **904,59** | best 899,94 | – |
 | **MobileNetV2 b8 (2.12., Lauf 2)** | **GPU** | **618,59** | best 610,99 | **1,54×** |
 
-Turbo (ONNX-Plan + Samsung-ENN parallel): 105,6 ms sequenziell → 69,1 ms parallel,
-**1,44×** (Median aus 3 Läufen, 1,42–1,53×). Der device-residente Graph und der
+Turbo (ONNX-Plan + Samsung-ENN parallel): 90,58 ms sequenziell → 67,35 ms parallel,
+**1,35×** (frischer App-Lauf, Rohdaten `docs/evidence/device_2026-12-02/app_turbo_b8_enn.json`). Der device-residente Graph und der
 Buffer-/Readback-Pfad drehen das MobileNet-Bild: GPU b1 **1,37×**, b8 **1,54×**
 gegenüber scalar (Median, gleicher Lauf, Rohdaten in
 `docs/evidence/device_2026-12-02/summary_run2.json`). Die früheren 0,37× kamen von

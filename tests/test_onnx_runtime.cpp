@@ -5,8 +5,10 @@
 // the test the audit asked for: the ONNX path is not allowed to be a plan that
 // nobody executes.
 
+#include "exynova/onnx_bench.h"
 #include "exynova/onnx_runtime.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -71,6 +73,60 @@ size_t argmax(const std::vector<float>& v, size_t offset, size_t stride) {
 }
 
 }  // namespace
+
+void check_bench_samples(const std::string& plan_path) {
+    using exynova::onnx::bench_plan_file;
+    using exynova::onnx::bench_report_json;
+    auto report = bench_plan_file(plan_path, 5, 1);
+    check(report.ok && !report.modes.empty(), "bench_plan_file produced a report (" + report.error + ")");
+    if (!report.ok || report.modes.empty()) return;
+
+    const auto& scalar = report.modes.front();
+    check(scalar.mode == "scalar", "first bench mode is scalar");
+    check(scalar.samples.size() == 5, "bench keeps all five raw iteration samples");
+
+    std::vector<double> sorted = scalar.samples;
+    std::sort(sorted.begin(), sorted.end());
+    const double recomputed = sorted[sorted.size() / 2];
+    check(std::fabs(recomputed - scalar.median_ms) < 1e-9,
+          "median_ms equals the median of the raw samples");
+
+    const std::string json = bench_report_json(report);
+    const size_t mode_pos = json.find("\"mode\":\"scalar\"");
+    check(mode_pos != std::string::npos, "JSON contains the scalar mode");
+    const size_t samples_pos = json.find("\"samples\":[", mode_pos);
+    check(samples_pos != std::string::npos, "JSON serializes the raw samples");
+    if (samples_pos == std::string::npos) return;
+
+    std::vector<double> serialized;
+    const char* p = json.c_str() + samples_pos + std::strlen("\"samples\":[");
+    char* end = nullptr;
+    while (p && *p && *p != ']') {
+        const double v = std::strtod(p, &end);
+        if (end == p) break;
+        serialized.push_back(v);
+        p = end;
+        if (*p == ',') ++p;
+    }
+    check(serialized.size() == scalar.samples.size(),
+          "serialized samples count matches the in-memory samples");
+    check(!serialized.empty() && std::fabs(serialized.front() - scalar.samples.front()) < 1e-3,
+          "serialized samples keep their values");
+
+    std::vector<double> from_json = serialized;
+    std::sort(from_json.begin(), from_json.end());
+    const double json_median = from_json[from_json.size() / 2];
+    check(std::fabs(json_median - scalar.median_ms) < 1e-3,
+          "median recomputed from serialized samples matches median_ms");
+
+    const size_t median_pos = json.find("\"median_ms\":", mode_pos);
+    check(median_pos != std::string::npos, "JSON contains median_ms");
+    if (median_pos != std::string::npos) {
+        const double printed = std::strtod(json.c_str() + median_pos + std::strlen("\"median_ms\":"),
+                                           nullptr);
+        check(std::fabs(printed - scalar.median_ms) < 1e-3, "JSON median_ms matches the report");
+    }
+}
 
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -160,6 +216,8 @@ int main() {
     } else {
         check(false, "load mnist-12-b8.exyndev (" + batch_error + ")");
     }
+
+    check_bench_samples(plan_path);
 
     // Rejecting garbage must be loud.
     exynova::onnx::Plan garbage;

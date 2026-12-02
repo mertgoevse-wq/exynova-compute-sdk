@@ -36,6 +36,10 @@ class _TradeOraPaperHttpHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
+        # The client uses Connection: close; flushing before the handler closes
+        # the socket keeps Windows from resetting the connection while the
+        # response is still buffered.
+        self.wfile.flush()
 
     def _read_json_body(self) -> dict[str, Any] | None:
         raw_len = self.headers.get("Content-Length")
@@ -66,6 +70,17 @@ class _TradeOraPaperHttpHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path or "/"
 
+        # Read the request body before any early rejection. Closing a POST
+        # connection with unread body bytes makes Windows send an RST, which
+        # discards the 403 we just wrote and surfaces as a flaky
+        # ConnectionAbortedError (WinError 10053) in the caller.
+        payload: dict[str, Any] = {}
+        if method == "POST":
+            body = self._read_json_body()
+            if body is None:
+                return
+            payload = body
+
         if path.startswith("/v1/broker") or "/broker/" in path:
             self._send_json(
                 HTTPStatus.FORBIDDEN,
@@ -88,13 +103,6 @@ class _TradeOraPaperHttpHandler(BaseHTTPRequestHandler):
                 {"ok": False, "error": f"method_not_allowed:{method}", "allowed": list(allowed_methods)},
             )
             return
-
-        payload: dict[str, Any] = {}
-        if method == "POST":
-            body = self._read_json_body()
-            if body is None:
-                return
-            payload = body
 
         with self.server._state_lock:
             self.server.request_count += 1

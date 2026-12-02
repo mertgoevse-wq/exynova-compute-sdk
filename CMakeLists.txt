@@ -102,6 +102,12 @@ if(EXYNOVA_BUILD_HOST_TOOLS)
     add_test(NAME test_onnx_runtime COMMAND test_onnx_runtime
              WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
+    add_executable(test_graph_contract
+        tests/test_graph_contract.cpp
+    )
+    target_include_directories(test_graph_contract PRIVATE backends/vulkan/include)
+    add_test(NAME test_graph_contract COMMAND test_graph_contract)
+
     add_executable(test_conv_kernels
         tests/test_conv_kernels.cpp
     )

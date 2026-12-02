@@ -7,6 +7,7 @@
 #endif
 
 #include "exynova/vulkan_backend.h"
+#include "exynova/vulkan_graph_contract.h"
 
 #ifdef EXYNOVA_ANDROID
 #  include "../generated/shaders_spv.h"
@@ -17,7 +18,6 @@
 #include <cmath>
 #include <cstring>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 namespace exynova {
@@ -269,6 +269,7 @@ inline bool is_tiled4_kernel(KernelId id) {
 }
 
 struct KernelSpec {
+    const char*     name;
     const uint32_t* code;
     size_t          code_bytes;
     uint32_t        num_buffers;
@@ -278,43 +279,43 @@ struct KernelSpec {
 KernelSpec get_kernel_spec(KernelId id) {
     switch (id) {
         case KernelId::Add:
-            return {spv::kShader_vec_add, sizeof(spv::kShader_vec_add), 3, sizeof(uint32_t)};
+            return {"vec_add", spv::kShader_vec_add, sizeof(spv::kShader_vec_add), 3, sizeof(uint32_t)};
         case KernelId::Mul:
-            return {spv::kShader_vec_mul, sizeof(spv::kShader_vec_mul), 3, sizeof(uint32_t)};
+            return {"vec_mul", spv::kShader_vec_mul, sizeof(spv::kShader_vec_mul), 3, sizeof(uint32_t)};
         case KernelId::Relu:
-            return {spv::kShader_relu, sizeof(spv::kShader_relu), 2, sizeof(uint32_t)};
+            return {"relu", spv::kShader_relu, sizeof(spv::kShader_relu), 2, sizeof(uint32_t)};
         case KernelId::Silu:
-            return {spv::kShader_silu, sizeof(spv::kShader_silu), 2, sizeof(uint32_t)};
+            return {"silu", spv::kShader_silu, sizeof(spv::kShader_silu), 2, sizeof(uint32_t)};
         case KernelId::Softmax:
-            return {spv::kShader_softmax, sizeof(spv::kShader_softmax), 2, 2 * sizeof(uint32_t)};
+            return {"softmax", spv::kShader_softmax, sizeof(spv::kShader_softmax), 2, 2 * sizeof(uint32_t)};
         case KernelId::MatMul:
-            return {spv::kShader_matmul_f32, sizeof(spv::kShader_matmul_f32), 3, 3 * sizeof(uint32_t)};
+            return {"matmul_f32", spv::kShader_matmul_f32, sizeof(spv::kShader_matmul_f32), 3, 3 * sizeof(uint32_t)};
         case KernelId::RMSNorm:
-            return {spv::kShader_rmsnorm, sizeof(spv::kShader_rmsnorm), 3, 2 * sizeof(uint32_t)};
+            return {"rmsnorm", spv::kShader_rmsnorm, sizeof(spv::kShader_rmsnorm), 3, 2 * sizeof(uint32_t)};
         case KernelId::RoPE:
-            return {spv::kShader_rope_f32, sizeof(spv::kShader_rope_f32), 2, 5 * sizeof(uint32_t)};
+            return {"rope_f32", spv::kShader_rope_f32, sizeof(spv::kShader_rope_f32), 2, 5 * sizeof(uint32_t)};
         case KernelId::MatVecQ8_0:
-            return {spv::kShader_matvec_q8_0, sizeof(spv::kShader_matvec_q8_0), 4, 2 * sizeof(uint32_t)};
+            return {"matvec_q8_0", spv::kShader_matvec_q8_0, sizeof(spv::kShader_matvec_q8_0), 4, 2 * sizeof(uint32_t)};
         case KernelId::MatVecQ4_0:
-            return {spv::kShader_matvec_q4_0, sizeof(spv::kShader_matvec_q4_0), 4, 2 * sizeof(uint32_t)};
+            return {"matvec_q4_0", spv::kShader_matvec_q4_0, sizeof(spv::kShader_matvec_q4_0), 4, 2 * sizeof(uint32_t)};
         case KernelId::MatVecQ4_0Tiled4:
-            return {spv::kShader_matvec_q4_0_tiled4, sizeof(spv::kShader_matvec_q4_0_tiled4), 4, 2 * sizeof(uint32_t)};
+            return {"matvec_q4_0_tiled4", spv::kShader_matvec_q4_0_tiled4, sizeof(spv::kShader_matvec_q4_0_tiled4), 4, 2 * sizeof(uint32_t)};
         case KernelId::MatVecQ4_0Tiled4W128:
-            return {spv::kShader_matvec_q4_0_tiled4_w128, sizeof(spv::kShader_matvec_q4_0_tiled4_w128), 4, 2 * sizeof(uint32_t)};
+            return {"matvec_q4_0_tiled4_w128", spv::kShader_matvec_q4_0_tiled4_w128, sizeof(spv::kShader_matvec_q4_0_tiled4_w128), 4, 2 * sizeof(uint32_t)};
         case KernelId::MatMulQ4_0Batched:
-            return {spv::kShader_matmul_q4_0_batched, sizeof(spv::kShader_matmul_q4_0_batched), 4, 4 * sizeof(uint32_t)};
+            return {"matmul_q4_0_batched", spv::kShader_matmul_q4_0_batched, sizeof(spv::kShader_matmul_q4_0_batched), 4, 4 * sizeof(uint32_t)};
         case KernelId::MatVecF16:
-            return {spv::kShader_matvec_f16, sizeof(spv::kShader_matvec_f16), 3, 2 * sizeof(uint32_t)};
+            return {"matvec_f16", spv::kShader_matvec_f16, sizeof(spv::kShader_matvec_f16), 3, 2 * sizeof(uint32_t)};
         case KernelId::Conv2D:
-            return {spv::kShader_conv2d_f32, sizeof(spv::kShader_conv2d_f32), 4, 13 * sizeof(uint32_t)};
+            return {"conv2d_f32", spv::kShader_conv2d_f32, sizeof(spv::kShader_conv2d_f32), 4, 13 * sizeof(uint32_t)};
         case KernelId::Conv2DTiled:
-            return {spv::kShader_conv2d_f32_tiled, sizeof(spv::kShader_conv2d_f32_tiled), 4,
+            return {"conv2d_f32_tiled", spv::kShader_conv2d_f32_tiled, sizeof(spv::kShader_conv2d_f32_tiled), 4,
                     13 * sizeof(uint32_t)};
         case KernelId::Conv2DDepthwise:
-            return {spv::kShader_conv2d_depthwise_f32, sizeof(spv::kShader_conv2d_depthwise_f32), 4,
+            return {"conv2d_depthwise_f32", spv::kShader_conv2d_depthwise_f32, sizeof(spv::kShader_conv2d_depthwise_f32), 4,
                     13 * sizeof(uint32_t)};
     }
-    return {nullptr, 0, 0, 0};
+    return {nullptr, nullptr, 0, 0, 0};
 }
 
 struct KernelPipeline {
@@ -324,6 +325,7 @@ struct KernelPipeline {
     VkPipeline            pipeline        = VK_NULL_HANDLE;
     uint32_t              num_buffers     = 0;
     uint32_t              push_const_bytes = 0;
+    const char*           name            = nullptr;
 };
 
 struct GpuBuffer {
@@ -597,13 +599,25 @@ struct VulkanComputeBackend::Impl {
     std::string graph_plan_tag;
     bool graph_active = false;
     bool graph_need_barrier = false;
-    double graph_last_ms = 0.0;
-    uint32_t graph_allocs = 0;
-    double graph_record_ms = 0.0;
-    double graph_readback_ms = 0.0;
-    uint64_t graph_upload_bytes = 0;
-    uint32_t graph_set_updates = 0;
-    double graph_begin_ms = 0.0;
+    // Trace-only counters for EXYNOVA_ONNX_TRACE. They feed one line and are
+    // never read by a correctness or benchmark decision.
+    struct GraphProfile {
+        double submit_ms = 0.0;
+        double record_ms = 0.0;
+        double readback_ms = 0.0;
+        double begin_ms = 0.0;
+        uint32_t allocs = 0;
+        uint32_t set_updates = 0;
+        uint64_t upload_bytes = 0;
+        void reset_timings() {
+            submit_ms = 0.0;
+            record_ms = 0.0;
+            readback_ms = 0.0;
+            allocs = 0;
+            set_updates = 0;
+            upload_bytes = 0;
+        }
+    } graph_profile;
 
     GpuBuffer take_spare(VkDeviceSize bytes) {
         size_t best = graph_spare.size();
@@ -636,7 +650,7 @@ struct VulkanComputeBackend::Impl {
         if (it != graph_buffers.end() && it->second.bytes >= bytes) {
             GraphEntry& e = it->second;
             if (!constant && !e.written && upload) {
-                graph_upload_bytes += bytes;
+                graph_profile.upload_bytes += bytes;
                 std::memcpy(e.buf.mapped, host, static_cast<size_t>(bytes));
                 if (!e.buf.coherent) {
                     VkMappedMemoryRange range{};
@@ -658,11 +672,11 @@ struct VulkanComputeBackend::Impl {
         e.constant = constant;
         e.buf = constant ? GpuBuffer{} : take_spare(bytes);
         if (e.buf.buffer == VK_NULL_HANDLE) {
-            ++graph_allocs;
+            ++graph_profile.allocs;
             if (!create_buffer(bytes, e.buf, err)) return false;
         }
         if (constant) {
-            graph_upload_bytes += bytes;
+            graph_profile.upload_bytes += bytes;
             std::memcpy(e.buf.mapped, host, static_cast<size_t>(bytes));
             if (!e.buf.coherent) {
                 VkMappedMemoryRange range{};
@@ -673,7 +687,7 @@ struct VulkanComputeBackend::Impl {
                 vkFlushMappedMemoryRanges(device, 1, &range);
             }
         } else if (upload) {
-            graph_upload_bytes += bytes;
+            graph_profile.upload_bytes += bytes;
             std::memcpy(e.buf.mapped, host, static_cast<size_t>(bytes));
             if (!e.buf.coherent) {
                 VkMappedMemoryRange range{};
@@ -689,9 +703,9 @@ struct VulkanComputeBackend::Impl {
     }
 
     bool graph_record(KernelId id, const void* const* hosts, const VkDeviceSize* sizes,
-                      const bool* constants, uint32_t n, const void* pc, uint32_t pc_size,
-                      uint32_t gx, std::string* err) {
-        ScopeTimer record_timer{std::chrono::steady_clock::now(), &graph_record_ms};
+                      const bool* constants, uint32_t n, uint32_t write_only_mask, const void* pc,
+                      uint32_t pc_size, uint32_t gx, std::string* err) {
+        ScopeTimer record_timer{std::chrono::steady_clock::now(), &graph_profile.record_ms};
         if (!graph_active) {
             set_error(err, "graph_record without graph_begin");
             return false;
@@ -701,10 +715,17 @@ struct VulkanComputeBackend::Impl {
             set_error(err, "graph_record binding count mismatch");
             return false;
         }
+        const std::string contract_error =
+            graph_write_only_contract_error(kp->name, n, write_only_mask);
+        if (!contract_error.empty()) {
+            set_error(err, std::string("graph_record(") + (kp->name ? kp->name : "?") +
+                               "): " + contract_error);
+            return false;
+        }
         for (uint32_t i = 0; i < n; ++i) {
-            // The last binding is the output of every graph kernel; its buffer is
-            // fully overwritten, so uploading the host contents is wasted work.
-            const bool upload = (i + 1 != n);
+            // Only bindings the shader actually reads are uploaded. Which ones
+            // those are is an explicit per-kernel contract, checked above.
+            const bool upload = graph_binding_needs_upload(write_only_mask, i);
             if (!graph_ensure(hosts[i], sizes[i], constants && constants[i], err, upload))
                 return false;
         }
@@ -736,7 +757,7 @@ struct VulkanComputeBackend::Impl {
             writes[i].pBufferInfo = &infos[i];
         }
         vkUpdateDescriptorSets(device, n, writes.data(), 0, nullptr);
-        ++graph_set_updates;
+        ++graph_profile.set_updates;
 
         if (graph_need_barrier) {
             VkMemoryBarrier mb{};
@@ -773,6 +794,7 @@ struct VulkanComputeBackend::Impl {
         }
 
         KernelPipeline kp;
+        kp.name = spec.name;
         kp.num_buffers = spec.num_buffers;
         kp.push_const_bytes = spec.push_const_bytes;
 
@@ -2307,8 +2329,9 @@ void VulkanComputeBackend::graph_note_plan(const std::string& plan_id) {
 }
 
 bool VulkanComputeBackend::graph_begin(std::string* err) {
+    if (impl_) impl_->graph_profile.begin_ms = 0.0;
     ScopeTimer begin_timer{std::chrono::steady_clock::now(),
-                           impl_ ? &impl_->graph_begin_ms : nullptr};
+                           impl_ ? &impl_->graph_profile.begin_ms : nullptr};
     if (!impl_ || !impl_->initialized) {
         set_error(err, "VulkanComputeBackend is not initialized");
         return false;
@@ -2336,21 +2359,23 @@ bool VulkanComputeBackend::graph_begin(std::string* err) {
         set_error(err, "vkBeginCommandBuffer failed in graph_begin");
         return false;
     }
-    // Activation buffers of the previous graph are not valid for this one.
-    // Keep the activation buffers alive until the next graph_begin. A branched
-    // plan may flush to the CPU, let a CPU node run, and then resume on the GPU
-    // using a tensor produced earlier on the device. Recycling here would erase
-    // that device copy, and the resume would re-upload a stale host copy.
-    // graph_begin recycles them into the spare pool for the next inference.
-    for (auto& kv : d.graph_buffers) kv.second.written = false;
-    d.graph_allocs = 0;
-    d.graph_record_ms = 0.0;
-    d.graph_readback_ms = 0.0;
-    d.graph_upload_bytes = 0;
-    d.graph_set_updates = 0;
+    // Activation buffers of the previous inference are not valid for this one,
+    // so recycle them into the spare pool. Within a run they stay valid: a
+    // branched plan can flush to the CPU and resume on the GPU with a tensor the
+    // device produced earlier, and recycling mid-run would erase that copy.
+    for (auto it = d.graph_buffers.begin(); it != d.graph_buffers.end();) {
+        if (!it->second.constant) {
+            d.keep_spare(it->second.buf);
+            it = d.graph_buffers.erase(it);
+        } else {
+            it->second.written = false;
+            ++it;
+        }
+    }
+    d.graph_profile.reset_timings();
     d.graph_active = true;
     d.graph_need_barrier = false;
-    d.graph_last_ms = 0.0;
+    d.graph_profile.submit_ms = 0.0;
     return true;
 }
 
@@ -2393,7 +2418,7 @@ bool VulkanComputeBackend::graph_conv(const float* input, const float* weight, c
     // dispatch count is N * C_out * H_out * ceil(W_out / 4).
     const uint32_t tasks = conv_dispatch::tiled_invocations(N, C_out, H_out, W_out);
     const uint32_t gx = conv_dispatch::workgroups(tasks);
-    if (!impl_->graph_record(KernelId::Conv2DTiled, hosts, sizes, constants, 4, &pc, sizeof(pc), gx,
+    if (!impl_->graph_record(KernelId::Conv2DTiled, hosts, sizes, constants, 4, 0b1000u, &pc, sizeof(pc), gx,
                              err)) {
         return false;
     }
@@ -2440,7 +2465,7 @@ bool VulkanComputeBackend::graph_conv_depthwise(const float* input, const float*
     const bool constants[4] = {false, true, true, false};
     const uint32_t tasks = conv_dispatch::depthwise_invocations(N, C, H_out, W_out);
     const uint32_t gx = conv_dispatch::workgroups(tasks);
-    if (!impl_->graph_record(KernelId::Conv2DDepthwise, hosts, sizes, constants, 4, &pc, sizeof(pc),
+    if (!impl_->graph_record(KernelId::Conv2DDepthwise, hosts, sizes, constants, 4, 0b1000u, &pc, sizeof(pc),
                              gx, err)) {
         return false;
     }
@@ -2458,7 +2483,7 @@ bool VulkanComputeBackend::graph_relu(const float* in, float* out, size_t count,
     const void* hosts[2] = {in, out};
     const VkDeviceSize sizes[2] = {count * sizeof(float), count * sizeof(float)};
     const bool constants[2] = {false, false};
-    if (!impl_->graph_record(KernelId::Relu, hosts, sizes, constants, 2, &n, sizeof(n),
+    if (!impl_->graph_record(KernelId::Relu, hosts, sizes, constants, 2, 0b10u, &n, sizeof(n),
                              (n + 255u) / 256u, err)) {
         return false;
     }
@@ -2477,7 +2502,7 @@ bool VulkanComputeBackend::graph_add(const float* a, const float* b, float* out,
     const VkDeviceSize sizes[3] = {count * sizeof(float), count * sizeof(float),
                                    count * sizeof(float)};
     const bool constants[3] = {false, false, false};
-    if (!impl_->graph_record(KernelId::Add, hosts, sizes, constants, 3, &n, sizeof(n),
+    if (!impl_->graph_record(KernelId::Add, hosts, sizes, constants, 3, 0b100u, &n, sizeof(n),
                              (n + 255u) / 256u, err)) {
         return false;
     }
@@ -2496,7 +2521,7 @@ bool VulkanComputeBackend::graph_softmax(const float* in, float* out, uint32_t r
     const VkDeviceSize sizes[2] = {static_cast<VkDeviceSize>(rows) * cols * sizeof(float),
                                    static_cast<VkDeviceSize>(rows) * cols * sizeof(float)};
     const bool constants[2] = {false, false};
-    if (!impl_->graph_record(KernelId::Softmax, hosts, sizes, constants, 2, pc, sizeof(pc), rows,
+    if (!impl_->graph_record(KernelId::Softmax, hosts, sizes, constants, 2, 0b10u, pc, sizeof(pc), rows,
                              err)) {
         return false;
     }
@@ -2518,7 +2543,7 @@ bool VulkanComputeBackend::graph_matmul(const float* a, const float* b, float* c
                                    static_cast<VkDeviceSize>(M) * N * sizeof(float)};
     const bool constants[3] = {false, b_is_constant, false};
     const uint32_t gx = (M * N + 255u) / 256u;
-    if (!impl_->graph_record(KernelId::MatMul, hosts, sizes, constants, 3, pc, sizeof(pc), gx,
+    if (!impl_->graph_record(KernelId::MatMul, hosts, sizes, constants, 3, 0b100u, pc, sizeof(pc), gx,
                              err)) {
         return false;
     }
@@ -2551,37 +2576,33 @@ bool VulkanComputeBackend::graph_end(std::string* err, const std::vector<const v
         return false;
     }
     const auto t1 = std::chrono::steady_clock::now();
-    d.graph_last_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    d.graph_profile.submit_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
     const auto read_start = std::chrono::steady_clock::now();
-    std::unordered_set<const void*> needed;
-    if (host_needed) needed.insert(host_needed->begin(), host_needed->end());
+    const bool has_needed_list = host_needed != nullptr;
+    const void* const* needed_list =
+        has_needed_list && !host_needed->empty() ? host_needed->data() : nullptr;
+    const size_t needed_count = has_needed_list ? host_needed->size() : 0;
     for (auto& kv : d.graph_buffers) {
         if (!kv.second.written || !kv.second.buf.mapped) continue;
-        if (host_needed && needed.find(kv.first) == needed.end()) continue;
+        if (!graph_readback_included(kv.first, needed_list, needed_count, has_needed_list)) continue;
         std::memcpy(const_cast<void*>(kv.first), kv.second.buf.mapped,
                     static_cast<size_t>(kv.second.bytes));
     }
-    d.graph_readback_ms = std::chrono::duration<double, std::milli>(
+    d.graph_profile.readback_ms = std::chrono::duration<double, std::milli>(
                               std::chrono::steady_clock::now() - read_start)
                               .count();
     if (std::getenv("EXYNOVA_ONNX_TRACE")) {
         std::fprintf(stderr,
                      "[graph] submit %.2f ms allocs %u spare %zu record %.2f read %.2f begin %.2f "
                      "sets %u up %.1f MB\n",
-                     d.graph_last_ms, d.graph_allocs, d.graph_spare.size(), d.graph_record_ms,
-                     d.graph_readback_ms, d.graph_begin_ms, d.graph_set_updates,
-                     static_cast<double>(d.graph_upload_bytes) / (1024.0 * 1024.0));
+                     d.graph_profile.submit_ms, d.graph_profile.allocs, d.graph_spare.size(), d.graph_profile.record_ms,
+                     d.graph_profile.readback_ms, d.graph_profile.begin_ms, d.graph_profile.set_updates,
+                     static_cast<double>(d.graph_profile.upload_bytes) / (1024.0 * 1024.0));
     }
-    for (auto it = d.graph_buffers.begin(); it != d.graph_buffers.end();) {
-        if (!it->second.constant) {
-            d.keep_spare(it->second.buf);
-            it = d.graph_buffers.erase(it);
-        } else {
-            it->second.written = false;
-            ++it;
-        }
-    }
-    d.graph_allocs = 0;
+    // Keep the activation buffers alive until the next graph_begin: a branched
+    // plan may resume on the GPU after this flush. graph_begin recycles them.
+    for (auto& kv : d.graph_buffers) kv.second.written = false;
+    d.graph_profile.allocs = 0;
     d.graph_active = false;
     d.graph_need_barrier = false;
     return true;
