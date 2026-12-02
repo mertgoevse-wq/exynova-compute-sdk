@@ -104,3 +104,23 @@ Die Tabelle nutzt die neuesten 32-Token-Läufe; frühere Werte (0.5B 4,65–5,10
 
 - **Host CPU (`Dell Latitude 5530`, `TinyStories-15M Q4_0`):** Load `44.27 ms`, TTFT `51.37 ms`, Decode **`87.16 tok/s`** (warm), Peak RSS `55.85 MiB`.
 - **Android Lab APK v6 (`ExyNovaHardwareLab-debug.apk`):** `Qwen2.5-1.5B Q4_0` Hybrid-Chat `2.85 tok/s`; 5/5 Samsung `.nnc` auf `/dev/vertex10` (`SRIB_HumanSeg` `6.34 ms`, `aifrc` `14.11 ms`, `SRIB_SID` `56.38 ms`, `Deblur` `140.22 ms`, `Upscaler 2X` `182.96 ms`).
+
+## 5. ONNX auf dem Gerät (A56, 2026-12-02)
+
+Gemessen mit `exynova_onnx_bench` und identisch in der App über `nativeRunOnnxBenchJson`
+(siehe [`docs/ONNX_DEVICE.md`](docs/ONNX_DEVICE.md) für Aufbau, Grenzen und Repro-Befehle):
+
+| Modell | Modus | best ms | ips | vs. scalar |
+|---|---|---:|---:|---:|
+| MNIST-12 b8 | scalar | 2,58 | 3.100 | 1,00× |
+| MNIST-12 b8 | CPU | 1,92 | 4.174 | 1,35× |
+| MNIST-12 b8 | GPU | 6,60 | 1.212 | 0,39× |
+| MobileNetV2 b1 | scalar | 90,96 | 11,0 | 1,00× |
+| MobileNetV2 b1 | CPU | 89,43 | 11,2 | 1,02× |
+| MobileNetV2 b1 | GPU | 219,99 | 4,5 | 0,41× |
+
+Turbo (ONNX-Plan + Samsung-ENN parallel): 105,55 ms sequenziell → 69,07 ms parallel,
+**1,53×**. Die GPU verliert bei Batch 1 an per-Dispatch-Submit-Latenz (1,5–5 ms pro
+Knoten); der device-residente Graph senkte MobileNet GPU von 335 auf 220 ms. Ein
+2×-Nachweis für MobileNet b1 ist mit diesem Shader und dieser Batch-Größe nicht
+erbracht und wird hier nicht behauptet.

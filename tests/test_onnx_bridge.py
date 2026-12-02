@@ -111,24 +111,28 @@ class ShapeAndPartitionTests(unittest.TestCase):
         self.assertEqual(plan["nodes"][0]["flops"], 442368)
         self.assertEqual(plan["nodes"][4]["flops"], 40960)
 
-    def test_all_nodes_are_structurally_npu_capable_but_not_executable(self) -> None:
+    def test_nodes_are_device_executable_but_never_npu_executable(self) -> None:
         plan = build_plan(read_onnx(_tiny_cnn()))
         self.assertEqual(plan["summary"]["nodes_by_target_pu"], {"NPU": 6})
         self.assertGreater(plan["summary"]["npu_structural_flop_share"], 0.9)
+        # The NPU stays structurally claimed and never executable (BLK-05).
         self.assertFalse(plan["status"]["npu_executable"])
         self.assertFalse(plan["status"]["isa_verified"])
         self.assertEqual(plan["status"]["blocker"], "BLK-05")
-        # Nothing may run on an NPU backend today.
         self.assertNotIn("NPU_ENN", plan["summary"]["nodes_by_runtime_backend"])
-        # Kernels exist, but no graph executor is wired into the runtime yet:
-        # the plan must not claim the model is runnable today.
+        # Since the .exyndev executor exists, supported nodes really are runnable
+        # today - on CPU/GPU only, and the status must say so explicitly.
         self.assertTrue(all(n["kernel_available"] for n in plan["nodes"]))
-        self.assertFalse(any(n["runnable_today"] for n in plan["nodes"]))
+        self.assertTrue(all(n["runnable_today"] for n in plan["nodes"]))
+        self.assertTrue(plan["status"]["device_executable"])
+        self.assertTrue(plan["status"]["cpu_executable"])
+        self.assertTrue(plan["status"]["gpu_executable"])
+        self.assertEqual(plan["status"]["device_unsupported_ops"], [])
+        self.assertEqual(plan["status"]["executor"], "runtime/onnx_runtime.cpp")
+        # NPU partitioning as a whole is still infeasible; the structural split
+        # remains complete so the report distinguishes intent from execution.
         self.assertFalse(plan["summary"]["partition_feasible"])
         self.assertTrue(plan["summary"]["structural_partition_complete"])
-        self.assertFalse(plan["status"]["gpu_executable"])
-        self.assertFalse(plan["status"]["cpu_executable"])
-        self.assertEqual(plan["status"]["executor"], "none")
 
     def test_dynamic_shape_rejects_npu_assignment(self) -> None:
         plan = build_plan(read_onnx(_tiny_cnn(dynamic_hw=True)))

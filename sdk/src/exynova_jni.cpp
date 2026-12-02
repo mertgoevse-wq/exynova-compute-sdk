@@ -11,6 +11,7 @@
 #include "exynova/ir.h"
 #include "exynova/llm_engine.h"
 #include "exynova/nnc_converter.h"
+#include "exynova/onnx_runtime.h"
 #include "exynova/partitioner.h"
 #include "exynova/runtime_executors.h"
 #include "exynova/vulkan_backend.h"
@@ -3300,6 +3301,8 @@ Java_com_exynova_lab_ExyNovaNative_nativeGenerateArtFrame(
     }
     env->SetIntArrayRegion(out_j, 0, static_cast<jsize>(pixels.size()), pixels.data());
 }
+
+#include "exynova_jni_onnx.inc"
 
 } // extern "C"
 

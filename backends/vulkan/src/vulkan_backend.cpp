@@ -205,6 +205,31 @@ bool VulkanComputeBackend::conv2d_nchw(const float*, const float*, const float*,
     return false;
 }
 
+bool VulkanComputeBackend::graph_supported() { return false; }
+bool VulkanComputeBackend::graph_begin(std::string* err) {
+    set_error(err, "VulkanComputeBackend is only supported on Android");
+    return false;
+}
+bool VulkanComputeBackend::graph_conv(const float*, const float*, const float*, float*, uint32_t,
+                                      uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
+                                      uint32_t, uint32_t, uint32_t, uint32_t, std::string* err) {
+    set_error(err, "VulkanComputeBackend is only supported on Android");
+    return false;
+}
+void VulkanComputeBackend::graph_mark_output(const float*) {}
+bool VulkanComputeBackend::graph_relu(const float*, float*, size_t, std::string*) { return false; }
+bool VulkanComputeBackend::graph_add(const float*, const float*, float*, size_t, std::string*) {
+    return false;
+}
+bool VulkanComputeBackend::graph_softmax(const float*, float*, uint32_t, uint32_t, std::string*) {
+    return false;
+}
+bool VulkanComputeBackend::graph_matmul(const float*, const float*, float*, uint32_t, uint32_t,
+                                        uint32_t, bool, std::string*) {
+    return false;
+}
+bool VulkanComputeBackend::graph_end(std::string*) { return false; }
+
 #else  // EXYNOVA_ANDROID
 
 namespace {
@@ -514,6 +539,139 @@ struct VulkanComputeBackend::Impl {
         destroy_buffer(sb);
         const VkDeviceSize alloc_sz = (needed_bytes < 65536ULL) ? 65536ULL : needed_bytes;
         return create_buffer(alloc_sz, sb, err);
+    }
+
+    // ---- device-resident graph state -------------------------------------
+    struct GraphEntry {
+        GpuBuffer buf;
+        VkDeviceSize bytes = 0;
+        bool constant = false;
+        bool written = false;
+    };
+    std::unordered_map<const void*, GraphEntry> graph_buffers;
+    std::vector<const void*> graph_outputs;
+    bool graph_active = false;
+    bool graph_need_barrier = false;
+    double graph_last_ms = 0.0;
+
+    void graph_flush_entry(GraphEntry& e) {
+        if (!e.buf.mapped || !e.buf.coherent) return;
+        // coherent host-visible memory: nothing to flush
+    }
+
+    bool graph_ensure(const void* host, VkDeviceSize bytes, bool constant, std::string* err) {
+        auto it = graph_buffers.find(host);
+        if (it != graph_buffers.end() && it->second.bytes >= bytes) {
+            GraphEntry& e = it->second;
+            if (!constant && !e.written) {
+                std::memcpy(e.buf.mapped, host, static_cast<size_t>(bytes));
+                if (!e.buf.coherent) {
+                    VkMappedMemoryRange range{};
+                    range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+                    range.memory = e.buf.memory;
+                    range.offset = 0;
+                    range.size = VK_WHOLE_SIZE;
+                    vkFlushMappedMemoryRanges(device, 1, &range);
+                }
+            }
+            return true;
+        }
+        if (it != graph_buffers.end()) {
+            destroy_buffer(it->second.buf);
+            graph_buffers.erase(it);
+        }
+        GraphEntry e;
+        e.bytes = bytes;
+        e.constant = constant;
+        if (!create_buffer(bytes, e.buf, err)) return false;
+        if (constant) {
+            std::memcpy(e.buf.mapped, host, static_cast<size_t>(bytes));
+            if (!e.buf.coherent) {
+                VkMappedMemoryRange range{};
+                range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+                range.memory = e.buf.memory;
+                range.offset = 0;
+                range.size = VK_WHOLE_SIZE;
+                vkFlushMappedMemoryRanges(device, 1, &range);
+            }
+        } else {
+            std::memcpy(e.buf.mapped, host, static_cast<size_t>(bytes));
+            if (!e.buf.coherent) {
+                VkMappedMemoryRange range{};
+                range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+                range.memory = e.buf.memory;
+                range.offset = 0;
+                range.size = VK_WHOLE_SIZE;
+                vkFlushMappedMemoryRanges(device, 1, &range);
+            }
+        }
+        graph_buffers.emplace(host, std::move(e));
+        return true;
+    }
+
+    bool graph_record(KernelId id, const void* const* hosts, const VkDeviceSize* sizes,
+                      const bool* constants, uint32_t n, const void* pc, uint32_t pc_size,
+                      uint32_t gx, std::string* err) {
+        if (!graph_active) {
+            set_error(err, "graph_record without graph_begin");
+            return false;
+        }
+        const KernelPipeline* kp = get_or_create_pipeline(id, err);
+        if (!kp || n != kp->num_buffers) {
+            set_error(err, "graph_record binding count mismatch");
+            return false;
+        }
+        for (uint32_t i = 0; i < n; ++i) {
+            if (!graph_ensure(hosts[i], sizes[i], constants && constants[i], err)) return false;
+        }
+
+        VkDescriptorSetAllocateInfo ds_alloc{};
+        ds_alloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        ds_alloc.descriptorPool = desc_pool;
+        ds_alloc.descriptorSetCount = 1;
+        ds_alloc.pSetLayouts = &kp->desc_set_layout;
+        VkDescriptorSet desc_set = VK_NULL_HANDLE;
+        if (vkAllocateDescriptorSets(device, &ds_alloc, &desc_set) != VK_SUCCESS) {
+            set_error(err, "vkAllocateDescriptorSets failed in graph_record");
+            return false;
+        }
+
+        std::vector<VkDescriptorBufferInfo> infos(n);
+        std::vector<VkWriteDescriptorSet> writes(n);
+        for (uint32_t i = 0; i < n; ++i) {
+            auto it = graph_buffers.find(hosts[i]);
+            infos[i].buffer = it->second.buf.buffer;
+            infos[i].offset = 0;
+            infos[i].range = sizes[i];
+            writes[i] = VkWriteDescriptorSet{};
+            writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[i].dstSet = desc_set;
+            writes[i].dstBinding = i;
+            writes[i].descriptorCount = 1;
+            writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[i].pBufferInfo = &infos[i];
+        }
+        vkUpdateDescriptorSets(device, n, writes.data(), 0, nullptr);
+
+        if (graph_need_barrier) {
+            VkMemoryBarrier mb{};
+            mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+            vkCmdPipelineBarrier(cmd_buf, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0,
+                                 nullptr);
+        }
+        vkCmdBindPipeline(cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, kp->pipeline);
+        vkCmdBindDescriptorSets(cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, kp->pipeline_layout, 0, 1,
+                                &desc_set, 0, nullptr);
+        if (pc && pc_size > 0) {
+            vkCmdPushConstants(cmd_buf, kp->pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                               pc_size, pc);
+        }
+        vkCmdDispatch(cmd_buf, gx, 1, 1);
+        graph_need_barrier = true;
+        return true;
     }
 
     const KernelPipeline* get_or_create_pipeline(KernelId id, std::string* err) {
@@ -2032,6 +2190,238 @@ bool VulkanComputeBackend::conv2d_nchw(const float* input, const float* weight, 
     const uint32_t gx = (total_out + 255u) / 256u;
     return impl_->dispatch_kernel(KernelId::Conv2D, bindings, 4,
                                   &pc, sizeof(pc), gx, 1, 1, gpu_us, err);
+}
+
+bool VulkanComputeBackend::graph_supported() {
+    return impl_ && impl_->initialized;
+}
+
+bool VulkanComputeBackend::graph_begin(std::string* err) {
+    if (!impl_ || !impl_->initialized) {
+        set_error(err, "VulkanComputeBackend is not initialized");
+        return false;
+    }
+    Impl& d = *impl_;
+    if (d.graph_active) {
+        set_error(err, "graph_begin while another graph is recording");
+        return false;
+    }
+    if (vkResetDescriptorPool(d.device, d.desc_pool, 0) != VK_SUCCESS) {
+        set_error(err, "vkResetDescriptorPool failed in graph_begin");
+        return false;
+    }
+    if (vkResetCommandBuffer(d.cmd_buf, 0) != VK_SUCCESS) {
+        set_error(err, "vkResetCommandBuffer failed in graph_begin");
+        return false;
+    }
+    VkCommandBufferBeginInfo begin{};
+    begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (vkBeginCommandBuffer(d.cmd_buf, &begin) != VK_SUCCESS) {
+        set_error(err, "vkBeginCommandBuffer failed in graph_begin");
+        return false;
+    }
+    // Activation buffers of the previous graph are not valid for this one.
+    for (auto it = d.graph_buffers.begin(); it != d.graph_buffers.end();) {
+        if (!it->second.constant) {
+            d.destroy_buffer(it->second.buf);
+            it = d.graph_buffers.erase(it);
+        } else {
+            it->second.written = false;
+            ++it;
+        }
+    }
+    d.graph_active = true;
+    d.graph_need_barrier = false;
+    d.graph_last_ms = 0.0;
+    d.graph_outputs.clear();
+    return true;
+}
+
+void VulkanComputeBackend::graph_mark_output(const float* host) {
+    if (!impl_ || !host) return;
+    for (const void* p : impl_->graph_outputs) {
+        if (p == host) return;
+    }
+    impl_->graph_outputs.push_back(host);
+}
+
+bool VulkanComputeBackend::graph_conv(const float* input, const float* weight, const float* bias,
+                                      float* out, uint32_t N, uint32_t C_in, uint32_t H_in,
+                                      uint32_t W_in, uint32_t C_out, uint32_t KH, uint32_t KW,
+                                      uint32_t stride_h, uint32_t stride_w, uint32_t pad_h,
+                                      uint32_t pad_w, std::string* err) {
+    if (!impl_ || !impl_->graph_active) {
+        set_error(err, "graph_conv without graph_begin");
+        return false;
+    }
+    if (!input || !weight || !out) {
+        set_error(err, "Null pointer passed to graph_conv");
+        return false;
+    }
+    if (H_in + 2u * pad_h < KH || W_in + 2u * pad_w < KW) {
+        set_error(err, "Kernel exceeds padded input in graph_conv");
+        return false;
+    }
+    std::vector<float> zero_bias;
+    const float* bias_ptr = bias;
+    if (!bias_ptr) {
+        zero_bias.assign(C_out, 0.0f);
+        bias_ptr = zero_bias.data();
+    }
+    const uint32_t H_out = (H_in + 2u * pad_h - KH) / stride_h + 1u;
+    const uint32_t W_out = (W_in + 2u * pad_w - KW) / stride_w + 1u;
+    const VkDeviceSize bytes_in = static_cast<VkDeviceSize>(N) * C_in * H_in * W_in * sizeof(float);
+    const VkDeviceSize bytes_w = static_cast<VkDeviceSize>(C_out) * C_in * KH * KW * sizeof(float);
+    const VkDeviceSize bytes_b = static_cast<VkDeviceSize>(C_out) * sizeof(float);
+    const VkDeviceSize bytes_out = static_cast<VkDeviceSize>(N) * C_out * H_out * W_out * sizeof(float);
+    struct PushConst {
+        uint32_t N, C_in, H_in, W_in, C_out, H_out, W_out, KH, KW, stride_h, stride_w, pad_h, pad_w;
+    } pc{N, C_in, H_in, W_in, C_out, H_out, W_out, KH, KW, stride_h, stride_w, pad_h, pad_w};
+    const void* hosts[4] = {input, weight, bias_ptr, out};
+    const VkDeviceSize sizes[4] = {bytes_in, bytes_w, bytes_b, bytes_out};
+    const bool constants[4] = {false, true, true, false};
+    const uint32_t total_out = N * C_out * H_out * W_out;
+    const uint32_t gx = (total_out + 255u) / 256u;
+    if (!impl_->graph_record(KernelId::Conv2D, hosts, sizes, constants, 4, &pc, sizeof(pc), gx,
+                             err)) {
+        return false;
+    }
+    impl_->graph_buffers[out].written = true;
+    return true;
+}
+
+bool VulkanComputeBackend::graph_relu(const float* in, float* out, size_t count,
+                                      std::string* err) {
+    if (!impl_ || !impl_->graph_active) {
+        set_error(err, "graph_relu without graph_begin");
+        return false;
+    }
+    const uint32_t n = static_cast<uint32_t>(count);
+    const void* hosts[2] = {in, out};
+    const VkDeviceSize sizes[2] = {count * sizeof(float), count * sizeof(float)};
+    const bool constants[2] = {false, false};
+    if (!impl_->graph_record(KernelId::Relu, hosts, sizes, constants, 2, &n, sizeof(n),
+                             (n + 255u) / 256u, err)) {
+        return false;
+    }
+    impl_->graph_buffers[out].written = true;
+    return true;
+}
+
+bool VulkanComputeBackend::graph_add(const float* a, const float* b, float* out, size_t count,
+                                     std::string* err) {
+    if (!impl_ || !impl_->graph_active) {
+        set_error(err, "graph_add without graph_begin");
+        return false;
+    }
+    const uint32_t n = static_cast<uint32_t>(count);
+    const void* hosts[3] = {a, b, out};
+    const VkDeviceSize sizes[3] = {count * sizeof(float), count * sizeof(float),
+                                   count * sizeof(float)};
+    const bool constants[3] = {false, false, false};
+    if (!impl_->graph_record(KernelId::Add, hosts, sizes, constants, 3, &n, sizeof(n),
+                             (n + 255u) / 256u, err)) {
+        return false;
+    }
+    impl_->graph_buffers[out].written = true;
+    return true;
+}
+
+bool VulkanComputeBackend::graph_softmax(const float* in, float* out, uint32_t rows,
+                                         uint32_t cols, std::string* err) {
+    if (!impl_ || !impl_->graph_active) {
+        set_error(err, "graph_softmax without graph_begin");
+        return false;
+    }
+    const uint32_t pc[2] = {rows, cols};
+    const void* hosts[2] = {in, out};
+    const VkDeviceSize sizes[2] = {static_cast<VkDeviceSize>(rows) * cols * sizeof(float),
+                                   static_cast<VkDeviceSize>(rows) * cols * sizeof(float)};
+    const bool constants[2] = {false, false};
+    if (!impl_->graph_record(KernelId::Softmax, hosts, sizes, constants, 2, pc, sizeof(pc), rows,
+                             err)) {
+        return false;
+    }
+    impl_->graph_buffers[out].written = true;
+    return true;
+}
+
+bool VulkanComputeBackend::graph_matmul(const float* a, const float* b, float* c, uint32_t M,
+                                        uint32_t N, uint32_t K, bool b_is_constant,
+                                        std::string* err) {
+    if (!impl_ || !impl_->graph_active) {
+        set_error(err, "graph_matmul without graph_begin");
+        return false;
+    }
+    const uint32_t pc[3] = {M, N, K};
+    const void* hosts[3] = {a, b, c};
+    const VkDeviceSize sizes[3] = {static_cast<VkDeviceSize>(M) * K * sizeof(float),
+                                   static_cast<VkDeviceSize>(K) * N * sizeof(float),
+                                   static_cast<VkDeviceSize>(M) * N * sizeof(float)};
+    const bool constants[3] = {false, b_is_constant, false};
+    const uint32_t gx = (M * N + 255u) / 256u;
+    if (!impl_->graph_record(KernelId::MatMul, hosts, sizes, constants, 3, pc, sizeof(pc), gx,
+                             err)) {
+        return false;
+    }
+    impl_->graph_buffers[c].written = true;
+    return true;
+}
+
+bool VulkanComputeBackend::graph_end(std::string* err) {
+    if (!impl_ || !impl_->graph_active) {
+        set_error(err, "graph_end without graph_begin");
+        return false;
+    }
+    Impl& d = *impl_;
+    if (vkEndCommandBuffer(d.cmd_buf) != VK_SUCCESS) {
+        set_error(err, "vkEndCommandBuffer failed in graph_end");
+        return false;
+    }
+    vkResetFences(d.device, 1, &d.fence);
+    VkSubmitInfo submit{};
+    submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &d.cmd_buf;
+    const auto t0 = std::chrono::steady_clock::now();
+    if (vkQueueSubmit(d.queue, 1, &submit, d.fence) != VK_SUCCESS) {
+        set_error(err, "vkQueueSubmit failed in graph_end");
+        return false;
+    }
+    if (vkWaitForFences(d.device, 1, &d.fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
+        set_error(err, "vkWaitForFences failed in graph_end");
+        return false;
+    }
+    const auto t1 = std::chrono::steady_clock::now();
+    d.graph_last_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    if (std::getenv("EXYNOVA_ONNX_TRACE")) {
+        size_t written = 0;
+        for (const auto& kv : d.graph_buffers) {
+            if (kv.second.written) ++written;
+        }
+        std::fprintf(stderr, "[graph] submit %.2f ms written=%zu downloaded=%zu\n", d.graph_last_ms,
+                     written, d.graph_outputs.size());
+    }
+    for (const void* wanted : d.graph_outputs) {
+        auto it = d.graph_buffers.find(wanted);
+        if (it != d.graph_buffers.end() && it->second.written && it->second.buf.mapped) {
+            std::memcpy(const_cast<void*>(it->first), it->second.buf.mapped,
+                        static_cast<size_t>(it->second.bytes));
+        }
+    }
+    for (auto it = d.graph_buffers.begin(); it != d.graph_buffers.end();) {
+        if (!it->second.constant) {
+            d.destroy_buffer(it->second.buf);
+            it = d.graph_buffers.erase(it);
+        } else {
+            it->second.written = false;
+            ++it;
+        }
+    }
+    d.graph_active = false;
+    d.graph_need_barrier = false;
+    return true;
 }
 
 #endif  // EXYNOVA_ANDROID

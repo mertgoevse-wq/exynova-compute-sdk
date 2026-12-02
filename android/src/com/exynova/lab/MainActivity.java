@@ -75,24 +75,26 @@ public class MainActivity extends Activity {
     private static final String NNC_DEBLUR =
             "/vendor/etc/midas/SRIBMidas_aiDEBLUR_V140_INT16_rose.nnc";
 
-    private static final int C_BG = Color.parseColor("#07090D");
-    private static final int C_TOP = Color.parseColor("#0A0E14");
-    private static final int C_CARD = Color.parseColor("#0F141C");
-    private static final int C_CARD_ELEV = Color.parseColor("#151C28");
-    private static final int C_BORDER = Color.parseColor("#1E293B");
-    private static final int C_HIGHLIGHT = Color.parseColor("#273244");
-    private static final int C_CPU = Color.parseColor("#F59E0B");
-    private static final int C_GPU = Color.parseColor("#06B6D4");
-    private static final int C_NPU = Color.parseColor("#10B981");
-    private static final int C_TURBO = Color.parseColor("#A855F7");
-    private static final int C_CORAL = Color.parseColor("#F59E0B");
-    private static final int C_GREEN = Color.parseColor("#10B981");
-    private static final int C_CYAN = Color.parseColor("#06B6D4");
-    private static final int C_AMBER = Color.parseColor("#F59E0B");
-    private static final int C_VIOLET = Color.parseColor("#A855F7");
-    private static final int C_RED = Color.parseColor("#EF4444");
-    private static final int C_TEXT_MAIN = Color.parseColor("#F1F5F9");
-    private static final int C_TEXT_MUTED = Color.parseColor("#94A3B8");
+    // Calm slate + one teal accent. The previous palette used five saturated
+    // accents at once, which is what made the app read as overloaded.
+    private static final int C_BG = Color.parseColor("#0B0D10");
+    private static final int C_TOP = Color.parseColor("#0E1116");
+    private static final int C_CARD = Color.parseColor("#12161C");
+    private static final int C_CARD_ELEV = Color.parseColor("#171C23");
+    private static final int C_BORDER = Color.parseColor("#232A33");
+    private static final int C_HIGHLIGHT = Color.parseColor("#2C3540");
+    private static final int C_CPU = Color.parseColor("#E0B15E");
+    private static final int C_GPU = Color.parseColor("#5AC8E8");
+    private static final int C_NPU = Color.parseColor("#4ADE9B");
+    private static final int C_TURBO = Color.parseColor("#2DD4BF");
+    private static final int C_CORAL = Color.parseColor("#2DD4BF");
+    private static final int C_GREEN = Color.parseColor("#4ADE9B");
+    private static final int C_CYAN = Color.parseColor("#5AC8E8");
+    private static final int C_AMBER = Color.parseColor("#E0B15E");
+    private static final int C_VIOLET = Color.parseColor("#9BA8F0");
+    private static final int C_RED = Color.parseColor("#F27D7D");
+    private static final int C_TEXT_MAIN = Color.parseColor("#EEF1F5");
+    private static final int C_TEXT_MUTED = Color.parseColor("#8B95A3");
 
     private static final class PersonaTheme {
         final String id, label;
@@ -231,6 +233,7 @@ public class MainActivity extends Activity {
     private ScrollView sysScroll;
     private LinearLayout sysContainer, quantBarsLayout, skillCardsLayout, modelCardsLayout;
     private TextView sysOutBox, sysHwBadge;
+    private TextView onnxResultView;
     private OrbitalPulseLoaderView sysLoader;
     private Button sysHybridBenchBtn;
     private SixModeMatrixCard sysMatrixCard;
@@ -588,6 +591,20 @@ public class MainActivity extends Activity {
 
         if (intent.getBooleanExtra("run_qa_eval", false)) {
             runQaEvalFromIntent(intent);
+        }
+
+        if (intent.getBooleanExtra("run_onnx_bench", false)) {
+            final String plan = intent.getStringExtra("onnx_plan");
+            final int iters = intent.getIntExtra("onnx_iters", 20);
+            mainColumn.postDelayed(() -> runOnnxBench(plan, iters), 300L);
+        }
+
+        if (intent.getBooleanExtra("run_onnx_turbo", false)) {
+            final String plan = intent.getStringExtra("onnx_plan");
+            final String nnc = intent.getStringExtra("onnx_nnc");
+            final int iters = intent.getIntExtra("onnx_iters", 10);
+            final String mode = intent.getStringExtra("onnx_mode");
+            mainColumn.postDelayed(() -> runOnnxTurbo(plan, nnc, iters, mode), 300L);
         }
     }
 
@@ -998,16 +1015,11 @@ public class MainActivity extends Activity {
         mainColumn.addView(headerDivider, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
 
-        // Precision Horizontal Oscilloscope Telemetry Strip
+        // The oscilloscope strip used to sit above every screen. It duplicated
+        // the Lab page and consumed ~70dp on a phone, so it is kept constructed
+        // (other code updates it) but no longer occupies the layout.
         hardwareInstrumentBar = new HardwareInstrumentBar(this);
         hardwareInstrumentBar.setOnModePillClickListener(v -> selectTab(3));
-        mainColumn.addView(hardwareInstrumentBar, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-
-        instrumentDivider = new View(this);
-        instrumentDivider.setBackgroundColor(C_BORDER);
-        mainColumn.addView(instrumentDivider, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
 
         tabHost = new FrameLayout(this);
         mainColumn.addView(tabHost, new LinearLayout.LayoutParams(
@@ -1038,23 +1050,26 @@ public class MainActivity extends Activity {
         bottomNavBar.setOrientation(LinearLayout.HORIZONTAL);
         bottomNavBar.setGravity(Gravity.CENTER_VERTICAL);
         bottomNavBar.setPadding(dp(8), dp(6), dp(8), dp(8));
-        String[] bottomLabels = new String[]{"Chat", "Studio", "Arena", "System"};
-        for (int i = 0; i < 4; i++) {
-            final int idx = i;
+        // Three destinations. Arena stays reachable from the drawer, the Lab
+        // page owns hardware, QA and the on-device ONNX bench.
+        String[] bottomLabels = new String[]{"Chat", "Studio", "Labor"};
+        int[] bottomTabs = new int[]{0, 1, 3};
+        for (int i = 0; i < 3; i++) {
+            final int idx = bottomTabs[i];
             TextView navBtn = new TextView(this);
             navBtn.setText(bottomLabels[i]);
             navBtn.setGravity(Gravity.CENTER);
             navBtn.setSingleLine(true);
             navBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-            navBtn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-            navBtn.setPadding(dp(4), dp(8), dp(4), dp(8));
+            navBtn.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+            navBtn.setPadding(dp(4), dp(9), dp(4), dp(9));
             MotionAnimator.attachTactilePress(navBtn);
             navBtn.setOnClickListener(v -> selectTab(idx));
             LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
                     0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-            if (i < 3) bLp.rightMargin = dp(6);
+            if (i < 2) bLp.rightMargin = dp(6);
             bottomNavBar.addView(navBtn, bLp);
-            bottomNavBtns[i] = navBtn;
+            bottomNavBtns[idx] = navBtn;
         }
         mainColumn.addView(bottomNavBar, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
@@ -2705,6 +2720,143 @@ public class MainActivity extends Activity {
         switchGame(0);
     }
 
+    private LinearLayout buildOnnxCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(14), dp(12), dp(14), dp(12));
+        card.setBackground(machinedCardBg(C_CARD, C_BORDER, 14));
+
+        TextView title = new TextView(this);
+        title.setText("ONNX auf dem Gerät");
+        title.setTextColor(C_TEXT_MAIN);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        title.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        card.addView(title);
+
+        TextView sub = new TextView(this);
+        sub.setText("Kompilierter .exyndev-Plan · CPU (NEON/Threads) · Vulkan GPU · Batch-Split");
+        sub.setTextColor(C_TEXT_MUTED);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        sub.setPadding(0, dp(3), 0, dp(8));
+        sub.setLineSpacing(0f, 1.2f);
+        card.addView(sub);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        Button bench = makeBtn("CPU / GPU messen", C_CARD_ELEV);
+        bench.setOnClickListener(v -> runOnnxBenchFromUi());
+        LinearLayout.LayoutParams b1 = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        b1.rightMargin = dp(6);
+        row.addView(bench, b1);
+        Button turbo = makeBtn("NPU + GPU parallel", C_CARD_ELEV);
+        turbo.setOnClickListener(v -> runOnnxTurboFromUi());
+        row.addView(turbo, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        card.addView(row);
+
+        onnxResultView = new TextView(this);
+        onnxResultView.setText("Noch keine Messung. Plan nach " + extDir().getAbsolutePath() + " legen.");
+        onnxResultView.setTextColor(C_TEXT_MUTED);
+        onnxResultView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        onnxResultView.setTypeface(Typeface.MONOSPACE);
+        onnxResultView.setPadding(0, dp(8), 0, dp(2));
+        onnxResultView.setTextIsSelectable(true);
+        card.addView(onnxResultView);
+        return card;
+    }
+
+    private String resolveOnnxPlan(String requested) {
+        if (requested != null && !requested.trim().isEmpty()) {
+            File direct = new File(requested);
+            if (direct.isFile()) return direct.getAbsolutePath();
+            File byName = new File(extDir(), direct.getName());
+            if (byName.isFile()) return byName.getAbsolutePath();
+        }
+        File fallback = new File(extDir(), "mobilenetv2-7.exyndev");
+        if (fallback.isFile()) return fallback.getAbsolutePath();
+        File mnist = new File(extDir(), "mnist-12-b8.exyndev");
+        return mnist.isFile() ? mnist.getAbsolutePath() : "";
+    }
+
+    private void runOnnxBenchFromUi() {
+        runOnnxBench(resolveOnnxPlan(null), 20);
+    }
+
+    private void runOnnxTurboFromUi() {
+        runOnnxTurbo(resolveOnnxPlan(null), NNC_HUMANSEG, 10, "hybrid");
+    }
+
+    private void writeEvidence(String name, String json) {
+        try (FileWriter fw = new FileWriter(new File(extDir(), name))) {
+            fw.write(json);
+        } catch (Throwable t) {
+            Log.w(TAG, "evidence write failed: " + name, t);
+        }
+    }
+
+    private String prettyJson(String raw) {
+        try {
+            return new JSONObject(raw).toString(2);
+        } catch (Throwable t) {
+            return raw;
+        }
+    }
+
+    private void runOnnxBench(String planPath, int iters) {
+        final String plan = resolveOnnxPlan(planPath);
+        selectTab(3);
+        if (plan.isEmpty()) {
+            if (onnxResultView != null) onnxResultView.setText("Kein .exyndev-Plan gefunden.");
+            return;
+        }
+        if (onnxResultView != null) onnxResultView.setText("ONNX läuft: " + new File(plan).getName() + " …");
+        worker.execute(() -> {
+            String raw;
+            try {
+                ExyNovaNative.nativeInitialize();
+                raw = ExyNovaNative.nativeRunOnnxBenchJson(plan, iters, 0);
+                writeEvidence("onnx_bench.json", raw);
+            } catch (Throwable t) {
+                raw = "{\"ok\":false,\"error\":\"" + t.getClass().getSimpleName() + "\"}";
+                Log.e(TAG, "ONNX_BENCH_ERR", t);
+            }
+            final String out = raw;
+            Log.i(TAG, "ONNX_BENCH " + out);
+            runOnUiThread(() -> {
+                if (onnxResultView != null) onnxResultView.setText(prettyJson(out));
+            });
+        });
+    }
+
+    private void runOnnxTurbo(String planPath, String nncPath, int iters, String mode) {
+        final String plan = resolveOnnxPlan(planPath);
+        final String nnc = nncPath == null || nncPath.isEmpty() ? NNC_HUMANSEG : nncPath;
+        final String useMode = mode == null || mode.isEmpty() ? "hybrid" : mode;
+        selectTab(3);
+        if (plan.isEmpty()) {
+            if (onnxResultView != null) onnxResultView.setText("Kein .exyndev-Plan gefunden.");
+            return;
+        }
+        if (onnxResultView != null) onnxResultView.setText("Turbo läuft: ONNX + ENN parallel …");
+        worker.execute(() -> {
+            String raw;
+            try {
+                ExyNovaNative.nativeInitialize();
+                raw = ExyNovaNative.nativeRunOnnxTurboJson(plan, nnc, iters, useMode);
+                writeEvidence("onnx_turbo.json", raw);
+            } catch (Throwable t) {
+                raw = "{\"ok\":false,\"error\":\"" + t.getClass().getSimpleName() + "\"}";
+                Log.e(TAG, "ONNX_TURBO_ERR", t);
+            }
+            final String out = raw;
+            Log.i(TAG, "ONNX_TURBO " + out);
+            runOnUiThread(() -> {
+                if (onnxResultView != null) onnxResultView.setText(prettyJson(out));
+            });
+        });
+    }
+
     private void buildSystemTab() {
         sysScroll = new ScrollView(this);
         sysContainer = new LinearLayout(this);
@@ -2771,10 +2923,15 @@ public class MainActivity extends Activity {
         hwLines.setPadding(0, dp(8), 0, dp(10));
         hwCard.addView(hwLines);
 
-        sysHybridBenchBtn = makePrimaryBtn("⚡ Hybrid v4 Bench (NPU0 + Vulkan GPU)", C_GPU);
+        sysHybridBenchBtn = makePrimaryBtn("Hybrid-Bench · NPU + GPU", C_TURBO);
         sysHybridBenchBtn.setOnClickListener(v -> runHybridV4Bench());
         hwCard.addView(sysHybridBenchBtn);
         sysContainer.addView(hwCard, hwLp);
+
+        LinearLayout.LayoutParams onnxLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        onnxLp.bottomMargin = dp(8);
+        sysContainer.addView(buildOnnxCard(), onnxLp);
 
         // Prominent 6-Modus Turbo Matrix Card
         sysMatrixCard = buildSixModeMatrixCard();
@@ -3390,7 +3547,7 @@ public class MainActivity extends Activity {
         card.root = new LinearLayout(this);
         card.root.setOrientation(LinearLayout.VERTICAL);
         card.root.setPadding(dp(14), dp(12), dp(14), dp(12));
-        card.root.setBackground(machinedCardBg(C_CARD, C_TURBO, 14));
+        card.root.setBackground(machinedCardBg(C_CARD, C_BORDER, 14));
 
         LinearLayout hdr = new LinearLayout(this);
         hdr.setOrientation(LinearLayout.HORIZONTAL);

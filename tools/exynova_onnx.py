@@ -49,6 +49,13 @@ from compiler.exynova_compile.onnx_bridge import (  # noqa: E402
     validate_model_zoo,
     write_exynn_plan,
 )
+from compiler.exynova_compile.device_plan import (  # noqa: E402
+    DevicePlanError,
+    build_device_plan,
+    compile_onnx_to_device,
+    execute_device_plan,
+    write_device_plan,
+)
 
 
 def _print(payload: dict, as_json: bool, lines: list[str]) -> None:
@@ -172,6 +179,30 @@ def cmd_exec(args: argparse.Namespace) -> int:
     return 0 if all(info["finite"] for info in payload["outputs"].values()) else 1
 
 
+def cmd_device(args: argparse.Namespace) -> int:
+    model = read_onnx(args.model)
+    plan = build_device_plan(model, batch=args.batch)
+    if args.reference:
+        first = plan.tensors[plan.inputs[0]]
+        total = int(np.prod(first.dims))
+        feed = (np.arange(total, dtype=np.float32) % 17.0 - 8.0) / 8.0
+        outputs = execute_device_plan(plan, {plan.inputs[0]: feed.reshape(first.dims)})
+        main = outputs[plan.outputs[0]]
+        Path(args.reference).write_bytes(np.ascontiguousarray(main, dtype="<f4").tobytes())
+    report = compile_onnx_to_device(model, args.output, batch=args.batch, verify=True)
+    report["schema"] = "exynova.onnx.device_plan.v1"
+    if args.json:
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+    else:
+        p = report["plan"]
+        print(f"wrote {args.output}  ({report['bytes']:,} bytes)")
+        print(f"  nodes={p['nodes']} ops={','.join(p['ops'])} folded_batchnorm={p['folded_batchnorm']}")
+        print(f"  input={p['inputs']} output={p['outputs']} weights={p['weight_bytes']:,} B")
+        print(f"  verified vs numpy mirror: {report['verified']} argmax={report.get('output_argmax')}")
+        print(f"  executor=runtime/onnx_runtime.cpp  npu_executable=False (BLK-05)")
+    return 0
+
+
 def cmd_zoo(args: argparse.Namespace) -> int:
     models = load_model_zoo()
     errors = validate_model_zoo(models)
@@ -234,6 +265,14 @@ def main(argv: list[str] | None = None) -> int:
     add_json(p_exec)
     p_exec.set_defaults(func=cmd_exec)
 
+    p_device = sub.add_parser("device", help="compile an executable .exyndev plan for the phone runtime")
+    p_device.add_argument("model")
+    p_device.add_argument("--output", "-o", required=True)
+    p_device.add_argument("--batch", type=int, default=None, help="override the graph batch dimension")
+    p_device.add_argument("--reference", default="", help="write the numpy reference output as float32")
+    add_json(p_device)
+    p_device.set_defaults(func=cmd_device)
+
     p_zoo = sub.add_parser("zoo", help="list the curated model zoo")
     add_json(p_zoo)
     p_zoo.set_defaults(func=cmd_zoo)
@@ -241,7 +280,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
-    except (OnnxError, OnnxExecError, OSError) as exc:
+    except (OnnxError, OnnxExecError, DevicePlanError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

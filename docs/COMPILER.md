@@ -122,6 +122,7 @@ still names the kernels that dispatch actually uses:
 | Streaming container writer | Header/manifest/payload are written to the temp file with one incremental SHA-256 and one chunked verification pass; no `BytesIO` duplicate, so 3B compiled with the same pipeline and 7B is not blocked by a 3–4× memory peak. |
 | Python compiler tests | 34/34 PASS (`tests/test_compiler_compile.py`); full Python suite 128/128, `sync_benchmark_docs.py --check` green |
 | C++ v4 tests | 5/5 PASS (`tests/test_exyllm_v4.cpp`) |
+| ONNX device path | `ONNX → .exyndev → runtime/src/onnx_runtime.cpp`; MNIST-12 and MobileNetV2-7 produce the same output hash on scalar, CPU and Vulkan GPU (MobileNet: argmax 881, `0207dc6c3149d3d4`). Device numbers and limits: [`docs/ONNX_DEVICE.md`](ONNX_DEVICE.md) |
 
 `GPU/CPU 0.8–0.94×` is reported honestly for SmolLM2-135M: small matvecs are
 dominated by Vulkan submit overhead. As the matrix shapes grow, the GPU wins

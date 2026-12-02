@@ -290,7 +290,20 @@ def _cast(node: OnnxNode, inputs: Sequence[Any]) -> np.ndarray:
     return x.astype(_MAP[to])
 
 
+def _batchnorm(node: OnnxNode, inputs: Sequence[Any]) -> np.ndarray:
+    x = _as_array(inputs[0], "BatchNormalization data")
+    if len(inputs) < 5 or any(v is None for v in inputs[1:5]):
+        raise OnnxExecError(f"BatchNormalization at node {node.index} needs scale/bias/mean/var")
+    scale, bias, mean, var = (_as_array(v, "BatchNormalization param").astype(np.float64) for v in inputs[1:5])
+    eps = node.attr_float("epsilon", 1e-5)
+    shape = [1, -1] + [1] * (x.ndim - 2)
+    out = (x.astype(np.float64) - mean.reshape(shape)) / np.sqrt(var.reshape(shape) + eps)
+    out = out * scale.reshape(shape) + bias.reshape(shape)
+    return out.astype(x.dtype, copy=False)
+
+
 _OPS = {
+    "BatchNormalization": lambda n, i, e: _batchnorm(n, i),
     "MatMul": lambda n, i, e: np.matmul(_as_array(i[0], "MatMul A"), _as_array(i[1], "MatMul B")),
     "Gemm": lambda n, i, e: _gemm(n, i),
     "Add": lambda n, i, e: _as_array(i[0], "Add A") + _as_array(i[1], "Add B"),

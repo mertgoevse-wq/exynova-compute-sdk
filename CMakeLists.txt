@@ -53,6 +53,7 @@ if(EXYNOVA_BUILD_HOST_TOOLS)
         runtime/src/runtime_executors.cpp
         runtime/src/heterogeneous_executor.cpp
         runtime/src/llm_engine.cpp
+        runtime/src/onnx_runtime.cpp
         backends/vulkan/src/vulkan_backend.cpp
         backends/npu_enn/src/enn_backend.cpp
     )
@@ -93,6 +94,13 @@ if(EXYNOVA_BUILD_HOST_TOOLS)
     target_link_libraries(test_sdk_e2e PRIVATE exynova_sdk)
     add_test(NAME test_sdk_e2e COMMAND test_sdk_e2e)
 
+    add_executable(test_onnx_runtime
+        tests/test_onnx_runtime.cpp
+    )
+    target_link_libraries(test_onnx_runtime PRIVATE exynova_host_runtime)
+    add_test(NAME test_onnx_runtime COMMAND test_onnx_runtime
+             WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
     add_executable(test_llm_engine
         tests/test_llm_engine.cpp
     )
@@ -110,6 +118,11 @@ if(EXYNOVA_BUILD_HOST_TOOLS)
     )
     target_link_libraries(flappy_bird_ai_bench PRIVATE exynova_host_runtime)
     add_test(NAME flappy_bird_ai_bench COMMAND flappy_bird_ai_bench)
+
+    add_executable(exynova_onnx_bench
+        tools/exynova_onnx_bench.cpp
+    )
+    target_link_libraries(exynova_onnx_bench PRIVATE exynova_host_runtime)
 
     add_executable(exynova_cli
         tools/exynova_cli.cpp
@@ -136,6 +149,7 @@ if(EXYNOVA_BUILD_ANDROID AND DEFINED CMAKE_TOOLCHAIN_FILE)
         runtime/src/runtime_executors.cpp
         runtime/src/heterogeneous_executor.cpp
         runtime/src/llm_engine.cpp
+        runtime/src/onnx_runtime.cpp
         backends/vulkan/src/vulkan_backend.cpp
         backends/npu_enn/src/enn_backend.cpp
     )
@@ -179,6 +193,12 @@ if(EXYNOVA_BUILD_ANDROID AND DEFINED CMAKE_TOOLCHAIN_FILE)
     )
     set_target_properties(exynova_cli_android PROPERTIES OUTPUT_NAME "exynova_cli")
     target_link_libraries(exynova_cli_android PRIVATE exynova_runtime)
+
+    add_executable(exynova_onnx_bench_android
+        tools/exynova_onnx_bench.cpp
+    )
+    set_target_properties(exynova_onnx_bench_android PROPERTIES OUTPUT_NAME "exynova_onnx_bench")
+    target_link_libraries(exynova_onnx_bench_android PRIVATE exynova_runtime)
 
     # JNI Shared Library for ExyNova Hardware Lab Android APK
     add_library(exynova_jni SHARED

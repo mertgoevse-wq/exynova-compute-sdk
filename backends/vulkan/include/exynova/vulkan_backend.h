@@ -124,6 +124,29 @@ public:
                      uint32_t pad_h, uint32_t pad_w,
                      double* gpu_us = nullptr, std::string* err = nullptr);
 
+    // Device-resident graph: record many kernels into one command buffer, submit
+    // once and copy the written tensors back. Per-dispatch submit latency and
+    // host round-trips are what make a single-op-at-a-time GPU slower than the
+    // CPU on a phone, so this is the path that actually uses the GPU.
+    bool graph_supported();
+    bool graph_begin(std::string* err = nullptr);
+    bool graph_conv(const float* input, const float* weight, const float* bias, float* out,
+                    uint32_t N, uint32_t C_in, uint32_t H_in, uint32_t W_in,
+                    uint32_t C_out, uint32_t KH, uint32_t KW,
+                    uint32_t stride_h, uint32_t stride_w,
+                    uint32_t pad_h, uint32_t pad_w, std::string* err = nullptr);
+    bool graph_relu(const float* in, float* out, size_t count, std::string* err = nullptr);
+    bool graph_add(const float* a, const float* b, float* out, size_t count,
+                   std::string* err = nullptr);
+    bool graph_softmax(const float* in, float* out, uint32_t rows, uint32_t cols,
+                       std::string* err = nullptr);
+    bool graph_matmul(const float* a, const float* b, float* c, uint32_t M, uint32_t N,
+                      uint32_t K, bool b_is_constant = true, std::string* err = nullptr);
+    // Only tensors marked here are copied back to host memory at graph_end;
+    // activations that the CPU never reads stay on the device.
+    void graph_mark_output(const float* host);
+    bool graph_end(std::string* err = nullptr);
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

@@ -77,6 +77,14 @@ public final class ExyNovaNative {
     public static native String nativeAnalyzeImageArgbJson(int[] argb, int width, int height,
                                                            int tapX, int tapY);
 
+    // Executable ONNX device path (.exyndev plans compiled by tools/exynova_onnx.py device).
+    // Modes: scalar baseline, NEON+threads CPU, Vulkan GPU, CPU+GPU batch split.
+    public static native String nativeRunOnnxBenchJson(String planPath, int iters, int threads);
+
+    // ONNX plan + vendor ENN model running sequentially and concurrently (TURBO).
+    public static native String nativeRunOnnxTurboJson(String planPath, String nncPath,
+                                                       int iters, String mode);
+
     // Deterministic procedural art frame (seed = prompt+style, only phase animates).
     // Runs on the CPU; clearly labelled procedural so it is never mistaken for a diffusion model.
     public static native void nativeGenerateArtFrame(int[] outArgb, int width, int height,

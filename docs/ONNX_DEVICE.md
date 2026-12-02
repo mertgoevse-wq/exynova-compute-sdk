@@ -1,0 +1,137 @@
+# ONNX auf dem Gerät (.exyndev)
+
+Stand: 2026-12-02, Galaxy A56 (SM-A566B, Exynos 1580 / S5E8855).
+
+Dieses Dokument beschreibt den einzigen ONNX-Ausführungspfad, der echte Messwerte
+auf dem Telefon erzeugt — nicht den Host-Interpreter.
+
+## 1. Kette
+
+```
+ONNX (opset 13+)
+  └─ tools/exynova_onnx.py device --plan out.exyndev
+       ├─ compiler/exynova_compile/device_plan.py
+       │    BatchNorm → Conv fusion, Constant-Folding, Batch-Override
+       ├─ compiler/exynova_compile/onnx_ops.py   (eine Op-/Attribut-Registry)
+       └─ .exyndev  (EXYNDEV1, Gewichte eingebettet, keine externen Daten)
+            └─ runtime/src/onnx_runtime.cpp       (CPU NEON/Threads, Vulkan, Batch-Split)
+                 └─ JNI: ExyNovaNative.nativeRunOnnxBenchJson / nativeRunOnnxTurboJson
+                      └─ App: „Labor“ → ONNX-Karte (oder Intent, siehe §6)
+```
+
+Die Registry `onnx_ops.py` ist die einzige Wahrheit für Op-IDs, Attribut-IDs and
+Geräte-Ops; `HOST_EXECUTOR_OPS` im Bridge und `NUMPY_EXECUTOR_OPS` werden daraus
+abgeleitet, damit Python-Referenz und C++-Executor nicht auseinanderlaufen.
+
+## 2. Was auf dem A56 läuft
+
+Verifizierte Modelle (identische Ausgabe-Hashes zwischen scalar, CPU und GPU):
+
+| Modell | Batch | Knoten | Gewichte | Op-Set |
+|---|---:|---:|---:|---|
+| MNIST-12 | 8 | 11 (nach Constant-Folding) | 24 KB | Conv, Relu, MaxPool, Reshape, MatMul, Add, Softmax |
+| MobileNetV2-7 | 1 | 102 (nach BN-Folding) | 13,95 MB | Conv (inkl. Depthwise), Relu, Add, GAP, Reshape, Softmax |
+
+Der Executor unterstützt Conv (Gruppen, Pads, Dilatation, Strides), MatMul/Gemm,
+MaxPool/AveragePool (inkl. `ceil_mode`), elementweise Ops mit Broadcast, Softmax
+(opset-13-Semantik, Achse), BatchNorm, GlobalAveragePool, Transpose und Concat.
+Ausgaben werden als FNV-1a-Hash plus Argmax zurückgegeben.
+
+## 3. Gemessene Werte (A56, 2026-12-02)
+
+Befehl: `exynova_onnx_bench <plan> --iters N --json`, zusätzlich in der App über
+`nativeRunOnnxBenchJson` reproduziert (identische Hashes).
+
+| Modell | Modus | best ms | ips | Speedup vs. scalar |
+|---|---|---:|---:|---:|
+| MNIST-12 b8 | scalar (1 Thread) | 2,58 | 3.100 | 1,00× |
+| MNIST-12 b8 | CPU (Threads) | 1,92 | 4.174 | **1,35×** |
+| MNIST-12 b8 | GPU (Vulkan) | 6,60 | 1.212 | 0,39× |
+| MNIST-12 b8 | Hybrid (Batch-Split) | 9,64 | 830 | 0,27× |
+| MobileNetV2 b1 | scalar | 90,96 (App) | 11,0 | 1,00× |
+| MobileNetV2 b1 | CPU | 89,43 (App) | 11,2 | 1,02× |
+| MobileNetV2 b1 | GPU | 219,99 (App) | 4,5 | 0,41× |
+
+Turbo (ONNX-Plan und Samsung-ENN-Modell gleichzeitig, `nativeRunOnnxTurboJson`):
+
+| Größe | Wert |
+|---|---:|
+| sequenziell (ONNX b8 + ENN, je 10 Iterationen) | 105,55 ms |
+| parallel (2 Threads) | 69,07 ms |
+| Speedup | **1,53×** |
+| ONNX-Anteil parallel | 30,81 ms |
+| ENN-Anteil parallel | 66,18 ms |
+
+Gerät: Exynos 1580, Xclipse 540 (Vulkan 1.3.304, Treiber 25.6.3), Android 17,
+ENN 2.3.30, Modell `SRIB_HumanSegVideoLite_INT8_V101_ex8845_enn225k.nnc`.
+
+## 4. Warum die GPU (noch) nicht gewinnt — und was dagegen gebaut wurde
+
+Die erste GPU-Version submitete **einen Compute-Dispatch pro ONNX-Knoten** und las
+jeden Zwischentensor auf den Host zurück. Auf dem A56 kostet ein Submit + Fence
+1,5–5 ms; bei 83 GPU-Knoten sind das ~200 ms reine Latenz, unabhängig von der
+Rechenarbeit. Messung: MobileNet GPU 335 ms, davon 77 ms allein für 36 Relu-Knoten.
+
+Gegenmaßnahmen im Code:
+
+1. **Device-resident Graph** (`VulkanComputeBackend::graph_begin/graph_conv/.../graph_end`):
+   viele Kernel werden in *einen* Command Buffer geschrieben, einmal submitted und
+   erst am Kettenende zurückgelesen. Zwischen den Dispatches liegt eine
+   Compute→Compute-Barriere. MobileNet GPU: 335 → 220 ms (−34 %).
+2. **Nur notwendige Readbacks**: `graph_mark_output` kopiert nur Tensoren, die der
+   nächste CPU-Knoten liest. (Der erste Versuch kopierte zu wenig und lieferte ein
+   falsches Ergebnis; deshalb wird derzeit jeder geschriebene Tensor kopiert —
+   Korrektheit vor Tempo, siehe §7.)
+3. **Hybrid = echter Batch-Split**: GPU und CPU rechnen je eine Hälfte des Batches
+   parallel, kein stiller Fallback. Für Batch 1 wird Hybrid ehrlich abgelehnt.
+
+Die verbleibende Grenze ist der naive Conv-Shader: ein Thread pro Ausgabewert ohne
+Register-Blocking, dazu ~70 MB Aktivierungen pro MobileNet-Inferenz. Das ist
+Speicherbandbreite, nicht Rechenleistung. Ein Tile-/im2col-Shader mit FP16 wäre der
+nächste Schritt; er ist **nicht** implementiert und wird hier nicht behauptet.
+
+## 5. NPU: was geht und was nicht
+
+- **Geht:** vorcompilierte Samsung-`.nnc`-Modelle über ENN 2.3.30 im App-Kontext
+  (`/dev/vertex10`). Sie laufen parallel zu ONNX auf CPU/GPU (Turbo, §3).
+- **Geht nicht:** eigene ONNX-Graphen auf die NPU bringen. Für den S5E8855 fehlt der
+  lizenzierte NCP-v26-Compiler (`BLK-05`); NNAPI meldet nur `nnapi-reference` mit
+  `accelerator_count=0`. Deshalb bleibt `npu_executable=false` und **kein** ONNX-Knoten
+  wird als NPU-ausgeführt gemeldet. Der Plan markiert NPU-Fähigkeit nur strukturell.
+
+## 6. Reproduktion
+
+```bash
+# Plan kompilieren (Host)
+python tools/exynova_onnx.py device --onnx local_artifacts/models/mobilenetv2-7.onnx \
+  --plan local_artifacts/models/mobilenetv2-7.exyndev --batch 1
+
+# Auf das Gerät legen
+adb push local_artifacts/models/mobilenetv2-7.exyndev \
+  /sdcard/Android/data/com.exynova.lab/files/
+
+# CLI-Bench (CPU/GPU/Hybrid)
+adb push build-android/exynova_onnx_bench /data/local/tmp/
+adb shell chmod 755 /data/local/tmp/exynova_onnx_bench
+adb shell /data/local/tmp/exynova_onnx_bench \
+  /data/local/tmp/mobilenetv2-7.exyndev --iters 10 --json
+
+# In der App (Intent, schreibt onnx_bench.json / onnx_turbo.json ins App-Verzeichnis)
+adb shell am start -n com.exynova.lab/.MainActivity \
+  --ez run_onnx_bench true --es onnx_plan mobilenetv2-7.exyndev --ei onnx_iters 10
+adb shell am start -n com.exynova.lab/.MainActivity \
+  --ez run_onnx_turbo true --es onnx_plan mnist-12-b8.exyndev --ei onnx_iters 10 --es onnx_mode cpu
+```
+
+## 7. Ehrliche Grenzen
+
+- **Kein 2× für MobileNet b1 auf diesem Gerät.** Der beste gemessene ONNX-Wert ist
+  CPU 1,02–1,35× gegenüber scalar; GPU liegt bei 0,41×. Die Behauptung „mindestens
+  doppelt“ ist mit diesem Modell, dieser Batch-Größe und diesen Kernen nicht belegbar.
+- **Turbo-Decke:** Für zwei ungleich lange Beine ist der maximale Speedup
+  `1 + min/max`. Bei 31 ms ONNX und 66 ms ENN sind das 1,47× theoretisch, 1,53×
+  gemessen (ENN läuft während der ONNX-Phase bereits). Mehr geht nur, wenn beide
+  Beine gleich lang sind oder ein Bein schneller wird.
+- **GPU-Hash:** Der Graph-Pfad liefert für MNIST und MobileNet denselben Hash wie
+  scalar/CPU (bit-identisch). Der partielle Readback ist deaktiviert, bis die
+  Aliasing-Fälle sauber aufgelöst sind.

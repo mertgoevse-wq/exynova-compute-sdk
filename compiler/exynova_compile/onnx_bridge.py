@@ -1344,14 +1344,11 @@ def _classify(node: OnnxNode, shapes: list[Shape | None], flops: int, dtype: str
     return "CPU", "CPU_NEON", f"no GPU kernel for {op}; NPU rejected: {reason_suffix}"
 
 
-# Op subset implemented by compiler/exynova_compile/onnx_exec.py. Kept here so a
-# plan never claims host executability for a graph the reference cannot run.
-HOST_EXECUTOR_OPS = frozenset({
-    "MatMul", "Gemm", "Add", "Sub", "Mul", "Div", "Relu", "LeakyRelu",
-    "Sigmoid", "Tanh", "Softmax", "Clip", "Reshape", "Flatten", "Identity",
-    "Transpose", "Concat", "Squeeze", "Unsqueeze", "Cast", "Conv", "MaxPool",
-    "AveragePool", "GlobalAveragePool", "Constant",
-})
+# Op subsets come from compiler/exynova_compile/onnx_ops.py, the single
+# registry shared with onnx_exec.py, device_plan.py and onnx_runtime.h.
+from .onnx_ops import DEVICE_OP_NAMES, GPU_KERNEL_OPS, NUMPY_EXECUTOR_OPS  # noqa: E402
+
+HOST_EXECUTOR_OPS = NUMPY_EXECUTOR_OPS
 
 
 def build_plan(model: OnnxModel) -> dict[str, Any]:
@@ -1400,6 +1397,24 @@ def build_plan(model: OnnxModel) -> dict[str, Any]:
                 "reason": reason,
             }
         )
+
+    # Device executability is not a promise: it is derived from the same op
+    # registry the C++ executor uses, plus a static shape for every node output.
+    device_unsupported = sorted({n.op_type for n in model.nodes if n.op_type not in DEVICE_OP_NAMES})
+    device_missing_shapes = sorted({
+        n.index for n in model.nodes
+        if not node_shapes.get(str(n.index)) or any(s is None for s in node_shapes.get(str(n.index), []))
+    })
+    device_runnable = bool(model.nodes) and not device_unsupported and not device_missing_shapes
+    gpu_kernel_nodes = sum(1 for n in model.nodes if n.op_type in GPU_KERNEL_OPS)
+    executor_reason = (
+        "executed by runtime/onnx_runtime.cpp (.exyndev) on CPU/GPU/hybrid"
+        if device_runnable
+        else "graph cannot be lowered to the .exyndev executor"
+    )
+    for entry in nodes:
+        entry["runnable_today"] = device_runnable
+        entry["reason_execution"] = executor_reason
 
     activation_bytes = 0
     seen: set[str] = set()
@@ -1472,15 +1487,19 @@ def build_plan(model: OnnxModel) -> dict[str, Any]:
         "status": {
             "npu_executable": False,
             "isa_verified": False,
-            # Kernels exist (Vulkan matmul/add/relu/softmax, CPU NEON), but the
-            # graph executor is not part of this build. Host validation happens
-            # through compiler/exynova_compile/onnx_exec.py, never silently.
-            "gpu_executable": False,
-            "cpu_executable": False,
+            # The device executor exists and is exercised by the JNI/CLI path.
+            # NPU stays false: no NCP v26 compiler (BLK-05), so no ONNX node is
+            # assigned to the NPU as a runnable claim.
+            "device_executable": device_runnable,
+            "gpu_executable": bool(device_runnable and gpu_kernel_nodes),
+            "cpu_executable": device_runnable,
             "host_reference_executable": all(n.op_type in HOST_EXECUTOR_OPS for n in model.nodes),
             "host_unsupported_ops": sorted({n.op_type for n in model.nodes if n.op_type not in HOST_EXECUTOR_OPS}),
-            "executor": "none",
-            "executor_reason": "no ONNX graph executor in runtime/sdk/android; use tools/exynova_onnx.py exec for host reference output",
+            "device_unsupported_ops": device_unsupported,
+            "device_missing_shapes": device_missing_shapes,
+            "gpu_kernel_nodes": gpu_kernel_nodes,
+            "executor": "runtime/onnx_runtime.cpp" if device_runnable else "none",
+            "executor_reason": executor_reason,
             "blocker": "BLK-05",
             "reason": _BLOCKER_REASON,
             "npu_structural_nodes": npu_nodes,

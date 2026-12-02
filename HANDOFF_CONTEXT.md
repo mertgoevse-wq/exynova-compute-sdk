@@ -8,7 +8,7 @@
 2. **APK:** `scripts\build_android_apk.ps1` baut `local_artifacts/ExyNovaHardwareLab-debug.apk` (~12,07 MB), auf dem A56 installiert und gestartet.
 3. **Q&A:** `--ez run_qa_eval true --es qa_model qwen2.5_3b_v5.exyllm --ei qa_max_tokens 48` → **App 4/4, unabhängige Rubrik 4/4** (`local_artifacts/evidence/qa_eval_independent.json`). Sauberer Benchmark-Prompt (keine persistierten Skills), deterministischer Taschenrechner-Experte, 3B statt 0.5B.
 4. **6-Modus-Matrix:** `--ez run_six_mode_bench true --es six_mode_model qwen2.5_0.5b_v5.exyllm --ei six_mode_frames 10` → CPU `1,34 tok/s`, GPU `3,56`, NPU `9,7 ms`, CPU+GPU `2,75` (`0,73×`), **GPU+NPU `4,69` (`1,01×`)**, TURBO `3,03` (`0,68×`). Der CPU+GPU-Co-op-Matvec ist auf der Xclipse 540 **kein** Gewinn; als negative Messung dokumentiert (`six_mode_bench_latest.json`).
-5. **ONNX/Destillation:** `tools/exynova_onnx.py inspect|plan` auf `local_artifacts/distill/student.onnx` (27.659 B, opset 17, `9/9` strukturell NPU, GPU-Kernel vorhanden, aber kein Graph-Executor (`runnable_today=false`, `executor="none"`), `npu_executable=false`); Destillation Loss `0,41910 → 0,02276`, Agreement `85,16 %`, INT8 max. Fehler `0,002355`; ORT-Parität **nicht** gelaufen (Paket fehlt).
+5. **ONNX auf dem Gerät:** `tools/exynova_onnx.py device` kompiliert ONNX nach `.exyndev` (BN-Folding, Constant-Folding, Batch-Override); `runtime/src/onnx_runtime.cpp` führt den Plan auf CPU (NEON/Threads), Vulkan-GPU und als Batch-Split-Hybrid aus. In der App über `nativeRunOnnxBenchJson`/`nativeRunOnnxTurboJson`, in der „Labor“-Karte und per Intent. Gemessen auf dem A56: MNIST-12 b8 CPU **1,35×** vs. scalar, MobileNetV2 b1 CPU 1,02×, GPU 0,41× (Submit-Latenz), ENN-Turbo **1,53×**. Details und Grenzen: [`docs/ONNX_DEVICE.md`](docs/ONNX_DEVICE.md). Die Destillation (`student.onnx`) bleibt ein separates Demo-Artefakt; `npu_executable=false` bleibt.
 6. **UI:** Tap-to-Inspect misst echte Pixel (Region 128,121: Helligkeit 0,68, Kanten 7 %, `#ddbb88` 64 %); Evidenz geht in den Vision-Chat. Prozedurale Kunst animiert nativ. Screenshots `local_artifacts/evidence/ui_*2026-12-02.png`.
 
 **Nächste Befehle:**
@@ -19,7 +19,7 @@ ctest --test-dir build-host -C Release --output-on-failure
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build_android_apk.ps1
 adb install -r local_artifacts\ExyNovaHardwareLab-debug.apk
 ```
-**Offen:** (a) semantische Bildmodelle (Caption/OCR/Detektor) als ONNX auf dem A56 kalibrieren und gegen CPU-Referenz messen; (b) lizenzierter S5E8855-Compiler für echte NPU-Ausführung (`BLK-05`); (c) `tools/samsung_sdk_watcher.py --once` periodisch laufen lassen; (d) Produktvideo aus `adb shell screenrecord` + `local_artifacts/tools/brag`.
+**Offen:** (a) semantische Bildmodelle (Caption/OCR/Detektor) als ONNX auf dem A56 kalibrieren und gegen CPU-Referenz messen; (b) lizenzierter S5E8855-Compiler für echte NPU-Ausführung (`BLK-05`); (c) `tools/samsung_sdk_watcher.py --once` periodisch laufen lassen; (d) Produktvideo aus `adb shell screenrecord` + `local_artifacts/tools/brag`; (e) GPU-Conv als getileter FP16-Shader, um die Speicherbandbreite zu senken (aktuell gewinnt die GPU nur bei großen Batches, siehe `docs/ONNX_DEVICE.md` §4).
 **Repos:**
 - Hauptprojekt: `c:\Users\Win11 Pro\Projects\ExyNova` (`main`, Remote `mertgoevse-wq/exynova-compute-sdk`)
 - Öffentliches Kernel-SDK: `C:\Users\Win11 Pro\Projects\exynova-kernels` (`main`)
