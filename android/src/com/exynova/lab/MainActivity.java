@@ -400,6 +400,109 @@ public class MainActivity extends Activity {
                 }
             });
         }
+
+        if (intent.getBooleanExtra("run_hybrid_bench", false)) {
+            runHybridBenchFromIntent(intent);
+        }
+    }
+
+    private void runHybridBenchFromIntent(Intent intent) {
+        final String reqModel = intent.getStringExtra("hybrid_model");
+        final String reqNnc = intent.getStringExtra("hybrid_nnc");
+        final String rawPrompt = intent.getStringExtra("hybrid_prompt");
+        final int maxTok = intent.getIntExtra("hybrid_max_tokens", 32);
+
+        String resolvedModel = selectedModelPath;
+        String safetyErr = "";
+        if (reqModel != null && !reqModel.trim().isEmpty()) {
+            File byName = PathSafetyGuard.resolveContainedFileName(
+                    reqModel, extDir(), getFilesDir(), new File("/data/local/tmp"));
+            if (byName != null) {
+                resolvedModel = byName.getAbsolutePath();
+            } else {
+                String contained = PathSafetyGuard.resolveContainedPath(
+                        reqModel, extDir(), getFilesDir(), new File("/data/local/tmp"));
+                if (!contained.isEmpty()) {
+                    resolvedModel = contained;
+                } else {
+                    safetyErr = "Rejected hybrid_model outside allowed directories";
+                }
+            }
+        } else if (resolvedModel.isEmpty()) {
+            List<File> localModels = listLocalExyllmFiles();
+            if (!localModels.isEmpty()) {
+                resolvedModel = localModels.get(0).getAbsolutePath();
+            }
+        }
+
+        String resolvedNnc = selectedNncPath;
+        if (reqNnc != null && !reqNnc.trim().isEmpty()) {
+            String safeNnc = PathSafetyGuard.resolveContainedPath(
+                    reqNnc,
+                    new File("/system/cameradata/portrait_data"),
+                    new File("/vendor/etc/portrait_data"),
+                    new File("/vendor/etc/midas"),
+                    new File("/vendor/etc/saiv"),
+                    extDir(),
+                    getFilesDir(),
+                    new File("/data/local/tmp"));
+            if (!safeNnc.isEmpty()) {
+                resolvedNnc = safeNnc;
+            } else if (safetyErr.isEmpty()) {
+                safetyErr = "Rejected hybrid_nnc outside allowed directories";
+            }
+        }
+
+        final String modelFinal = resolvedModel;
+        final String nncFinal = resolvedNnc;
+        final String promptFinal = (rawPrompt != null && !rawPrompt.trim().isEmpty())
+                ? PathSafetyGuard.sanitizeChatInput(rawPrompt)
+                : "Explain NPU and GPU co-execution in one sentence.";
+        final String preErr = safetyErr;
+
+        worker.execute(() -> {
+            File outFile = new File(extDir(), "hybrid_bench_latest.json");
+            try {
+                JSONObject json;
+                if (!preErr.isEmpty()) {
+                    json = new JSONObject();
+                    json.put("ok", false);
+                    json.put("npu_executed", false);
+                    json.put("error", preErr);
+                } else {
+                    ExyNovaNative.nativeInitialize();
+                    File cacheDir = new File(getCacheDir(), "npu_v4_cache");
+                    if (!cacheDir.exists()) {
+                        cacheDir.mkdirs();
+                    }
+                    String raw = ExyNovaNative.nativeRunHybridV4Json(
+                            modelFinal, nncFinal, promptFinal, maxTok, cacheDir.getAbsolutePath());
+                    json = new JSONObject(raw);
+                }
+                try (FileWriter fw = new FileWriter(outFile)) {
+                    fw.write(json.toString(2));
+                }
+                Log.i(TAG, "HYBRID_BENCH_DONE -> " + outFile.getAbsolutePath());
+                final String pretty = json.toString(2);
+                runOnUiThread(() -> {
+                    if (sysOutBox != null) {
+                        sysOutBox.setText(pretty);
+                    }
+                });
+            } catch (Throwable t) {
+                Log.e(TAG, "HYBRID_BENCH_ERR", t);
+                try {
+                    JSONObject errJson = new JSONObject();
+                    errJson.put("ok", false);
+                    errJson.put("npu_executed", false);
+                    errJson.put("error", String.valueOf(t.getMessage()));
+                    try (FileWriter fw = new FileWriter(outFile)) {
+                        fw.write(errJson.toString(2));
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        });
     }
 
     private String findBestLocalModelPath() {

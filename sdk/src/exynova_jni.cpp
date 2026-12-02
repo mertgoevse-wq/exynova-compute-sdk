@@ -3,9 +3,11 @@
 #include "exynova/artifact.h"
 #include "exynova/backend_registry.h"
 #include "exynova/enn_backend.h"
+#include "exynova/exyllm_package.h"
 #include "exynova/exynova.h"
 #include "exynova/exynova_c_api.h"
 #include "exynova/gpu_probe.h"
+#include "exynova/heterogeneous_executor.h"
 #include "exynova/ir.h"
 #include "exynova/llm_engine.h"
 #include "exynova/nnc_converter.h"
@@ -2230,6 +2232,136 @@ Java_com_exynova_lab_ExyNovaNative_nativeConvertKarpathyBinToExyllmJson(JNIEnv* 
         << ",\"out_path\":\"" << json_escape(out_path) << "\""
         << ",\"size_mb\":" << size_mb
         << ",\"error\":\"" << json_escape(err) << "\"}";
+    return env->NewStringUTF(oss.str().c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_exynova_lab_ExyNovaNative_nativeRunHybridV4Json(JNIEnv* env, jclass /*clazz*/,
+                                                         jstring model_or_v4_j,
+                                                         jstring fallback_nnc_j,
+                                                         jstring prompt_j,
+                                                         jint max_tokens_j,
+                                                         jstring cache_dir_j) {
+    std::lock_guard<std::mutex> lock(g_jni_mutex);
+
+    auto get_str = [&](jstring js) -> std::string {
+        if (!js) return "";
+        const char* raw = env->GetStringUTFChars(js, nullptr);
+        std::string out = raw ? raw : "";
+        if (raw) env->ReleaseStringUTFChars(js, raw);
+        return out;
+    };
+
+    const std::string model_or_v4 = get_str(model_or_v4_j);
+    std::string fallback_nnc = get_str(fallback_nnc_j);
+    if (fallback_nnc.empty()) {
+        fallback_nnc = "/system/cameradata/portrait_data/SRIB_HumanSegVideoLite_INT8_V101_ex8845_enn225k.nnc";
+    }
+    std::string prompt = get_str(prompt_j);
+    if (prompt.empty()) {
+        prompt = "Explain NPU and GPU co-execution in one sentence.";
+    }
+    std::string cache_dir = get_str(cache_dir_j);
+    if (cache_dir.empty()) {
+        cache_dir = "/data/local/tmp/exynova_npu_cache";
+    }
+    const uint32_t max_tok = (max_tokens_j > 0 && max_tokens_j <= 256)
+        ? static_cast<uint32_t>(max_tokens_j) : 32u;
+
+    std::string nnc_path = fallback_nnc;
+    std::string npu_source = "standalone_nnc";
+
+    if (!model_or_v4.empty()) {
+        if (!file_readable(model_or_v4)) {
+            std::ostringstream o;
+            o << "{\"ok\":false,\"npu_executed\":false,\"used_vulkan_gpu\":false"
+              << ",\"npu_source\":\"none\",\"error\":\""
+              << json_escape("Model file not readable: " + model_or_v4) << "\"}";
+            return env->NewStringUTF(o.str().c_str());
+        }
+        exynova::llm::ExyllmPackage pkg;
+        std::string pkg_err;
+        if (exynova::llm::ExyllmPackage::open(model_or_v4, pkg, &pkg_err, false) &&
+            !pkg.npu_segments.empty()) {
+            std::string extracted_path;
+            std::string ext_err;
+            if (!exynova::runtime::extract_v4_npu_segment(pkg, 0, cache_dir, extracted_path, &ext_err)) {
+                std::ostringstream o;
+                o << "{\"ok\":false,\"npu_executed\":false,\"used_vulkan_gpu\":false"
+                  << ",\"npu_source\":\"exyllm_v4_npu0\",\"error\":\""
+                  << json_escape(ext_err) << "\"}";
+                return env->NewStringUTF(o.str().c_str());
+            }
+            nnc_path = extracted_path;
+            npu_source = "exyllm_v4_npu0";
+        }
+    }
+
+    std::string err;
+    auto* vk_ptr = ensure_vk(&err);
+    if (!g_enn) {
+        g_enn = std::make_unique<exynova::npu::EnnNpuBackend>();
+    }
+    if (!g_llm) {
+        g_llm = std::make_unique<exynova::llm::LlmEngine>();
+    }
+
+    if (!model_or_v4.empty()) {
+        if (!g_llm->is_initialized() || g_llm_loaded_path != model_or_v4) {
+            if (!g_llm->load_exyllm_file(model_or_v4, vk_ptr, &err)) {
+                std::ostringstream o;
+                o << "{\"ok\":false,\"npu_executed\":false,\"used_vulkan_gpu\":false"
+                  << ",\"npu_source\":\"" << json_escape(npu_source) << "\""
+                  << ",\"error\":\"" << json_escape(err) << "\"}";
+                return env->NewStringUTF(o.str().c_str());
+            }
+            g_llm_loaded_path = model_or_v4;
+            g_llm_loaded_quant = static_cast<int>(g_llm->quant_type());
+        }
+    } else if (!g_llm->is_initialized()) {
+        exynova::llm::LlmConfig cfg;
+        cfg.vocab_size = 256;
+        cfg.dim = 128;
+        cfg.hidden_dim = 256;
+        cfg.n_layers = 2;
+        cfg.n_heads = 4;
+        cfg.n_kv_heads = 4;
+        cfg.max_seq_len = 128;
+        if (!g_llm->init_demo_tiny_lm(cfg, vk_ptr, &err, exynova::llm::QuantType::Q4_0)) {
+            std::ostringstream o;
+            o << "{\"ok\":false,\"npu_executed\":false,\"used_vulkan_gpu\":false"
+              << ",\"npu_source\":\"" << json_escape(npu_source) << "\""
+              << ",\"error\":\"" << json_escape(err) << "\"}";
+            return env->NewStringUTF(o.str().c_str());
+        }
+        g_llm_loaded_path.clear();
+        g_llm_loaded_quant = static_cast<int>(exynova::llm::QuantType::Q4_0);
+    }
+
+    const auto rep = exynova::runtime::run_heterogeneous_overlap(
+        g_enn.get(), g_llm.get(), nnc_path, prompt, max_tok, npu_source, true);
+    g_enn_session_path = rep.npu_executed ? nnc_path : std::string();
+
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(3);
+    oss << "{\"ok\":" << (rep.ok ? "true" : "false")
+        << ",\"npu_executed\":" << (rep.npu_executed ? "true" : "false")
+        << ",\"used_vulkan_gpu\":" << (rep.used_vulkan_gpu ? "true" : "false")
+        << ",\"npu_source\":\"" << json_escape(rep.npu_source) << "\""
+        << ",\"nnc_path\":\"" << json_escape(nnc_path) << "\""
+        << ",\"model_path\":\"" << json_escape(model_or_v4.empty() ? std::string("builtin_demo_tiny") : model_or_v4) << "\""
+        << ",\"npu_open_ms\":" << rep.npu_open_ms
+        << ",\"npu_exec_ms\":" << rep.npu_exec_ms
+        << ",\"npu_output_fnv1a\":\"" << hex64(rep.npu_output_fnv1a) << "\""
+        << ",\"npu_output_nonzero\":" << (rep.npu_output_nonzero ? "true" : "false")
+        << ",\"gpu_prefill_ms\":" << rep.gpu_prefill_ms
+        << ",\"gpu_decode_ms\":" << rep.gpu_decode_ms
+        << ",\"sequential_total_ms\":" << rep.sequential_total_ms
+        << ",\"overlapped_wall_ms\":" << rep.overlapped_wall_ms
+        << ",\"measured_overlap_speedup\":" << rep.measured_overlap_speedup
+        << ",\"cached_prefix_tokens\":" << rep.cached_prefix_tokens
+        << ",\"generated_text\":\"" << json_escape(rep.generated_text) << "\""
+        << ",\"error\":\"" << json_escape(rep.error_msg) << "\"}";
     return env->NewStringUTF(oss.str().c_str());
 }
 

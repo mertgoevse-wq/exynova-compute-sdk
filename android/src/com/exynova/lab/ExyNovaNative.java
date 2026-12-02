@@ -64,4 +64,8 @@ public final class ExyNovaNative {
 
     // ENN custom synthesized TargetHw FlatBuffer probe
     public static native String nativeTestEnnCustomGraphsJson(String modelsDir);
+
+    // Heterogeneous v4 (NPU0 + Vulkan GPU) co-execution benchmark
+    public static native String nativeRunHybridV4Json(String modelOrV4Path, String fallbackNncPath,
+                                                      String prompt, int maxTokens, String cacheDir);
 }
