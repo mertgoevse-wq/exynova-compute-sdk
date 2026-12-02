@@ -137,6 +137,24 @@ def _convert_tflite_to_nnc(payload: dict[str, Any]) -> dict[str, Any]:
     return convert_tflite_to_nnc(payload, _converter_services())
 
 
+def _inspect_rea_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    from windows.controllers.converter_controller import inspect_rea_payload
+
+    return inspect_rea_payload(payload, _converter_services())
+
+
+def _emit_ncp_v26_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    from windows.controllers.converter_controller import emit_ncp_v26_payload
+
+    return emit_ncp_v26_payload(payload, _converter_services())
+
+
+def _export_gguf_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    from windows.controllers.converter_controller import export_gguf_payload
+
+    return export_gguf_payload(payload, _converter_services())
+
+
 def _collect_status() -> dict[str, Any]:
     from windows.controllers.device_controller import collect_status
 
@@ -315,6 +333,15 @@ class ExyNovaRequestHandler(BaseHTTPRequestHandler):
         elif parsed.path == "/api/convert-nnc":
             res = _convert_tflite_to_nnc(payload)
             self._send_json(res, 200 if res.get("ok") else 400)
+        elif parsed.path == "/api/rea":
+            res = _inspect_rea_payload(payload)
+            self._send_json(res, 200 if res.get("ok") else int(res.get("status", 400)))
+        elif parsed.path == "/api/compiler/ncp-emit":
+            res = _emit_ncp_v26_payload(payload)
+            self._send_json(res, 200 if res.get("ok") else int(res.get("status", 400)))
+        elif parsed.path == "/api/compiler/export-gguf":
+            res = _export_gguf_payload(payload)
+            self._send_json(res, 200 if res.get("ok") else int(res.get("status", 400)))
         elif parsed.path == "/api/chat":
             res = _handle_chat(payload)
             self._send_json(res, 200 if res.get("ok") else 400)

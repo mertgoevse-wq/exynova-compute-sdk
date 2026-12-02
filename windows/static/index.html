@@ -440,6 +440,40 @@
         <pre id="inspectResult">Select an .nnc file and click Inspect.</pre>
       </div>
     </div>
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h3>Compiler &amp; REA Lab</h3>
+          <div class="hint" style="margin-top:5px;">Read-only structural REA inspection (.gguf, .safetensors, .exyllm, .nnc), clean-room NCP v26 structural emitter, and GGUF v3 export within workspace containment.</div>
+        </div>
+        <span class="pill" title="S5E8855 cmdq microcode requires licensed nncontainer-gen">
+          <span class="dot warn"></span><span>BLK-05 · isa_verified=false</span>
+        </span>
+      </div>
+      <div class="grid2">
+        <div>
+          <label class="field" for="reaPath">Artifact / Source path (inside workspace)</label>
+          <input id="reaPath" type="text" placeholder="local_artifacts/models/model.exyllm">
+          <div class="row tight" style="margin-top:8px;">
+            <button type="button" class="ghost" onclick="fillReaPath('exyllm')">Use selected .exyllm</button>
+            <button type="button" class="ghost" onclick="fillReaPath('nnc')">Use selected .nnc</button>
+          </div>
+        </div>
+        <div>
+          <label class="field" for="compOutPath">Output path (optional; defaults to local_artifacts/)</label>
+          <input id="compOutPath" type="text" placeholder="local_artifacts/ncp_v26_out.nnc">
+          <label class="row tight" style="margin-top:10px;font-size:11.5px;color:var(--muted);font-family:var(--font-mono);cursor:pointer;">
+            <input id="reaVerify" type="checkbox"> Verify .exyllm container digests
+          </label>
+        </div>
+      </div>
+      <div class="row" style="margin-top:12px;">
+        <button class="primary" onclick="runReaInspect()">REA Inspect</button>
+        <button onclick="runNcpEmit()">Emit NCP v26 (.nnc)</button>
+        <button onclick="runExportGguf()">Export GGUF v3</button>
+      </div>
+      <pre id="reaCompilerResult" style="margin-top:12px;">No REA inspection or compiler run yet.</pre>
+    </div>
   </section>
 
   <!-- SKILLS -->
@@ -1045,6 +1079,75 @@ async function inspectNnc() {
   const res = await postJson("/api/inspect-nnc", { path: $("nncSelect").value });
   $("inspectResult").textContent = JSON.stringify(res, null, 2);
   if (!res || !res.ok) toast((res && res.error) || "Inspection failed", "err");
+}
+
+function fillReaPath(kind) {
+  const val = kind === "exyllm" ? $("exyllmSelect").value : $("nncSelect").value;
+  if (!val) {
+    toast(`No ${kind} artifact available in workspace.`, "err");
+    return;
+  }
+  $("reaPath").value = val;
+}
+
+async function runReaInspect() {
+  const out = $("reaCompilerResult");
+  const target = $("reaPath").value.trim() || $("exyllmSelect").value || $("nncSelect").value;
+  if (!target) {
+    toast("Provide a workspace artifact path first.", "err");
+    return;
+  }
+  $("reaPath").value = target;
+  out.textContent = "Running REA inspection…";
+  const res = await postJson("/api/rea", { path: target, verify: $("reaVerify").checked });
+  if (res && res.ok) {
+    out.textContent = (res.markdown ? res.markdown + "\n---\n" : "") + JSON.stringify(res.report, null, 2);
+    toast("REA inspection complete.", "ok");
+  } else {
+    out.textContent = JSON.stringify(res, null, 2);
+    toast((res && res.error) || "REA inspection failed", "err");
+  }
+}
+
+async function runNcpEmit() {
+  const out = $("reaCompilerResult");
+  const src = $("reaPath").value.trim() || $("exyllmSelect").value;
+  if (!src) {
+    toast("Provide a source model/.exyllm path first.", "err");
+    return;
+  }
+  $("reaPath").value = src;
+  out.textContent = "Emitting structural NCP v26 (.nnc)…";
+  const res = await postJson("/api/compiler/ncp-emit", {
+    source_path: src,
+    output_path: $("compOutPath").value.trim()
+  });
+  out.textContent = JSON.stringify(res, null, 2);
+  toast(
+    res && res.ok ? `NCP v26 written (isa_verified=${res.isa_verified}): ${res.nnc_path}` : (res && res.error) || "NCP emit failed",
+    res && res.ok ? "ok" : "err"
+  );
+  if (res && res.ok) await loadStatusAndSkills();
+}
+
+async function runExportGguf() {
+  const out = $("reaCompilerResult");
+  const src = $("reaPath").value.trim() || $("exyllmSelect").value;
+  if (!src) {
+    toast("Provide a .exyllm v4 path first.", "err");
+    return;
+  }
+  $("reaPath").value = src;
+  out.textContent = "Exporting .exyllm v4 to GGUF v3…";
+  const res = await postJson("/api/compiler/export-gguf", {
+    exyllm_path: src,
+    output_path: $("compOutPath").value.trim()
+  });
+  out.textContent = JSON.stringify(res, null, 2);
+  toast(
+    res && res.ok ? `GGUF v3 exported: ${res.path}` : (res && res.error) || "GGUF export failed",
+    res && res.ok ? "ok" : "err"
+  );
 }
 
 async function runAdb(action, extra = {}) {
