@@ -3564,7 +3564,9 @@ public class MainActivity extends Activity {
             for (int i = 0; i < aiModes.length(); i++) {
                 JSONObject o = aiModes.optJSONObject(i);
                 if (o == null) continue;
-                String name = o.optString("mode", "Mode " + i);
+                // The 3-PU mode name is wide enough to wrap the metric line;
+                // show its product name in the matrix.
+                String name = o.optString("mode", "Mode " + i).replace("CPU+GPU+NPU", "TURBO");
                 boolean ok = o.optBoolean("ok", true);
                 double wallMs = o.optDouble("wall_ms", 0.0);
                 double cpuMs = o.optDouble("cpu_ms", 0.0);
@@ -3610,7 +3612,9 @@ public class MainActivity extends Activity {
             for (int i = 0; i < flappyModes.length(); i++) {
                 JSONObject o = flappyModes.optJSONObject(i);
                 if (o == null) continue;
-                String name = o.optString("mode", "Mode " + i);
+                // The 3-PU mode name is wide enough to wrap the metric line;
+                // show its product name in the matrix.
+                String name = o.optString("mode", "Mode " + i).replace("CPU+GPU+NPU", "TURBO");
                 double totMs = o.optDouble("mean_total_ms", 0.0);
                 double reactMs = o.optDouble("reaction_ms", totMs);
                 double cpuMs = o.optDouble("mean_cpu_ms", 0.0);
