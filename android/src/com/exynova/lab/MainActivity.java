@@ -226,7 +226,6 @@ public class MainActivity extends Activity {
     private OrbitalPulseLoaderView gamesBenchLoader;
     private final TextView[] flappyModeBtns = new TextView[6];
     private Switch flappyAutopilotSwitch, swarmNpuSwitch;
-    private SixModeMatrixCard arenaMatrixCard;
 
     // Tab 3: Modelle, Skills & System
     private ScrollView sysScroll;
@@ -858,7 +857,7 @@ public class MainActivity extends Activity {
                     fw.write(json.toString(2));
                 }
                 Log.i(TAG, "HYBRID_BENCH_DONE -> " + outFile.getAbsolutePath());
-                final String pretty = json.toString(2);
+                final String pretty = formatHybridSummary(json);
                 runOnUiThread(() -> {
                     if (sysOutBox != null) {
                         sysOutBox.setText(pretty);
@@ -2690,12 +2689,6 @@ public class MainActivity extends Activity {
         gamesBarsLayout.setOrientation(LinearLayout.VERTICAL);
         gamesPage.addView(gamesBarsLayout);
 
-        arenaMatrixCard = buildSixModeMatrixCard();
-        LinearLayout.LayoutParams amLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        amLp.topMargin = dp(10);
-        gamesPage.addView(arenaMatrixCard.root, amLp);
-
         switchGame(0);
     }
 
@@ -2775,6 +2768,16 @@ public class MainActivity extends Activity {
             if (f.isFile()) return f.getAbsolutePath();
         }
         return resolveOnnxPlan(null);
+    }
+
+    private String formatHybridSummary(JSONObject json) {
+        double npuMs = json.optDouble("npu_exec_ms", 0.0);
+        double gpuMs = json.optDouble("gpu_prefill_ms", 0.0) + json.optDouble("gpu_decode_ms", 0.0);
+        double speedup = json.optDouble("measured_overlap_speedup", 0.0);
+        String note = json.optString("error", "");
+        return String.format(java.util.Locale.US,
+                "NPU %.1f ms  ·  GPU %.1f ms  ·  %.2fx%n%s",
+                npuMs, gpuMs, speedup, note.isEmpty() ? "ENN und Vulkan, sequenziell gemessen" : note);
     }
 
     private void writeEvidence(String name, String json) {
@@ -3539,7 +3542,7 @@ public class MainActivity extends Activity {
                 try (FileWriter fw = new FileWriter(outFile)) {
                     fw.write(json.toString(2));
                 }
-                final String pretty = json.toString(2);
+                final String pretty = formatHybridSummary(json);
                 final double npuMs = json.optDouble("npu_exec_ms", 0.0);
                 final double gpuMs = json.optDouble("gpu_prefill_ms", 0.0) + json.optDouble("gpu_decode_ms", 0.0);
                 runOnUiThread(() -> {
@@ -3628,7 +3631,7 @@ public class MainActivity extends Activity {
     }
 
     private void setSixModeCardsBusy(boolean busy, String msg) {
-        SixModeMatrixCard[] cards = new SixModeMatrixCard[]{arenaMatrixCard, sysMatrixCard};
+        SixModeMatrixCard[] cards = new SixModeMatrixCard[]{sysMatrixCard};
         for (SixModeMatrixCard c : cards) {
             if (c == null) continue;
             if (c.runBtn != null) c.runBtn.setEnabled(!busy);
@@ -3670,12 +3673,12 @@ public class MainActivity extends Activity {
                 try (FileWriter fw = new FileWriter(outFile)) {
                     fw.write(json.toString(2));
                 }
-                final String pretty = json.toString(2);
+                final String pretty = formatHybridSummary(json);
                 runOnUiThread(() -> {
                     setSixModeCardsBusy(false, json.optBoolean("ok", true)
                             ? "✓ 6-Modus Matrix live gemessen (" + frames + " Flappy Frames/Modus)"
                             : "⚠ Abgeschlossen mit Hinweisen");
-                    renderSixModeMatrixIntoCard(arenaMatrixCard, json);
+
                     renderSixModeMatrixIntoCard(sysMatrixCard, json);
                     if (sysOutBox != null) sysOutBox.setText(pretty);
                     updateInstrumentBarFromSixMode(json);
