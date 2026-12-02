@@ -1,5 +1,14 @@
 # ExyNova — Changelog
 
+## Phasen 7, 10, 12, 13 & Universal Master Dossier (`2026-12-02`)
+
+### Added & Verified
+- **Phase 7 (`harness/swarm/orchestrator.py`):** `SwarmOrchestrator`, thread-sicheres JSON-`SwarmBoard` (`pending -> running -> verified | failed`), `IndependentVerifier` & strikte Merge-Sperre für nicht verifizierte Aufgaben.
+- **Phase 10 (`harness/cross_device/`):** `DeviceIdentity` & HMAC-SHA256 `PairingToken` (TTL + Replay-Cache) sowie authentifizierter `CrossDeviceJobServer` & `CrossDeviceClient` (strict allowlisted Handlers, Checkpoint-SHA-Sync, `401`-Schutz).
+- **Phase 12 (`tools/training/`):** `export_sft_jsonl` / `export_dpo_jsonl` mit Secret-/Pfad-Redaction (`verify_redacted_text`) + deterministische A/B `Arena` (`run_arena`, `format_arena_markdown`).
+- **Phase 13 (`tools/release_audit.py`, `scripts/install_termux.sh`):** Automatisiertes Zero-GPL-/Hygiene-/SSOT-Release-Audit + Termux/Linux-CLI-Setup-Skript.
+- **Universal Dossier (`docs/EXYNOVA_MASTER_DOSSIER.md` & `ROADMAP.md`):** Vollständige, LLM-unabhängige Gesamtzusammenfassung inkl. verifizierter Zahlen, Blocker-Matrix und Aufgabentrennung (Host-only vs. Galaxy A56). **Gesamt-Verifikation:** Python `156/156`, Host CTest `7/7`, Rust `8/8`, `release_audit` OK, SSOT Check OK.
+
 ## S5E8855 NCP v26 ABI, Android UI Overhaul, Desktop REA & Roadmap Sync (`2026-12-02`)
 
 ### Added & Verified
