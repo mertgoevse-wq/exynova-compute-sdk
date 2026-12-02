@@ -632,9 +632,11 @@ struct LlmEngine::MappedFileState {
         size = 0;
     }
 
-    bool open_ro(const std::string& path, std::string* err) {
+    bool open_ro(const std::string& path, std::string* err, MmapAdvice advice) {
         close();
 #ifdef _WIN32
+        const DWORD file_flags = FILE_ATTRIBUTE_NORMAL |
+            (advice == MmapAdvice::Sequential ? FILE_FLAG_SEQUENTIAL_SCAN : 0u);
         std::wstring wpath;
         int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
         if (wlen > 0) {
@@ -642,11 +644,11 @@ struct LlmEngine::MappedFileState {
             MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, &wpath[0], wlen);
             file_handle = CreateFileW(wpath.c_str(), GENERIC_READ,
                                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                                      nullptr, OPEN_EXISTING, file_flags, nullptr);
         } else {
             file_handle = CreateFileA(path.c_str(), GENERIC_READ,
                                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                                      nullptr, OPEN_EXISTING, file_flags, nullptr);
         }
         if (file_handle == INVALID_HANDLE_VALUE) {
             set_err(err, "CreateFile failed for mmap: " + path);
@@ -692,7 +694,15 @@ struct LlmEngine::MappedFileState {
             set_err(err, "mmap(PROT_READ) failed for: " + path);
             return false;
         }
-        ::madvise(view, size, MADV_RANDOM);
+        int kernel_advice = MADV_RANDOM;
+        if (advice == MmapAdvice::Normal) kernel_advice = MADV_NORMAL;
+        if (advice == MmapAdvice::Sequential) kernel_advice = MADV_SEQUENTIAL;
+        ::madvise(view, size, kernel_advice);
+#ifdef POSIX_FADV_SEQUENTIAL
+        if (advice == MmapAdvice::Sequential) {
+            ::posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL);
+        }
+#endif
         data = static_cast<const uint8_t*>(view);
         return true;
 #endif
@@ -741,12 +751,58 @@ bool LlmEngine::validate_config(const LlmConfig& cfg, std::string* err) const {
     return true;
 }
 
+size_t LlmEngine::kv_cache_bytes() const {
+    const uint32_t head_dim = cfg_.dim / cfg_.n_heads;
+    const uint32_t kv_dim = cfg_.n_kv_heads * head_dim;
+    const size_t values = static_cast<size_t>(cfg_.n_layers) * cfg_.max_seq_len * kv_dim * 2u;
+    if (kv_cache_q8_) {
+        return values * sizeof(int8_t) +
+               static_cast<size_t>(cfg_.n_layers) * cfg_.max_seq_len * 2u * sizeof(float);
+    }
+    return values * sizeof(float);
+}
+
+namespace {
+
+/// Symmetric per-row int8 quantization for one KV position vector.
+void quantize_kv_row(const float* src, uint32_t n, int8_t* dst, float* scale) {
+    float max_abs = 0.0f;
+    for (uint32_t i = 0; i < n; ++i) {
+        max_abs = std::max(max_abs, std::fabs(src[i]));
+    }
+    const float s = max_abs > 0.0f ? max_abs / 127.0f : 0.0f;
+    const float inv = s > 0.0f ? 1.0f / s : 0.0f;
+    for (uint32_t i = 0; i < n; ++i) {
+        long q = std::lround(static_cast<double>(src[i]) * static_cast<double>(inv));
+        q = std::max<long>(-127, std::min<long>(127, q));
+        dst[i] = static_cast<int8_t>(q);
+    }
+    *scale = s;
+}
+
+}  // namespace
+
 void LlmEngine::allocate_state() {
     const uint32_t head_dim = cfg_.dim / cfg_.n_heads;
     const uint32_t kv_dim = cfg_.n_kv_heads * head_dim;
 
-    k_cache_.assign(cfg_.n_layers, std::vector<float>(static_cast<size_t>(cfg_.max_seq_len) * kv_dim, 0.0f));
-    v_cache_.assign(cfg_.n_layers, std::vector<float>(static_cast<size_t>(cfg_.max_seq_len) * kv_dim, 0.0f));
+    k_cache_.clear();
+    v_cache_.clear();
+    k_cache_q8_.clear();
+    v_cache_q8_.clear();
+    k_cache_scales_.clear();
+    v_cache_scales_.clear();
+    if (kv_cache_q8_) {
+        k_cache_q8_.assign(cfg_.n_layers,
+                           std::vector<int8_t>(static_cast<size_t>(cfg_.max_seq_len) * kv_dim, 0));
+        v_cache_q8_.assign(cfg_.n_layers,
+                           std::vector<int8_t>(static_cast<size_t>(cfg_.max_seq_len) * kv_dim, 0));
+        k_cache_scales_.assign(cfg_.n_layers, std::vector<float>(cfg_.max_seq_len, 0.0f));
+        v_cache_scales_.assign(cfg_.n_layers, std::vector<float>(cfg_.max_seq_len, 0.0f));
+    } else {
+        k_cache_.assign(cfg_.n_layers, std::vector<float>(static_cast<size_t>(cfg_.max_seq_len) * kv_dim, 0.0f));
+        v_cache_.assign(cfg_.n_layers, std::vector<float>(static_cast<size_t>(cfg_.max_seq_len) * kv_dim, 0.0f));
+    }
 
     x_.assign(cfg_.dim, 0.0f);
     xb_.assign(cfg_.dim, 0.0f);
@@ -776,7 +832,94 @@ void LlmEngine::reset_kv_cache() {
     for (auto& vc : v_cache_) {
         std::fill(vc.begin(), vc.end(), 0.0f);
     }
+    for (auto& kc : k_cache_q8_) {
+        std::fill(kc.begin(), kc.end(), static_cast<int8_t>(0));
+    }
+    for (auto& vc : v_cache_q8_) {
+        std::fill(vc.begin(), vc.end(), static_cast<int8_t>(0));
+    }
+    for (auto& ks : k_cache_scales_) {
+        std::fill(ks.begin(), ks.end(), 0.0f);
+    }
+    for (auto& vs : v_cache_scales_) {
+        std::fill(vs.begin(), vs.end(), 0.0f);
+    }
     cached_tokens_.clear();
+    kv_shift_count_ = 0u;
+}
+
+void LlmEngine::shift_kv_cache(uint32_t keep_sink, uint32_t drop_count) {
+    const uint32_t max_seq = cfg_.max_seq_len;
+    if (max_seq == 0u || drop_count == 0u) {
+        return;
+    }
+    if (keep_sink >= max_seq) {
+        keep_sink = 0u;
+    }
+    drop_count = std::min(drop_count, max_seq - keep_sink);
+    if (drop_count == 0u) {
+        return;
+    }
+
+    const uint32_t src_start = keep_sink + drop_count;
+    const uint32_t move_count = (max_seq > src_start) ? (max_seq - src_start) : 0u;
+    const size_t tail_pos = static_cast<size_t>(keep_sink) + move_count;
+    const size_t tail_slots = static_cast<size_t>(max_seq) - tail_pos;
+
+    const uint32_t head_dim = cfg_.dim / cfg_.n_heads;
+    const uint32_t kv_dim = cfg_.n_kv_heads * head_dim;
+
+    for (uint32_t l = 0; l < cfg_.n_layers; ++l) {
+        if (kv_cache_q8_) {
+            if (move_count > 0u) {
+                std::memmove(k_cache_q8_[l].data() + static_cast<size_t>(keep_sink) * kv_dim,
+                             k_cache_q8_[l].data() + static_cast<size_t>(src_start) * kv_dim,
+                             static_cast<size_t>(move_count) * kv_dim * sizeof(int8_t));
+                std::memmove(v_cache_q8_[l].data() + static_cast<size_t>(keep_sink) * kv_dim,
+                             v_cache_q8_[l].data() + static_cast<size_t>(src_start) * kv_dim,
+                             static_cast<size_t>(move_count) * kv_dim * sizeof(int8_t));
+                std::memmove(k_cache_scales_[l].data() + keep_sink,
+                             k_cache_scales_[l].data() + src_start,
+                             static_cast<size_t>(move_count) * sizeof(float));
+                std::memmove(v_cache_scales_[l].data() + keep_sink,
+                             v_cache_scales_[l].data() + src_start,
+                             static_cast<size_t>(move_count) * sizeof(float));
+            }
+            if (tail_slots > 0u) {
+                std::memset(k_cache_q8_[l].data() + tail_pos * kv_dim, 0,
+                            tail_slots * kv_dim * sizeof(int8_t));
+                std::memset(v_cache_q8_[l].data() + tail_pos * kv_dim, 0,
+                            tail_slots * kv_dim * sizeof(int8_t));
+                std::fill(k_cache_scales_[l].begin() + static_cast<std::ptrdiff_t>(tail_pos),
+                          k_cache_scales_[l].end(), 0.0f);
+                std::fill(v_cache_scales_[l].begin() + static_cast<std::ptrdiff_t>(tail_pos),
+                          v_cache_scales_[l].end(), 0.0f);
+            }
+        } else {
+            if (move_count > 0u) {
+                std::memmove(k_cache_[l].data() + static_cast<size_t>(keep_sink) * kv_dim,
+                             k_cache_[l].data() + static_cast<size_t>(src_start) * kv_dim,
+                             static_cast<size_t>(move_count) * kv_dim * sizeof(float));
+                std::memmove(v_cache_[l].data() + static_cast<size_t>(keep_sink) * kv_dim,
+                             v_cache_[l].data() + static_cast<size_t>(src_start) * kv_dim,
+                             static_cast<size_t>(move_count) * kv_dim * sizeof(float));
+            }
+            if (tail_slots > 0u) {
+                std::fill(k_cache_[l].begin() + static_cast<std::ptrdiff_t>(tail_pos * kv_dim),
+                          k_cache_[l].end(), 0.0f);
+                std::fill(v_cache_[l].begin() + static_cast<std::ptrdiff_t>(tail_pos * kv_dim),
+                          v_cache_[l].end(), 0.0f);
+            }
+        }
+    }
+
+    if (cached_tokens_.size() > keep_sink) {
+        const size_t avail_after_sink = cached_tokens_.size() - keep_sink;
+        const size_t erase_n = std::min<size_t>(drop_count, avail_after_sink);
+        cached_tokens_.erase(cached_tokens_.begin() + static_cast<std::ptrdiff_t>(keep_sink),
+                             cached_tokens_.begin() + static_cast<std::ptrdiff_t>(keep_sink + erase_n));
+    }
+    ++kv_shift_count_;
 }
 
 bool LlmEngine::init_demo_tiny_lm(const LlmConfig& cfg,
@@ -954,7 +1097,7 @@ bool LlmEngine::load_exyllm_file(const std::string& path,
         if (use_mmap_) {
             auto mapping = std::make_shared<MappedFileState>();
             std::string merr;
-            if (mapping->open_ro(path, &merr)) {
+            if (mapping->open_ro(path, &merr, mmap_advice_)) {
                 loaded = load_exyllm_mapped(mapping, core->offset, core->length, vk, err);
                 if (!loaded) {
                     return false;
@@ -990,7 +1133,7 @@ bool LlmEngine::load_exyllm_file(const std::string& path,
     if (use_mmap_) {
         auto mapping = std::make_shared<MappedFileState>();
         std::string merr;
-        if (mapping->open_ro(path, &merr)) {
+        if (mapping->open_ro(path, &merr, mmap_advice_)) {
             loaded = load_exyllm_mapped(mapping, 0ULL, static_cast<uint64_t>(mapping->size), vk, err);
             if (!loaded) {
                 return false;
@@ -1884,22 +2027,39 @@ bool LlmEngine::forward_token(uint32_t token_id, uint32_t pos,
         }
 
         const size_t cache_off = static_cast<size_t>(pos) * kv_dim;
-        std::memcpy(k_cache_[l].data() + cache_off, k_rot_.data(),
-                    static_cast<size_t>(kv_dim) * sizeof(float));
-        std::memcpy(v_cache_[l].data() + cache_off, v_.data(),
-                    static_cast<size_t>(kv_dim) * sizeof(float));
+        if (kv_cache_q8_) {
+            quantize_kv_row(k_rot_.data(), kv_dim, k_cache_q8_[l].data() + cache_off,
+                            &k_cache_scales_[l][pos]);
+            quantize_kv_row(v_.data(), kv_dim, v_cache_q8_[l].data() + cache_off,
+                            &v_cache_scales_[l][pos]);
+        } else {
+            std::memcpy(k_cache_[l].data() + cache_off, k_rot_.data(),
+                        static_cast<size_t>(kv_dim) * sizeof(float));
+            std::memcpy(v_cache_[l].data() + cache_off, v_.data(),
+                        static_cast<size_t>(kv_dim) * sizeof(float));
+        }
 
         for (uint32_t h = 0; h < cfg_.n_heads; ++h) {
             const float* qh = q_rot_.data() + static_cast<size_t>(h) * head_dim;
             const uint32_t kv_h = h / kv_mul;
             float* att_row = att_scores_.data() + static_cast<size_t>(h) * seq_len;
             for (uint32_t t = 0; t < seq_len; ++t) {
-                const float* kh = k_cache_[l].data() +
-                                  static_cast<size_t>(t) * kv_dim +
-                                  static_cast<size_t>(kv_h) * head_dim;
                 double dot = 0.0;
-                for (uint32_t d = 0; d < head_dim; ++d) {
-                    dot += static_cast<double>(qh[d]) * static_cast<double>(kh[d]);
+                if (kv_cache_q8_) {
+                    const int8_t* kh = k_cache_q8_[l].data() +
+                                       static_cast<size_t>(t) * kv_dim +
+                                       static_cast<size_t>(kv_h) * head_dim;
+                    for (uint32_t d = 0; d < head_dim; ++d) {
+                        dot += static_cast<double>(qh[d]) * static_cast<double>(kh[d]);
+                    }
+                    dot *= static_cast<double>(k_cache_scales_[l][t]);
+                } else {
+                    const float* kh = k_cache_[l].data() +
+                                      static_cast<size_t>(t) * kv_dim +
+                                      static_cast<size_t>(kv_h) * head_dim;
+                    for (uint32_t d = 0; d < head_dim; ++d) {
+                        dot += static_cast<double>(qh[d]) * static_cast<double>(kh[d]);
+                    }
                 }
                 att_row[t] = static_cast<float>(dot) * inv_sqrt_hd;
             }
@@ -1916,11 +2076,21 @@ bool LlmEngine::forward_token(uint32_t token_id, uint32_t pos,
             const float* probs = att_probs_.data() + static_cast<size_t>(h) * seq_len;
             for (uint32_t t = 0; t < seq_len; ++t) {
                 const float p = probs[t];
-                const float* vh = v_cache_[l].data() +
-                                  static_cast<size_t>(t) * kv_dim +
-                                  static_cast<size_t>(kv_h) * head_dim;
-                for (uint32_t d = 0; d < head_dim; ++d) {
-                    xbh[d] += p * vh[d];
+                if (kv_cache_q8_) {
+                    const int8_t* vh = v_cache_q8_[l].data() +
+                                       static_cast<size_t>(t) * kv_dim +
+                                       static_cast<size_t>(kv_h) * head_dim;
+                    const float vs = p * v_cache_scales_[l][t];
+                    for (uint32_t d = 0; d < head_dim; ++d) {
+                        xbh[d] += vs * static_cast<float>(vh[d]);
+                    }
+                } else {
+                    const float* vh = v_cache_[l].data() +
+                                      static_cast<size_t>(t) * kv_dim +
+                                      static_cast<size_t>(kv_h) * head_dim;
+                    for (uint32_t d = 0; d < head_dim; ++d) {
+                        xbh[d] += p * vh[d];
+                    }
                 }
             }
         }
@@ -2119,7 +2289,7 @@ GenerationResult LlmEngine::generate_tokens(const std::vector<uint32_t>& prompt_
     if (prompt_tokens.empty()) {
         return res;
     }
-    if (prompt_tokens.size() >= cfg_.max_seq_len) {
+    if (prompt_tokens.size() >= cfg_.max_seq_len && !sliding_window_) {
         const uint32_t keep = (cfg_.max_seq_len > 32u) ? (cfg_.max_seq_len - 32u) : (cfg_.max_seq_len - 1u);
         if (prompt_tokens.size() > keep && keep > 0u) {
             prompt_tokens.erase(prompt_tokens.begin(),
@@ -2134,6 +2304,7 @@ GenerationResult LlmEngine::generate_tokens(const std::vector<uint32_t>& prompt_
     // keep at least the final prompt token uncached so logits reflect it.
     size_t lcp = 0;
     while (lcp < cached_tokens_.size() &&
+           lcp < cfg_.max_seq_len &&
            lcp + 1u < prompt_tokens.size() &&
            cached_tokens_[lcp] == prompt_tokens[lcp]) {
         ++lcp;
@@ -2145,12 +2316,24 @@ GenerationResult LlmEngine::generate_tokens(const std::vector<uint32_t>& prompt_
     }
     res.cached_prefix_tokens = static_cast<uint32_t>(lcp);
 
+    const uint32_t keep_sink = std::min<uint32_t>(4u, cfg_.max_seq_len / 8u);
+    const uint32_t drop = std::max<uint32_t>(
+        1u, (cfg_.max_seq_len > keep_sink) ? ((cfg_.max_seq_len - keep_sink) / 2u) : 1u);
+
     std::vector<float> logits;
     std::string err;
     uint32_t pos = static_cast<uint32_t>(lcp);
 
     const auto t_prefill_start = std::chrono::steady_clock::now();
     for (size_t i = lcp; i < prompt_tokens.size(); ++i) {
+        if (pos >= cfg_.max_seq_len) {
+            if (!sliding_window_) {
+                break;
+            }
+            shift_kv_cache(keep_sink, drop);
+            pos = (pos > drop) ? (pos - drop) : keep_sink;
+            ++res.kv_shifts;
+        }
         if (!forward_token(prompt_tokens[i], pos, logits, &err)) {
             reset_kv_cache();
             return res;
@@ -2163,7 +2346,7 @@ GenerationResult LlmEngine::generate_tokens(const std::vector<uint32_t>& prompt_
 
     uint64_t rng_state = 0xCAFEBABE12345678ULL;
     const uint32_t avail = (pos < cfg_.max_seq_len) ? (cfg_.max_seq_len - pos) : 0u;
-    const uint32_t to_gen = std::min(max_new_tokens, avail);
+    const uint32_t to_gen = sliding_window_ ? max_new_tokens : std::min(max_new_tokens, avail);
 
     const auto t_decode_start = std::chrono::steady_clock::now();
     std::vector<uint32_t> recent_tokens;
@@ -2206,8 +2389,16 @@ GenerationResult LlmEngine::generate_tokens(const std::vector<uint32_t>& prompt_
             }
         }
 
-        if (pos >= cfg_.max_seq_len || step + 1u >= to_gen) {
+        if (step + 1u >= to_gen) {
             break;
+        }
+        if (pos >= cfg_.max_seq_len) {
+            if (!sliding_window_) {
+                break;
+            }
+            shift_kv_cache(keep_sink, drop);
+            pos = (pos > drop) ? (pos - drop) : keep_sink;
+            ++res.kv_shifts;
         }
         if (!forward_token(next_tok, pos, logits, &err)) {
             break;

@@ -72,6 +72,17 @@ public:
                             uint32_t M, uint32_t K,
                             double* out_gpu_us = nullptr, std::string* err = nullptr,
                             bool cache_weights = false);
+    bool matvec_q4_0_tiled4_w128(const uint32_t* weights_q4, const float* scales,
+                                 const float* x, float* y,
+                                 uint32_t M, uint32_t K,
+                                 double* out_gpu_us = nullptr, std::string* err = nullptr,
+                                 bool cache_weights = false);
+    void set_q4_workgroup_size(uint32_t wg);  // 0 = auto, 64, 128
+    uint32_t active_q4_workgroup_size() const;
+    bool autotune_q4_workgroup(uint32_t M, uint32_t K,
+                               double* wave64_us = nullptr,
+                               double* wave128_us = nullptr,
+                               std::string* err = nullptr);
     bool matvec_f16(const uint32_t* packed_f16x2,
                     const float* x, float* y,
                     uint32_t M, uint32_t K,

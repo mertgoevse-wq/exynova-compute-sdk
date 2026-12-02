@@ -69,7 +69,8 @@ void print_usage() {
     printf("  exynova_cli run <input.exyn> [auto|cpu|gpu]\n");
     printf("  exynova_cli bench [--size N] [--iters K] [--json]\n");
     printf("  exynova_cli llm <model.exyllm> <prompt|--prompt-file path|--token-ids 1,2,3> [max_tokens] "
-           "[--backend auto|cpu|gpu] [--max-seq-len N] [--gpu-cache-mb N] [--no-mmap] [--verify-package] [--warmup] [--json]\n");
+           "[--prompt2 <text>] [--backend auto|cpu|gpu] [--workgroup-size auto|64|128] [--max-seq-len N] [--gpu-cache-mb N] [--kv-q8] "
+           "[--mmap-advice random|normal|sequential] [--no-mmap] [--verify-package] [--warmup] [--json]\n");
     printf("  exynova_cli package <model.exyllm> [--json]\n");
     printf("  exynova_cli info <model.exyn>\n");
 }
@@ -417,17 +418,175 @@ double current_mem_available_mb() {
 #endif
 }
 
+struct DeviceThermalTelemetry {
+    bool available = false;
+    bool has_battery_temp = false;
+    double battery_temp_c = 0.0;
+    bool has_ap_temp = false;
+    double ap_temp_c = 0.0;
+    bool has_gpu_temp = false;
+    double gpu_temp_c = 0.0;
+    bool has_cpu_temp = false;
+    double cpu_temp_c = 0.0;
+    bool has_cpu0_khz = false;
+    uint64_t cpu0_freq_khz = 0;
+    bool has_cpu4_khz = false;
+    uint64_t cpu4_freq_khz = 0;
+    bool has_cpu7_khz = false;
+    uint64_t cpu7_freq_khz = 0;
+    bool has_gpu_clock = false;
+    uint64_t gpu_clock = 0;
+    bool has_gpu_max_clock = false;
+    uint64_t gpu_max_clock = 0;
+    bool has_gpu_busy = false;
+    double gpu_busy = 0.0;
+};
+
+#ifndef _WIN32
+bool read_sysfs_string(const std::string& path, std::string& out) {
+    std::ifstream ifs(path);
+    if (!ifs.is_open()) return false;
+    std::string line;
+    if (!std::getline(ifs, line)) return false;
+    while (!line.empty() && (line.back() == '\r' || line.back() == '\n' || line.back() == ' ' || line.back() == '\t')) {
+        line.pop_back();
+    }
+    if (line.empty()) return false;
+    out = line;
+    return true;
+}
+
+bool read_sysfs_double(const std::string& path, double& out) {
+    std::string s;
+    if (!read_sysfs_string(path, s)) return false;
+    char* endp = nullptr;
+    const double val = std::strtod(s.c_str(), &endp);
+    if (endp == s.c_str() || !std::isfinite(val)) return false;
+    out = val;
+    return true;
+}
+
+bool read_sysfs_u64(const std::string& path, uint64_t& out) {
+    std::string s;
+    if (!read_sysfs_string(path, s)) return false;
+    char* endp = nullptr;
+    const unsigned long long val = std::strtoull(s.c_str(), &endp, 10);
+    if (endp == s.c_str()) return false;
+    out = static_cast<uint64_t>(val);
+    return true;
+}
+
+std::string ascii_lower(std::string s) {
+    for (char& c : s) {
+        if (c >= 'A' && c <= 'Z') {
+            c = static_cast<char>(c - 'A' + 'a');
+        }
+    }
+    return s;
+}
+#endif
+
+DeviceThermalTelemetry read_device_thermal_telemetry() {
+    DeviceThermalTelemetry t;
+#ifndef _WIN32
+    double raw = 0.0;
+    if (read_sysfs_double("/sys/class/power_supply/battery/temp", raw)) {
+        t.battery_temp_c = (std::fabs(raw) >= 1000.0)
+            ? (raw / 1000.0)
+            : ((std::fabs(raw) >= 100.0) ? (raw / 10.0) : raw);
+        t.has_battery_temp = true;
+        t.available = true;
+    }
+
+    for (int z = 0; z < 64; ++z) {
+        const std::string base = "/sys/class/thermal/thermal_zone" + std::to_string(z);
+        std::string ztype;
+        double ztemp = 0.0;
+        if (!read_sysfs_string(base + "/type", ztype) || !read_sysfs_double(base + "/temp", ztemp)) {
+            continue;
+        }
+        const double temp_c = (std::fabs(ztemp) >= 1000.0) ? (ztemp / 1000.0) : ztemp;
+        const std::string tl = ascii_lower(ztype);
+        t.available = true;
+        if (tl.find("gpu") != std::string::npos || tl.find("g3d") != std::string::npos) {
+            t.gpu_temp_c = t.has_gpu_temp ? std::max(t.gpu_temp_c, temp_c) : temp_c;
+            t.has_gpu_temp = true;
+        }
+        if (tl.find("cpu") != std::string::npos || tl.find("big") != std::string::npos ||
+            tl.find("mid") != std::string::npos || tl.find("little") != std::string::npos ||
+            tl.find("cl0") != std::string::npos || tl.find("cl1") != std::string::npos ||
+            tl.find("cl2") != std::string::npos) {
+            t.cpu_temp_c = t.has_cpu_temp ? std::max(t.cpu_temp_c, temp_c) : temp_c;
+            t.has_cpu_temp = true;
+        }
+        if (tl == "ap" || tl.find("ap") != std::string::npos || tl.find("soc") != std::string::npos ||
+            tl.find("acp") != std::string::npos || tl.find("skin") != std::string::npos) {
+            if (!t.has_ap_temp || tl == "ap") {
+                t.ap_temp_c = temp_c;
+                t.has_ap_temp = true;
+            }
+        }
+    }
+
+    if (read_sysfs_u64("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq", t.cpu0_freq_khz)) {
+        t.has_cpu0_khz = true;
+        t.available = true;
+    }
+    if (read_sysfs_u64("/sys/devices/system/cpu/cpu4/cpufreq/scaling_cur_freq", t.cpu4_freq_khz)) {
+        t.has_cpu4_khz = true;
+        t.available = true;
+    }
+    if (read_sysfs_u64("/sys/devices/system/cpu/cpu7/cpufreq/scaling_cur_freq", t.cpu7_freq_khz)) {
+        t.has_cpu7_khz = true;
+        t.available = true;
+    }
+    if (read_sysfs_u64("/sys/kernel/gpu/gpu_clock", t.gpu_clock)) {
+        t.has_gpu_clock = true;
+        t.available = true;
+    }
+    if (read_sysfs_u64("/sys/kernel/gpu/gpu_max_clock", t.gpu_max_clock)) {
+        t.has_gpu_max_clock = true;
+        t.available = true;
+    }
+    if (read_sysfs_double("/sys/kernel/gpu/gpu_busy", t.gpu_busy)) {
+        t.has_gpu_busy = true;
+        t.available = true;
+    }
+#endif
+    return t;
+}
+
+void print_json_opt_double(bool present, double val, int precision = 2) {
+    if (present) {
+        printf("%.*f", precision, val);
+    } else {
+        printf("null");
+    }
+}
+
+void print_json_opt_u64(bool present, uint64_t val) {
+    if (present) {
+        printf("%llu", static_cast<unsigned long long>(val));
+    } else {
+        printf("null");
+    }
+}
+
 int cmd_llm(const std::string& model_path,
             const std::string& prompt,
+            const std::string& prompt2,
             const std::vector<uint32_t>& token_ids,
             uint32_t max_tokens,
             const std::string& requested_backend,
+            const std::string& workgroup_size_arg,
             bool warmup,
             bool json,
             uint32_t max_seq_len_override,
             int64_t gpu_cache_mb_arg,
             bool use_mmap,
-            bool verify_package) {
+            bool verify_package,
+            bool kv_q8,
+            const std::string& mmap_advice_name) {
     if (requested_backend != "auto" && requested_backend != "cpu" && requested_backend != "gpu") {
         std::string berr = "Invalid --backend value (expected auto|cpu|gpu): " + requested_backend;
         if (json) {
@@ -436,6 +595,17 @@ int cmd_llm(const std::string& model_path,
             printf("\"}\n");
         } else {
             fprintf(stderr, "ERROR: %s\n", berr.c_str());
+        }
+        return 1;
+    }
+    if (workgroup_size_arg != "auto" && workgroup_size_arg != "64" && workgroup_size_arg != "128") {
+        std::string werr = "Invalid --workgroup-size value (expected auto|64|128): " + workgroup_size_arg;
+        if (json) {
+            printf("{\"ok\":false,\"error\":\"");
+            print_json_escaped(werr);
+            printf("\"}\n");
+        } else {
+            fprintf(stderr, "ERROR: %s\n", werr.c_str());
         }
         return 1;
     }
@@ -460,9 +630,33 @@ int cmd_llm(const std::string& model_path,
         return 1;
     }
 
+    uint32_t q4_workgroup_size = 0u;
+    double wave64_us = 0.0;
+    double wave128_us = 0.0;
+    if (vk != nullptr) {
+        if (workgroup_size_arg == "64") {
+            vk->set_q4_workgroup_size(64u);
+        } else if (workgroup_size_arg == "128") {
+            vk->set_q4_workgroup_size(128u);
+        } else {
+            vk->set_q4_workgroup_size(0u);
+            if (vk->supports_subgroup_arithmetic()) {
+                std::string tune_err;
+                (void)vk->autotune_q4_workgroup(4096u, 1536u, &wave64_us, &wave128_us, &tune_err);
+            }
+        }
+        q4_workgroup_size = vk->active_q4_workgroup_size();
+    }
+
+    exynova::llm::MmapAdvice mmap_advice = exynova::llm::MmapAdvice::Random;
+    if (mmap_advice_name == "normal") mmap_advice = exynova::llm::MmapAdvice::Normal;
+    if (mmap_advice_name == "sequential") mmap_advice = exynova::llm::MmapAdvice::Sequential;
+
     exynova::llm::LlmEngine llm;
     llm.set_use_mmap(use_mmap);
     llm.set_verify_package(verify_package);
+    llm.set_kv_cache_q8(kv_q8);
+    llm.set_mmap_advice(mmap_advice);
     if (max_seq_len_override > 0u) {
         llm.set_max_seq_len_override(max_seq_len_override);
     }
@@ -524,13 +718,23 @@ int cmd_llm(const std::string& model_path,
         ttft_ms = res.prefill_ms;
     }
 
+    const bool has_turn2 = !prompt2.empty();
+    exynova::llm::GenerationResult res2;
+    if (has_turn2) {
+        const std::vector<uint32_t> prompt2_ids = llm.encode_prompt(prompt2);
+        res2 = llm.generate_tokens(prompt2_ids, max_tokens, 0.0f);
+    }
+
     const double prefill_tok_s =
         (prompt_tokens > 0 && res.prefill_ms > 0.0)
             ? (static_cast<double>(prompt_tokens) * 1000.0 / res.prefill_ms)
             : 0.0;
     const double decode_tok_s = res.tokens_per_sec;
+    const double prefill_speedup_x =
+        (has_turn2 && res2.prefill_ms > 0.0) ? (res.prefill_ms / res2.prefill_ms) : 0.0;
     const double peak_rss_mb = current_peak_rss_mb();
     const double avail_after_mb = current_mem_available_mb();
+    const DeviceThermalTelemetry telem = read_device_thermal_telemetry();
     const double gpu_cache_cap_mb = vk ? (static_cast<double>(vk->max_cache_bytes()) / (1024.0 * 1024.0)) : 0.0;
     const double gpu_cache_used_mb = vk ? (static_cast<double>(vk->cached_weight_bytes()) / (1024.0 * 1024.0)) : 0.0;
     const char* operator_placement =
@@ -539,10 +743,13 @@ int cmd_llm(const std::string& model_path,
     if (json) {
         printf("{\"ok\":true,\"requested_backend\":\"%s\",\"used_vulkan_gpu\":%s,"
                "\"operator_placement\":\"%s\",\"warm_start\":%s,"
-               "\"mmap_weights\":%s,\"max_seq_len\":%u,\"gpu_cache_cap_mb\":%.1f,\"gpu_cache_used_mb\":%.1f,"
+               "\"q4_workgroup_size\":%u,\"wave64_us\":%.2f,\"wave128_us\":%.2f,"
+               "\"mmap_weights\":%s,\"mmap_advice\":\"%s\",\"max_seq_len\":%u,"
+               "\"kv_cache_quant\":\"%s\",\"kv_cache_bytes\":%zu,\"kv_shifts\":%u,"
+               "\"gpu_cache_cap_mb\":%.1f,\"gpu_cache_used_mb\":%.1f,"
                "\"mem_avail_before_mb\":%.1f,\"mem_avail_after_mb\":%.1f,"
                "\"quant\":\"%s\",\"model_mb\":%.2f,\"load_ms\":%.2f,"
-               "\"prompt_tokens\":%u,\"tokens_generated\":%u,"
+               "\"prompt_tokens\":%u,\"cached_prefix_tokens\":%u,\"tokens_generated\":%u,"
                "\"ttft_ms\":%.2f,\"prefill_ms\":%.2f,\"decode_ms\":%.2f,"
                "\"prefill_tok_s\":%.2f,\"decode_tok_s\":%.2f,"
                "\"tokens_per_sec\":%.2f,\"peak_rss_mb\":%.2f,"
@@ -552,8 +759,15 @@ int cmd_llm(const std::string& model_path,
                res.used_vulkan_gpu ? "true" : "false",
                operator_placement,
                warmup ? "true" : "false",
+               q4_workgroup_size,
+               wave64_us,
+               wave128_us,
                llm.is_mmap_weights() ? "true" : "false",
+               mmap_advice_name.c_str(),
                llm.config().max_seq_len,
+               llm.kv_cache_q8() ? "Q8_0" : "FP32",
+               llm.kv_cache_bytes(),
+               res.kv_shifts,
                gpu_cache_cap_mb,
                gpu_cache_used_mb,
                avail_before_mb,
@@ -562,6 +776,7 @@ int cmd_llm(const std::string& model_path,
                static_cast<double>(res.model_bytes) / (1024.0 * 1024.0),
                load_ms,
                prompt_tokens,
+               res.cached_prefix_tokens,
                res.tokens_generated,
                ttft_ms,
                res.prefill_ms,
@@ -580,17 +795,72 @@ int cmd_llm(const std::string& model_path,
         for (size_t i = 0; i < res.token_ids.size(); ++i) {
             printf("%s%u", i == 0 ? "" : ",", res.token_ids[i]);
         }
-        printf("],\"npu_status\":\"%s\"}\n",
-               llm.has_package() ? llm.package().plan.npu_status_name() : "none");
+        printf("],\"npu_status\":\"%s\",\"telemetry\":{\"available\":%s,\"battery_temp_c\":",
+               llm.has_package() ? llm.package().plan.npu_status_name() : "none",
+               telem.available ? "true" : "false");
+        print_json_opt_double(telem.has_battery_temp, telem.battery_temp_c, 1);
+        printf(",\"ap_temp_c\":");
+        print_json_opt_double(telem.has_ap_temp, telem.ap_temp_c, 1);
+        printf(",\"gpu_temp_c\":");
+        print_json_opt_double(telem.has_gpu_temp, telem.gpu_temp_c, 1);
+        printf(",\"cpu_temp_c\":");
+        print_json_opt_double(telem.has_cpu_temp, telem.cpu_temp_c, 1);
+        printf(",\"cpu0_freq_khz\":");
+        print_json_opt_u64(telem.has_cpu0_khz, telem.cpu0_freq_khz);
+        printf(",\"cpu4_freq_khz\":");
+        print_json_opt_u64(telem.has_cpu4_khz, telem.cpu4_freq_khz);
+        printf(",\"cpu7_freq_khz\":");
+        print_json_opt_u64(telem.has_cpu7_khz, telem.cpu7_freq_khz);
+        printf(",\"gpu_clock\":");
+        print_json_opt_u64(telem.has_gpu_clock, telem.gpu_clock);
+        printf(",\"gpu_max_clock\":");
+        print_json_opt_u64(telem.has_gpu_max_clock, telem.gpu_max_clock);
+        printf(",\"gpu_busy\":");
+        print_json_opt_double(telem.has_gpu_busy, telem.gpu_busy, 1);
+        printf("}");
+        if (has_turn2) {
+            printf(",\"turn1_prefill_ms\":%.2f,\"turn2_prefill_ms\":%.2f,"
+                   "\"turn2_cached_prefix_tokens\":%u,\"turn2_kv_shifts\":%u,\"prefill_speedup_x\":%.2f,"
+                   "\"turn2_decode_tok_s\":%.2f,\"turn2_text\":\"",
+                   res.prefill_ms, res2.prefill_ms, res2.cached_prefix_tokens,
+                   res2.kv_shifts, prefill_speedup_x, res2.tokens_per_sec);
+            print_json_escaped(res2.text);
+            printf("\"");
+        }
+        printf("}\n");
     } else {
-        printf("LLM [%s] req=%s placement=%s mmap=%s warm=%s | load=%.1f ms ttft=%.1f ms | "
-               "prefill=%.1f ms (%.2f tok/s, %u ptok) decode=%.1f ms (%.2f tok/s, %u gtok) | rss=%.1f MiB\n%s\n",
+        printf("LLM [%s] req=%s placement=%s wg=%u mmap=%s/%s warm=%s kv=%s (%.1f MiB, shifts=%u) | load=%.1f ms ttft=%.1f ms | "
+               "prefill=%.1f ms (%.2f tok/s, %u ptok, cached=%u) decode=%.1f ms (%.2f tok/s, %u gtok) | rss=%.1f MiB\n%s\n",
                res.quant_name.c_str(), requested_backend.c_str(), operator_placement,
+               q4_workgroup_size,
                llm.is_mmap_weights() ? "yes" : "no",
-               warmup ? "yes" : "no", load_ms, ttft_ms,
-               res.prefill_ms, prefill_tok_s, prompt_tokens,
+               mmap_advice_name.c_str(),
+               warmup ? "yes" : "no",
+               llm.kv_cache_q8() ? "Q8_0" : "FP32",
+               static_cast<double>(llm.kv_cache_bytes()) / (1024.0 * 1024.0),
+               res.kv_shifts,
+               load_ms, ttft_ms,
+               res.prefill_ms, prefill_tok_s, prompt_tokens, res.cached_prefix_tokens,
                res.decode_ms, decode_tok_s, res.tokens_generated,
                peak_rss_mb, res.text.c_str());
+        if (telem.available) {
+            printf("THERMAL | bat=%.1fC ap=%.1fC gpu=%.1fC cpu=%.1fC | cpu_khz=%llu/%llu/%llu | gpu_clk=%llu/%llu busy=%.1f%%\n",
+                   telem.has_battery_temp ? telem.battery_temp_c : -1.0,
+                   telem.has_ap_temp ? telem.ap_temp_c : -1.0,
+                   telem.has_gpu_temp ? telem.gpu_temp_c : -1.0,
+                   telem.has_cpu_temp ? telem.cpu_temp_c : -1.0,
+                   static_cast<unsigned long long>(telem.cpu0_freq_khz),
+                   static_cast<unsigned long long>(telem.cpu4_freq_khz),
+                   static_cast<unsigned long long>(telem.cpu7_freq_khz),
+                   static_cast<unsigned long long>(telem.gpu_clock),
+                   static_cast<unsigned long long>(telem.gpu_max_clock),
+                   telem.gpu_busy);
+        }
+        if (has_turn2) {
+            printf("TURN2 | cached_prefix=%u kv_shifts=%u prefill=%.1f ms (%.2fx vs turn1) decode=%.1f ms (%.2f tok/s, %u gtok)\n%s\n",
+                   res2.cached_prefix_tokens, res2.kv_shifts, res2.prefill_ms, prefill_speedup_x,
+                   res2.decode_ms, res2.tokens_per_sec, res2.tokens_generated, res2.text.c_str());
+        }
     }
     return 0;
 }
@@ -613,10 +883,14 @@ int main(int argc, char** argv) {
     if (cmd == "llm") {
         std::vector<std::string> pos;
         std::string prompt_file;
+        std::string prompt2;
         uint32_t max_seq_len_override = 0u;
         int64_t gpu_cache_mb_arg = -1;
         bool use_mmap = true;
         bool verify_package = false;
+        bool kv_q8 = false;
+        std::string mmap_advice_name = "random";
+        std::string workgroup_size_arg = "auto";
         for (int i = 2; i < argc; ++i) {
             std::string a = argv[i];
             if (a == "--json") {
@@ -627,8 +901,22 @@ int main(int argc, char** argv) {
                 use_mmap = false;
             } else if (a == "--verify-package") {
                 verify_package = true;
+            } else if (a == "--kv-q8") {
+                kv_q8 = true;
+            } else if (a == "--workgroup-size" && i + 1 < argc) {
+                workgroup_size_arg = argv[++i];
+            } else if (a == "--mmap-advice" && i + 1 < argc) {
+                mmap_advice_name = argv[++i];
+                if (mmap_advice_name != "random" && mmap_advice_name != "normal" &&
+                    mmap_advice_name != "sequential") {
+                    fprintf(stderr, "ERROR: invalid --mmap-advice '%s' (expected random|normal|sequential)\n",
+                            mmap_advice_name.c_str());
+                    return 1;
+                }
             } else if (a == "--backend" && i + 1 < argc) {
                 backend = argv[++i];
+            } else if (a == "--prompt2" && i + 1 < argc) {
+                prompt2 = argv[++i];
             } else if (a == "--max-seq-len" && i + 1 < argc) {
                 max_seq_len_override = static_cast<uint32_t>(std::stoul(argv[++i]));
             } else if (a == "--gpu-cache-mb" && i + 1 < argc) {
@@ -695,8 +983,9 @@ int main(int argc, char** argv) {
                 max_toks = 32;
             }
         }
-        return cmd_llm(model_path, prompt, token_ids, max_toks, backend, warmup, json,
-                       max_seq_len_override, gpu_cache_mb_arg, use_mmap, verify_package);
+        return cmd_llm(model_path, prompt, prompt2, token_ids, max_toks, backend, workgroup_size_arg,
+                       warmup, json, max_seq_len_override, gpu_cache_mb_arg, use_mmap,
+                       verify_package, kv_q8, mmap_advice_name);
     }
 
     for (int i = 2; i < argc; ++i) {

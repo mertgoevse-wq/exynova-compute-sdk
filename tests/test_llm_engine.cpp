@@ -172,7 +172,7 @@ void test_single_and_multi_token_determinism() {
     cfg.n_layers = 2;
     cfg.n_heads = 4;
     cfg.n_kv_heads = 4;
-    cfg.max_seq_len = 64;
+    cfg.max_seq_len = 128;
 
     exynova::llm::LlmEngine engine;
     std::string err;
@@ -251,6 +251,62 @@ void test_kv_cache_consistency_and_gqa() {
     }
     check(ok && max_diff == 0.0f && l_clean != l_dirty,
           "KV-cache reset & replay consistency", "diff=" + std::to_string(max_diff));
+}
+
+void test_kv_cache_q8_matches_fp32() {
+    exynova::llm::LlmConfig cfg;
+    cfg.vocab_size = 128;
+    cfg.dim = 64;
+    cfg.hidden_dim = 128;
+    cfg.n_layers = 2;
+    cfg.n_heads = 4;
+    cfg.n_kv_heads = 2;  // GQA 2:1
+    cfg.max_seq_len = 48;
+
+    exynova::llm::LlmEngine fp32;
+    exynova::llm::LlmEngine q8;
+    std::string err;
+    q8.set_kv_cache_q8(true);
+    check(fp32.init_demo_tiny_lm(cfg, nullptr, &err) &&
+              q8.init_demo_tiny_lm(cfg, nullptr, &err) &&
+              !fp32.kv_cache_q8() && q8.kv_cache_q8(),
+          "Q8 KV-cache init", err);
+    check(q8.kv_cache_bytes() * 3u < fp32.kv_cache_bytes(),
+          "Q8 KV-cache reserves less memory",
+          "fp32=" + std::to_string(fp32.kv_cache_bytes()) +
+              " q8=" + std::to_string(q8.kv_cache_bytes()));
+
+    const uint32_t tokens[4] = {10u, 20u, 30u, 40u};
+    bool ok = true;
+    double min_cos = 1.0;
+    float max_rel = 0.0f;
+    size_t argmax_fp32 = 0, argmax_q8 = 0;
+    for (uint32_t step = 0; step < 4u; ++step) {
+        std::vector<float> lf, lq;
+        ok = ok && fp32.forward_token(tokens[step], step, lf, &err) &&
+             q8.forward_token(tokens[step], step, lq, &err);
+        if (!ok || lf.size() != lq.size() || lf.empty()) {
+            ok = false;
+            break;
+        }
+        double dot = 0.0, nf = 0.0, nq = 0.0;
+        float scale_ref = 1e-6f;
+        for (float v : lf) scale_ref = std::max(scale_ref, std::fabs(v));
+        for (size_t i = 0; i < lf.size(); ++i) {
+            dot += static_cast<double>(lf[i]) * static_cast<double>(lq[i]);
+            nf += static_cast<double>(lf[i]) * static_cast<double>(lf[i]);
+            nq += static_cast<double>(lq[i]) * static_cast<double>(lq[i]);
+            max_rel = std::max(max_rel, std::fabs(lf[i] - lq[i]) / scale_ref);
+        }
+        min_cos = std::min(min_cos, dot / std::sqrt(nf * nq + 1e-12));
+        argmax_fp32 = static_cast<size_t>(std::max_element(lf.begin(), lf.end()) - lf.begin());
+        argmax_q8 = static_cast<size_t>(std::max_element(lq.begin(), lq.end()) - lq.begin());
+    }
+    check(ok && min_cos > 0.999 && max_rel < 0.02f,
+          "Q8 KV-cache logits stay close to FP32",
+          "cos=" + std::to_string(min_cos) + " max_rel=" + std::to_string(max_rel));
+    check(argmax_fp32 == argmax_q8, "Q8 KV-cache keeps the greedy token",
+          "fp32=" + std::to_string(argmax_fp32) + " q8=" + std::to_string(argmax_q8));
 }
 
 void test_exyllm_binary_loader() {
@@ -538,7 +594,7 @@ void test_streaming_cancel_kv_reuse_and_karpathy_bin() {
     cfg.n_layers = 2;
     cfg.n_heads = 4;
     cfg.n_kv_heads = 2;
-    cfg.max_seq_len = 64;
+    cfg.max_seq_len = 128;
 
     exynova::llm::LlmEngine eng;
     std::string err;
@@ -629,6 +685,116 @@ void test_streaming_cancel_kv_reuse_and_karpathy_bin() {
     std::filesystem::remove(out_tok, ec);
 }
 
+void test_multiturn_prefix_kv_reuse() {
+    exynova::llm::LlmConfig cfg;
+    cfg.vocab_size = 256;
+    cfg.dim = 64;
+    cfg.hidden_dim = 128;
+    cfg.n_layers = 2;
+    cfg.n_heads = 4;
+    cfg.n_kv_heads = 2;
+    cfg.max_seq_len = 128;
+
+    exynova::llm::LlmEngine eng_reused;
+    exynova::llm::LlmEngine eng_fresh;
+    std::string err;
+    check(eng_reused.init_demo_tiny_lm(cfg, nullptr, &err, exynova::llm::QuantType::Q8_0) &&
+              eng_fresh.init_demo_tiny_lm(cfg, nullptr, &err, exynova::llm::QuantType::Q8_0),
+          "Multi-turn Prefix/KV reuse init", err);
+
+    const std::string turn1_prompt = "System: ExyNova hybrid NPU+GPU.\nUser: Hi";
+    const std::string turn2_prompt = turn1_prompt + "\nAssistant: Ok.\nUser: Next";
+
+    // Turn 1 populates the KV cache without resetting afterwards.
+    const auto r1 = eng_reused.generate(turn1_prompt, 6, 0.0f);
+    // Turn 2 reuses the shared prefix from Turn 1 on the same engine.
+    const auto r2 = eng_reused.generate(turn2_prompt, 8, 0.0f);
+    // Fresh full-prompt baseline without cached prefix.
+    const auto r_fresh = eng_fresh.generate(turn2_prompt, 8, 0.0f);
+
+    const bool tokens_exact = (r2.token_ids.size() == 8u) &&
+                              (r2.token_ids == r_fresh.token_ids) &&
+                              (r2.text == r_fresh.text);
+    check(r1.cached_prefix_tokens == 0u &&
+              r2.cached_prefix_tokens >= turn1_prompt.size() &&
+              r_fresh.cached_prefix_tokens == 0u &&
+              tokens_exact,
+          "Multi-turn Prefix/KV reuse bit-for-bit parity",
+          "turn2_cached=" + std::to_string(r2.cached_prefix_tokens) +
+              " t1_len=" + std::to_string(turn1_prompt.size()));
+}
+
+void test_sliding_window_kv_shift() {
+    exynova::llm::LlmConfig cfg;
+    cfg.vocab_size = 256;
+    cfg.dim = 64;
+    cfg.hidden_dim = 128;
+    cfg.n_layers = 2;
+    cfg.n_heads = 4;
+    cfg.n_kv_heads = 2;  // GQA 2:1
+    cfg.max_seq_len = 64;
+
+    for (bool use_q8 : {false, true}) {
+        exynova::llm::LlmEngine eng;
+        eng.set_kv_cache_q8(use_q8);
+        std::string err;
+        const bool init_ok = eng.init_demo_tiny_lm(cfg, nullptr, &err, exynova::llm::QuantType::Q8_0);
+        check(init_ok && eng.sliding_window(),
+              use_q8 ? "Sliding-window Q8_0 init" : "Sliding-window FP32 init", err);
+
+        const std::string prompt = "ExyNova Sliding Window Context Test:";
+        const auto r1 = eng.generate(prompt, 80u, 0.0f);
+
+        // Verify deterministic replay after reset
+        eng.reset_kv_cache();
+        const auto r2 = eng.generate(prompt, 80u, 0.0f);
+
+        // Verify finite logits from forward_token after sliding-window generation
+        std::vector<float> probe_logits;
+        const bool probe_ok = !r1.token_ids.empty() &&
+                              eng.forward_token(r1.token_ids.back(), 0u, probe_logits, &err);
+        bool all_finite = probe_ok && probe_logits.size() == cfg.vocab_size;
+        for (float v : probe_logits) {
+            if (!std::isfinite(v)) {
+                all_finite = false;
+                break;
+            }
+        }
+        bool ids_valid = (r1.token_ids.size() == 80u);
+        for (uint32_t tid : r1.token_ids) {
+            if (tid >= cfg.vocab_size) {
+                ids_valid = false;
+                break;
+            }
+        }
+
+        const bool pass = (r1.tokens_generated == 80u) &&
+                          (r1.kv_shifts > 0u) &&
+                          (eng.kv_shift_count() == r1.kv_shifts) &&
+                          ids_valid &&
+                          all_finite &&
+                          (r1.token_ids == r2.token_ids) &&
+                          (r1.text == r2.text) &&
+                          (r1.kv_shifts == r2.kv_shifts);
+        check(pass,
+              use_q8 ? "Sliding-window KV-shift 80 tokens (Q8_0 KV)" : "Sliding-window KV-shift 80 tokens (FP32 KV)",
+              "gen=" + std::to_string(r1.tokens_generated) +
+                  " shifts=" + std::to_string(r1.kv_shifts));
+
+        // Verify prefill-overflow KV-shift when prompt itself > max_seq_len (72 > 64)
+        eng.reset_kv_cache();
+        std::vector<uint32_t> long_prompt(72u);
+        for (uint32_t i = 0; i < 72u; ++i) {
+            long_prompt[i] = 32u + (i % 90u);
+        }
+        const auto r_prefill = eng.generate_tokens(long_prompt, 20u, 0.0f);
+        check(r_prefill.tokens_generated == 20u && r_prefill.kv_shifts > 0u,
+              use_q8 ? "Sliding-window prefill overflow (Q8_0 KV)" : "Sliding-window prefill overflow (FP32 KV)",
+              "gen=" + std::to_string(r_prefill.tokens_generated) +
+                  " shifts=" + std::to_string(r_prefill.kv_shifts));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -637,10 +803,13 @@ int main() {
     test_multi_quant_demo_and_etok();
     test_single_and_multi_token_determinism();
     test_kv_cache_consistency_and_gqa();
+    test_kv_cache_q8_matches_fp32();
     test_exyllm_binary_loader();
     test_exyllm_v3_qkv_bias_and_chatml();
     test_exyllm_v3_fp16_emb_word_split();
     test_streaming_cancel_kv_reuse_and_karpathy_bin();
+    test_multiturn_prefix_kv_reuse();
+    test_sliding_window_kv_shift();
     printf("\nSummary: %d failure(s)\n", g_failures);
     return g_failures == 0 ? 0 : 1;
 }

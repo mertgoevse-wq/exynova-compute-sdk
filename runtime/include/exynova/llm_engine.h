@@ -25,6 +25,15 @@ enum class QuantType : uint32_t {
     FP16 = 3,
 };
 
+/// Page-cache advice for the mmap'd CORE. Random was the historical default;
+/// Sequential tells the kernel to read ahead through a large model instead of
+/// faulting one 4 KiB page at a time (the 7B package is 5.39 GiB).
+enum class MmapAdvice : uint32_t {
+    Random = 0,
+    Normal = 1,
+    Sequential = 2,
+};
+
 inline const char* quant_type_name(QuantType qt) {
     switch (qt) {
         case QuantType::F32:  return "FP32";
@@ -206,6 +215,7 @@ struct GenerationResult {
     bool used_bpe_vocab = false;
     bool stopped_early = false;
     uint32_t cached_prefix_tokens = 0;
+    uint32_t kv_shifts = 0;
     std::string quant_name;
     size_t model_bytes = 0;
     std::vector<uint32_t> token_ids;
@@ -229,6 +239,19 @@ public:
     void set_use_mmap(bool enabled) { use_mmap_ = enabled; }
     void set_verify_package(bool enabled) { verify_package_ = enabled; }
     void set_max_seq_len_override(uint32_t max_seq) { max_seq_len_override_ = max_seq; }
+
+    /// Store the KV cache as per-row symmetric int8 (one scale per position).
+    /// Halves-to-quarters the cache footprint versus FP32 with a measured
+    /// logit drift far below the sampling noise. Must be set before init.
+    void set_kv_cache_q8(bool enabled) { kv_cache_q8_ = enabled; }
+    bool kv_cache_q8() const { return kv_cache_q8_; }
+    void set_sliding_window(bool enabled) { sliding_window_ = enabled; }
+    bool sliding_window() const { return sliding_window_; }
+    uint32_t kv_shift_count() const { return kv_shift_count_; }
+    void set_mmap_advice(MmapAdvice advice) { mmap_advice_ = advice; }
+    MmapAdvice mmap_advice() const { return mmap_advice_; }
+    /// Bytes reserved by the KV cache in its active precision.
+    size_t kv_cache_bytes() const;
     bool is_mmap_weights() const { return mmap_weights_active_; }
 
     bool load_exyllm_file(const std::string& path,
@@ -276,6 +299,7 @@ private:
 
     bool validate_config(const LlmConfig& cfg, std::string* err) const;
     void allocate_state();
+    void shift_kv_cache(uint32_t keep_sink, uint32_t drop_count);
     std::string decode_token(uint32_t token_id) const;
     struct MappedFileState;
     std::shared_ptr<MappedFileState> mapped_file_;
@@ -324,9 +348,18 @@ private:
     FloatSliceView final_norm_;
     WeightMatrix lm_head_;
 
-    // KV cache: [n_layers][max_seq_len * kv_dim]
+    // KV cache: [n_layers][max_seq_len * kv_dim] in FP32, or int8 + one scale
+    // per position in Q8 mode (only one representation is allocated).
+    bool kv_cache_q8_ = false;
+    bool sliding_window_ = true;
+    uint32_t kv_shift_count_ = 0;
+    MmapAdvice mmap_advice_ = MmapAdvice::Random;
     std::vector<std::vector<float>> k_cache_;
     std::vector<std::vector<float>> v_cache_;
+    std::vector<std::vector<int8_t>> k_cache_q8_;
+    std::vector<std::vector<int8_t>> v_cache_q8_;
+    std::vector<std::vector<float>> k_cache_scales_;
+    std::vector<std::vector<float>> v_cache_scales_;
     std::vector<uint32_t> cached_tokens_;
 
     // Scratch buffers

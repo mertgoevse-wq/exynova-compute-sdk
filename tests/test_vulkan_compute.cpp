@@ -591,14 +591,18 @@ int main() {
                     ref[m] = static_cast<float>(acc);
                 }
 
-                std::vector<float> y_scalar(M, 0.0f), y_tiled4(M, 0.0f);
-                double scalar_us = 0.0, tiled4_us = 0.0;
+                std::vector<float> y_scalar(M, 0.0f), y_tiled4(M, 0.0f), y_tiled4_w128(M, 0.0f);
+                double scalar_us = 0.0, tiled4_us = 0.0, tiled4_w128_us = 0.0;
                 bool ok_scalar = backend.matvec_q4_0_scalar_ref(
                     q4.packed_q4.data(), q4.scales.data(), x.data(), y_scalar.data(),
                     M, K, &scalar_us, &err, false);
                 bool ok_tiled4 = backend.matvec_q4_0_tiled4(
                     q4.packed_q4.data(), q4.scales.data(), x.data(), y_tiled4.data(),
                     M, K, &tiled4_us, &err, false);
+                const bool w128_supported = backend.device_caps().max_workgroup_invocations >= 128u;
+                bool ok_w128 = !w128_supported || backend.matvec_q4_0_tiled4_w128(
+                    q4.packed_q4.data(), q4.scales.data(), x.data(), y_tiled4_w128.data(),
+                    M, K, &tiled4_w128_us, &err, false);
 
                 float err_vs_ref = max_abs_diff(y_tiled4, ref);
                 float err_vs_scalar = max_abs_diff(y_tiled4, y_scalar);
@@ -608,31 +612,52 @@ int main() {
                                   err_vs_ref, 1e-3f, tiled4_us, err)) {
                     ++failures;
                 }
+                if (w128_supported) {
+                    float err_w128_ref = max_abs_diff(y_tiled4_w128, ref);
+                    float err_w128_scalar = max_abs_diff(y_tiled4_w128, y_scalar);
+                    std::snprintf(label, sizeof(label), "MatVec Q4_0 Tiled4 W128 (%ux%u)", M, K);
+                    if (!report_check(label, ok_w128 && err_w128_scalar <= 1e-3f,
+                                      err_w128_ref, 1e-3f, tiled4_w128_us, err)) {
+                        ++failures;
+                    }
+                }
 
                 // Warm-cache head-to-head timing (1 warmup + 5 timed iterations)
                 constexpr int kBenchIters = 5;
-                std::vector<double> lat_scalar, lat_tiled4;
+                std::vector<double> lat_scalar, lat_tiled4, lat_w128;
                 lat_scalar.reserve(kBenchIters);
                 lat_tiled4.reserve(kBenchIters);
+                lat_w128.reserve(kBenchIters);
                 bool bench_ok = backend.matvec_q4_0_scalar_ref(
                     q4.packed_q4.data(), q4.scales.data(), x.data(), y_scalar.data(),
                     M, K, nullptr, &err, true);
                 bench_ok = bench_ok && backend.matvec_q4_0_tiled4(
                     q4.packed_q4.data(), q4.scales.data(), x.data(), y_tiled4.data(),
                     M, K, nullptr, &err, true);
+                if (w128_supported) {
+                    bench_ok = bench_ok && backend.matvec_q4_0_tiled4_w128(
+                        q4.packed_q4.data(), q4.scales.data(), x.data(), y_tiled4_w128.data(),
+                        M, K, nullptr, &err, true);
+                }
                 for (int it = 0; bench_ok && it < kBenchIters; ++it) {
-                    double t_s = 0.0, t_t = 0.0;
+                    double t_s = 0.0, t_t = 0.0, t_w128 = 0.0;
                     if (!backend.matvec_q4_0_scalar_ref(
                             q4.packed_q4.data(), q4.scales.data(), x.data(), y_scalar.data(),
                             M, K, &t_s, &err, true) ||
                         !backend.matvec_q4_0_tiled4(
                             q4.packed_q4.data(), q4.scales.data(), x.data(), y_tiled4.data(),
-                            M, K, &t_t, &err, true)) {
+                            M, K, &t_t, &err, true) ||
+                        (w128_supported && !backend.matvec_q4_0_tiled4_w128(
+                            q4.packed_q4.data(), q4.scales.data(), x.data(), y_tiled4_w128.data(),
+                            M, K, &t_w128, &err, true))) {
                         bench_ok = false;
                         break;
                     }
                     lat_scalar.push_back(t_s);
                     lat_tiled4.push_back(t_t);
+                    if (w128_supported) {
+                        lat_w128.push_back(t_w128);
+                    }
                 }
                 backend.clear_weight_cache();
 
@@ -642,11 +667,57 @@ int main() {
                     const double s_p50 = lat_scalar[kBenchIters / 2];
                     const double t_p50 = lat_tiled4[kBenchIters / 2];
                     const double speedup = t_p50 > 0.0 ? (s_p50 / t_p50) : 0.0;
-                    printf("  Bench (%ux%u) cached P50: scalar=%.2f us  tiled4=%.2f us  "
-                           "speedup=%.2fx  err_vs_ref=%.3e  err_vs_scalar=%.3e\n",
-                           M, K, s_p50, t_p50, speedup, err_vs_ref, err_vs_scalar);
+                    if (w128_supported && lat_w128.size() == kBenchIters) {
+                        std::sort(lat_w128.begin(), lat_w128.end());
+                        const double w128_p50 = lat_w128[kBenchIters / 2];
+                        const double speedup_w128 = w128_p50 > 0.0 ? (s_p50 / w128_p50) : 0.0;
+                        printf("  Bench (%ux%u) cached P50: scalar=%.2f us  wave64=%.2f us (%.2fx)  "
+                               "wave128=%.2f us (%.2fx)  err_vs_ref=%.3e  err_vs_scalar=%.3e\n",
+                               M, K, s_p50, t_p50, speedup, w128_p50, speedup_w128,
+                               err_vs_ref, err_vs_scalar);
+                    } else {
+                        printf("  Bench (%ux%u) cached P50: scalar=%.2f us  tiled4=%.2f us  "
+                               "speedup=%.2fx  err_vs_ref=%.3e  err_vs_scalar=%.3e\n",
+                               M, K, s_p50, t_p50, speedup, err_vs_ref, err_vs_scalar);
+                    }
                 } else if (!bench_ok) {
                     printf("[FAIL] %s bench error: %s\n", label, err.c_str());
+                    ++failures;
+                }
+            }
+
+            // 17. Autotune Wave64 vs Wave128 on 4096x1536 and verify matvec_q4_0 dispatch
+            {
+                double tune_w64_us = 0.0, tune_w128_us = 0.0;
+                std::string tune_err;
+                bool tune_ok = backend.autotune_q4_workgroup(4096u, 1536u, &tune_w64_us, &tune_w128_us, &tune_err);
+                const uint32_t winner_wg = backend.active_q4_workgroup_size();
+                printf("  Autotune Q4_0 (4096x1536): ok=%s  wave64=%.2f us  wave128=%.2f us  winner=Wave%u\n",
+                       tune_ok ? "true" : "false", tune_w64_us, tune_w128_us, winner_wg);
+
+                const uint32_t M = 4096u, K = 1536u;
+                auto w_f32 = make_det_data(static_cast<size_t>(M) * K, 2.0f, -1.0f, 60u);
+                auto x = make_det_data(K, 2.0f, -1.0f, 61u);
+                auto q4 = exynova::llm::quantize_q4_0(w_f32.data(), M, K);
+                auto w_deq = exynova::llm::dequantize_q4_0(q4);
+                std::vector<float> ref(M, 0.0f);
+                for (uint32_t m = 0; m < M; ++m) {
+                    double acc = 0.0;
+                    for (uint32_t k = 0; k < K; ++k) {
+                        acc += static_cast<double>(w_deq[static_cast<size_t>(m) * K + k]) *
+                               static_cast<double>(x[k]);
+                    }
+                    ref[m] = static_cast<float>(acc);
+                }
+                std::vector<float> y_auto(M, 0.0f);
+                double auto_us = 0.0;
+                bool dispatch_ok = backend.matvec_q4_0(
+                    q4.packed_q4.data(), q4.scales.data(), x.data(), y_auto.data(),
+                    M, K, &auto_us, &tune_err, false);
+                const bool wg_valid = (winner_wg == 64u || winner_wg == 128u);
+                if (!report_check("MatVec Q4_0 Autotune (4096x1536)",
+                                  tune_ok && wg_valid && dispatch_ok,
+                                  max_abs_diff(y_auto, ref), 1e-3f, auto_us, tune_err)) {
                     ++failures;
                 }
             }

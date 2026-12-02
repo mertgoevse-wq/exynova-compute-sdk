@@ -12,6 +12,7 @@
 #  include "../generated/shaders_spv.h"
 #endif
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -36,6 +37,8 @@ inline void set_error(std::string* err, const std::string& msg) {
 struct VulkanComputeBackend::Impl {
     bool initialized = false;
     bool supports_subgroup_arithmetic = false;
+    uint32_t q4_workgroup_mode = 0u;
+    uint32_t active_q4_wg = 64u;
 };
 
 VulkanComputeBackend::VulkanComputeBackend() : impl_(std::make_unique<Impl>()) {}
@@ -139,6 +142,35 @@ bool VulkanComputeBackend::matvec_q4_0_tiled4(const uint32_t*, const float*, con
     return false;
 }
 
+bool VulkanComputeBackend::matvec_q4_0_tiled4_w128(const uint32_t*, const float*, const float*, float*, uint32_t, uint32_t, double*, std::string* err, bool) {
+    set_error(err, "VulkanComputeBackend is not available on host");
+    return false;
+}
+
+void VulkanComputeBackend::set_q4_workgroup_size(uint32_t wg) {
+    if (!impl_) return;
+    if (wg == 64u || wg == 128u) {
+        impl_->q4_workgroup_mode = wg;
+        impl_->active_q4_wg = wg;
+    } else {
+        impl_->q4_workgroup_mode = 0u;
+        impl_->active_q4_wg = 64u;
+    }
+}
+
+uint32_t VulkanComputeBackend::active_q4_workgroup_size() const {
+    return impl_ ? impl_->active_q4_wg : 64u;
+}
+
+bool VulkanComputeBackend::autotune_q4_workgroup(uint32_t, uint32_t,
+                                                 double* wave64_us, double* wave128_us,
+                                                 std::string* err) {
+    if (wave64_us) *wave64_us = 0.0;
+    if (wave128_us) *wave128_us = 0.0;
+    set_error(err, "VulkanComputeBackend is not available on host");
+    return false;
+}
+
 bool VulkanComputeBackend::matvec_f16(const uint32_t*, const float*, float*, uint32_t, uint32_t, double*, std::string* err, bool) {
     set_error(err, "VulkanComputeBackend is not available on host");
     return false;
@@ -181,9 +213,14 @@ enum class KernelId : uint32_t {
     MatVecQ8_0,
     MatVecQ4_0,
     MatVecQ4_0Tiled4,
+    MatVecQ4_0Tiled4W128,
     MatVecF16,
     Conv2D,
 };
+
+inline bool is_tiled4_kernel(KernelId id) {
+    return id == KernelId::MatVecQ4_0Tiled4 || id == KernelId::MatVecQ4_0Tiled4W128;
+}
 
 struct KernelSpec {
     const uint32_t* code;
@@ -216,6 +253,8 @@ KernelSpec get_kernel_spec(KernelId id) {
             return {spv::kShader_matvec_q4_0, sizeof(spv::kShader_matvec_q4_0), 4, 2 * sizeof(uint32_t)};
         case KernelId::MatVecQ4_0Tiled4:
             return {spv::kShader_matvec_q4_0_tiled4, sizeof(spv::kShader_matvec_q4_0_tiled4), 4, 2 * sizeof(uint32_t)};
+        case KernelId::MatVecQ4_0Tiled4W128:
+            return {spv::kShader_matvec_q4_0_tiled4_w128, sizeof(spv::kShader_matvec_q4_0_tiled4_w128), 4, 2 * sizeof(uint32_t)};
         case KernelId::MatVecF16:
             return {spv::kShader_matvec_f16, sizeof(spv::kShader_matvec_f16), 3, 2 * sizeof(uint32_t)};
         case KernelId::Conv2D:
@@ -267,11 +306,27 @@ struct VulkanComputeBackend::Impl {
     float                            timestamp_period_ns  = 0.0f;
     bool                             supports_subgroup_arithmetic = false;
     const KernelPipeline*            pipe_matvec_q4_0_tiled4 = nullptr;
+    const KernelPipeline*            pipe_matvec_q4_0_tiled4_w128 = nullptr;
+    uint32_t                         q4_workgroup_mode = 0u;
+    uint32_t                         active_q4_wg = 64u;
+    uint32_t                         autotuned_q4_wg = 64u;
     std::unordered_map<uint32_t, KernelPipeline> pipelines;
     std::unordered_map<const void*, GpuBuffer>   weight_cache;
     VkDeviceSize                                 cached_bytes = 0;
     VkDeviceSize                                 max_cache_bytes = 1408ULL * 1024ULL * 1024ULL;
     GpuBuffer                                    slot_buffers[12]{};
+
+    void evict_cached_ptr(const void* ptr) {
+        if (!ptr) return;
+        auto it = weight_cache.find(ptr);
+        if (it != weight_cache.end()) {
+            cached_bytes -= it->second.size;
+            if (device != VK_NULL_HANDLE) {
+                destroy_buffer(it->second);
+            }
+            weight_cache.erase(it);
+        }
+    }
 
     void clear_weight_cache() {
         if (device != VK_NULL_HANDLE) {
@@ -334,6 +389,9 @@ struct VulkanComputeBackend::Impl {
         timestamp_period_ns = 0.0f;
         supports_subgroup_arithmetic = false;
         pipe_matvec_q4_0_tiled4 = nullptr;
+        pipe_matvec_q4_0_tiled4_w128 = nullptr;
+        active_q4_wg = (q4_workgroup_mode == 128u) ? 128u : 64u;
+        autotuned_q4_wg = 64u;
         initialized = false;
     }
 
@@ -881,7 +939,7 @@ struct VulkanComputeBackend::Impl {
             {x, nullptr, bytes_x, false},
             {nullptr, y, bytes_y, false},
         };
-        const uint32_t groups = (id == KernelId::MatVecQ4_0Tiled4) ? ((M + 3u) / 4u) : M;
+        const uint32_t groups = is_tiled4_kernel(id) ? ((M + 3u) / 4u) : M;
         const uint32_t gx = std::min(groups, 32768u);
         const uint32_t gy = (groups + 32767u) / 32768u;
         return dispatch_kernel(id, bindings, 4, pc, sizeof(pc), gx, gy, 1, gpu_us, err);
@@ -1016,7 +1074,7 @@ struct VulkanComputeBackend::Impl {
                                     kp->pipeline_layout, 0, 1, &dsets[b], 0, nullptr);
             const uint32_t pc[2] = {Ms[b], K};
             vkCmdPushConstants(cmd_buf, kp->pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), pc);
-            const uint32_t groups = (id == KernelId::MatVecQ4_0Tiled4) ? ((Ms[b] + 3u) / 4u) : Ms[b];
+            const uint32_t groups = is_tiled4_kernel(id) ? ((Ms[b] + 3u) / 4u) : Ms[b];
             const uint32_t gx = std::min(groups, 32768u);
             const uint32_t gy = (groups + 32767u) / 32768u;
             vkCmdDispatch(cmd_buf, gx, gy, 1u);
@@ -1289,7 +1347,16 @@ bool VulkanComputeBackend::initialize(std::string* err) {
             impl_->get_or_create_pipeline(KernelId::MatVecQ4_0Tiled4, &pipe_err);
         if (!impl_->pipe_matvec_q4_0_tiled4) {
             impl_->supports_subgroup_arithmetic = false;
+        } else if (caps_.max_workgroup_invocations >= 128u) {
+            std::string w128_err;
+            impl_->pipe_matvec_q4_0_tiled4_w128 =
+                impl_->get_or_create_pipeline(KernelId::MatVecQ4_0Tiled4W128, &w128_err);
         }
+    }
+    if (impl_->q4_workgroup_mode == 128u && impl_->pipe_matvec_q4_0_tiled4_w128 != nullptr) {
+        impl_->active_q4_wg = 128u;
+    } else {
+        impl_->active_q4_wg = 64u;
     }
 
     impl_->initialized = true;
@@ -1576,9 +1643,14 @@ bool VulkanComputeBackend::matvec_q4_0(const uint32_t* packed_q4, const float* s
                                        uint32_t M, uint32_t K,
                                        double* gpu_us, std::string* err,
                                        bool cache_weights) {
-    // Use Wave64 4-row tiling only on wide layers where (M/4) workgroups saturate CUs.
-    if (impl_->pipe_matvec_q4_0_tiled4 != nullptr && (K % 32u) == 0u && M >= 1536u) {
-        return matvec_q4_0_tiled4(packed_q4, scales, x, y, M, K, gpu_us, err, cache_weights);
+    // Use tiled4 (Wave64 or Wave128) only on wide layers where (M/4) workgroups saturate CUs.
+    if (impl_->supports_subgroup_arithmetic && (K % 32u) == 0u && M >= 1536u) {
+        if (impl_->active_q4_wg == 128u && impl_->pipe_matvec_q4_0_tiled4_w128 != nullptr) {
+            return matvec_q4_0_tiled4_w128(packed_q4, scales, x, y, M, K, gpu_us, err, cache_weights);
+        }
+        if (impl_->pipe_matvec_q4_0_tiled4 != nullptr) {
+            return matvec_q4_0_tiled4(packed_q4, scales, x, y, M, K, gpu_us, err, cache_weights);
+        }
     }
     return matvec_q4_0_scalar_ref(packed_q4, scales, x, y, M, K, gpu_us, err, cache_weights);
 }
@@ -1607,6 +1679,122 @@ bool VulkanComputeBackend::matvec_q4_0_tiled4(const uint32_t* weights_q4, const 
     }
     return impl_->dispatch_q4_0(KernelId::MatVecQ4_0Tiled4, weights_q4, scales, x, y, M, K,
                                 out_gpu_us, err, cache_weights);
+}
+
+bool VulkanComputeBackend::matvec_q4_0_tiled4_w128(const uint32_t* weights_q4, const float* scales,
+                                                   const float* x, float* y,
+                                                   uint32_t M, uint32_t K,
+                                                   double* out_gpu_us, std::string* err,
+                                                   bool cache_weights) {
+    if (!impl_->initialized) {
+        set_error(err, "VulkanComputeBackend is not initialized");
+        return false;
+    }
+    if (!impl_->supports_subgroup_arithmetic || impl_->pipe_matvec_q4_0_tiled4_w128 == nullptr) {
+        set_error(err, "VulkanComputeBackend::matvec_q4_0_tiled4_w128 requires subgroup arithmetic and >=128 wg invocations");
+        return false;
+    }
+    return impl_->dispatch_q4_0(KernelId::MatVecQ4_0Tiled4W128, weights_q4, scales, x, y, M, K,
+                                out_gpu_us, err, cache_weights);
+}
+
+void VulkanComputeBackend::set_q4_workgroup_size(uint32_t wg) {
+    if (!impl_) return;
+    if (wg == 64u || wg == 128u) {
+        impl_->q4_workgroup_mode = wg;
+        if (wg == 128u && impl_->initialized && impl_->pipe_matvec_q4_0_tiled4_w128 == nullptr) {
+            impl_->active_q4_wg = 64u;
+        } else {
+            impl_->active_q4_wg = wg;
+        }
+    } else {
+        impl_->q4_workgroup_mode = 0u;
+        impl_->active_q4_wg = impl_->autotuned_q4_wg;
+    }
+}
+
+uint32_t VulkanComputeBackend::active_q4_workgroup_size() const {
+    return impl_ ? impl_->active_q4_wg : 64u;
+}
+
+bool VulkanComputeBackend::autotune_q4_workgroup(uint32_t M, uint32_t K,
+                                                 double* wave64_us,
+                                                 double* wave128_us,
+                                                 std::string* err) {
+    if (wave64_us) *wave64_us = 0.0;
+    if (wave128_us) *wave128_us = 0.0;
+    if (!impl_->initialized) {
+        set_error(err, "VulkanComputeBackend is not initialized");
+        return false;
+    }
+    if (!impl_->supports_subgroup_arithmetic || impl_->pipe_matvec_q4_0_tiled4 == nullptr) {
+        set_error(err, "autotune_q4_workgroup requires subgroup arithmetic support");
+        return false;
+    }
+    if (M == 0u || K == 0u || (K % 32u) != 0u) {
+        set_error(err, "autotune_q4_workgroup requires M > 0 and K > 0 multiple of 32");
+        return false;
+    }
+
+    std::vector<uint32_t> w_q4(static_cast<size_t>(M) * (K / 8u), 0x89ABCDEFu);
+    std::vector<float> scales(static_cast<size_t>(M) * (K / 32u), 0.05f);
+    std::vector<float> x(K, 0.125f);
+    std::vector<float> y(M, 0.0f);
+
+    auto cleanup_synth_cache = [&]() {
+        impl_->evict_cached_ptr(w_q4.data());
+        impl_->evict_cached_ptr(scales.data());
+    };
+
+    constexpr int kIters = 5;
+    std::vector<double> lat64;
+    lat64.reserve(kIters);
+    if (!matvec_q4_0_tiled4(w_q4.data(), scales.data(), x.data(), y.data(), M, K, nullptr, err, true)) {
+        cleanup_synth_cache();
+        return false;
+    }
+    for (int it = 0; it < kIters; ++it) {
+        double t_us = 0.0;
+        if (!matvec_q4_0_tiled4(w_q4.data(), scales.data(), x.data(), y.data(), M, K, &t_us, err, true)) {
+            cleanup_synth_cache();
+            return false;
+        }
+        lat64.push_back(t_us);
+    }
+    std::sort(lat64.begin(), lat64.end());
+    const double w64_p50 = lat64[kIters / 2];
+
+    double w128_p50 = 0.0;
+    uint32_t winner = 64u;
+    if (impl_->pipe_matvec_q4_0_tiled4_w128 != nullptr) {
+        std::vector<double> lat128;
+        lat128.reserve(kIters);
+        if (matvec_q4_0_tiled4_w128(w_q4.data(), scales.data(), x.data(), y.data(), M, K, nullptr, err, true)) {
+            bool ok128 = true;
+            for (int it = 0; it < kIters; ++it) {
+                double t_us = 0.0;
+                if (!matvec_q4_0_tiled4_w128(w_q4.data(), scales.data(), x.data(), y.data(), M, K, &t_us, err, true)) {
+                    ok128 = false;
+                    break;
+                }
+                lat128.push_back(t_us);
+            }
+            if (ok128 && lat128.size() == static_cast<size_t>(kIters)) {
+                std::sort(lat128.begin(), lat128.end());
+                w128_p50 = lat128[kIters / 2];
+                if (w128_p50 > 0.0 && w128_p50 < w64_p50) {
+                    winner = 128u;
+                }
+            }
+        }
+    }
+
+    cleanup_synth_cache();
+    impl_->autotuned_q4_wg = winner;
+    impl_->active_q4_wg = winner;
+    if (wave64_us) *wave64_us = w64_p50;
+    if (wave128_us) *wave128_us = w128_p50;
+    return true;
 }
 
 bool VulkanComputeBackend::matvec_f16(const uint32_t* packed_f16x2,
@@ -1676,10 +1864,14 @@ bool VulkanComputeBackend::matvec_q4_0_batch(const Q4_0BatchItem* items, uint32_
         sb[b] = {items[b].scales, nullptr,
                  static_cast<VkDeviceSize>(items[b].M) * (K / 32u) * sizeof(float), cache_weights};
     }
-    const KernelId kernel =
-        (impl_->pipe_matvec_q4_0_tiled4 != nullptr && (K % 32u) == 0u && all_wide)
-            ? KernelId::MatVecQ4_0Tiled4
-            : KernelId::MatVecQ4_0;
+    KernelId kernel = KernelId::MatVecQ4_0;
+    if (impl_->supports_subgroup_arithmetic && (K % 32u) == 0u && all_wide) {
+        if (impl_->active_q4_wg == 128u && impl_->pipe_matvec_q4_0_tiled4_w128 != nullptr) {
+            kernel = KernelId::MatVecQ4_0Tiled4W128;
+        } else if (impl_->pipe_matvec_q4_0_tiled4 != nullptr) {
+            kernel = KernelId::MatVecQ4_0Tiled4;
+        }
+    }
     return impl_->dispatch_matvec_batch(kernel, wb, sb, outs, Ms, count, x, K, gpu_us, err);
 }
 

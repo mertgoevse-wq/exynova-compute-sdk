@@ -3,10 +3,12 @@
 // tokenizer, execution-plan parsing and end-to-end generation without sidecars.
 
 #include "exynova/exyllm_package.h"
+#include "exynova/heterogeneous_executor.h"
 #include "exynova/llm_engine.h"
 #include "exynova/sha256.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -14,6 +16,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -233,11 +236,113 @@ void test_v4_container_roundtrip() {
     std::filesystem::remove(path, ec);
 }
 
+void test_v4_npu_segment_extraction_and_overlap() {
+    const auto dir = std::filesystem::temp_directory_path();
+    const auto v4_path = dir / "exynova_test_v4_npu.exyllm";
+    const auto cache_dir = dir / "exynova_test_npu_cache";
+    std::error_code ec;
+    std::filesystem::remove_all(cache_dir, ec);
+
+    // Synthetic ENNC payload (magic "ENNC" at offset 4)
+    std::vector<uint8_t> ennc_blob(64, 0u);
+    ennc_blob[0] = 0x18;
+    std::memcpy(ennc_blob.data() + 4, "ENNC", 4);
+    for (size_t i = 8; i < ennc_blob.size(); ++i) {
+        ennc_blob[i] = static_cast<uint8_t>((i * 7u) & 0xFFu);
+    }
+
+    std::vector<Sec> sections = {
+        {"TOK", make_etok()},
+        {"PLAN", make_plan()},
+        {"NPU0", ennc_blob},
+        {"CORE", make_core()}
+    };
+    std::string err;
+    const bool wrote = write_v4(v4_path, sections, &err);
+    exynova::llm::ExyllmPackage pkg;
+    const bool opened = wrote && exynova::llm::ExyllmPackage::open(v4_path.string(), pkg, &err);
+    check(opened && pkg.npu_segments.size() == 1u,
+          "v4 package loads embedded NPU0 segment", err);
+
+    std::string out_path;
+    const bool extracted = opened && exynova::runtime::extract_v4_npu_segment(
+        pkg, 0, cache_dir.string(), out_path, &err);
+    std::vector<uint8_t> disk_bytes;
+    if (extracted) {
+        std::ifstream ifs(out_path, std::ios::binary);
+        disk_bytes.assign(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>());
+    }
+    // Atomic re-extract overwrite check
+    std::string out_path2;
+    const bool reextracted = extracted && exynova::runtime::extract_v4_npu_segment(
+        pkg, 0, cache_dir.string(), out_path2, &err);
+    check(extracted && reextracted && out_path == out_path2 &&
+              out_path.find("exynova_npu_seg_0_") != std::string::npos &&
+              disk_bytes == ennc_blob,
+          "extract_v4_npu_segment atomic write & byte-exact match", err);
+
+    // Negative cases: bad index, traversal, bad magic, truncated payload
+    std::string bad_out;
+    std::string neg_err;
+    check(!exynova::runtime::extract_v4_npu_segment(pkg, 1, cache_dir.string(), bad_out, &neg_err),
+          "extract_v4_npu_segment rejects out-of-range index");
+    check(!exynova::runtime::extract_v4_npu_segment(
+              pkg, 0, (cache_dir / ".." / "escape").string(), bad_out, &neg_err),
+          "extract_v4_npu_segment rejects '..' path traversal");
+    check(!exynova::runtime::extract_v4_npu_segment(pkg, 0, "../bad", bad_out, &neg_err),
+          "extract_v4_npu_segment rejects relative '..' path");
+
+    exynova::llm::ExyllmPackage bad_pkg = pkg;
+    bad_pkg.npu_segments[0][4] = 'X';
+    check(!exynova::runtime::extract_v4_npu_segment(
+              bad_pkg, 0, cache_dir.string(), bad_out, &neg_err),
+          "extract_v4_npu_segment rejects invalid magic at offset 4");
+
+    bad_pkg.npu_segments[0].resize(6);
+    check(!exynova::runtime::extract_v4_npu_segment(
+              bad_pkg, 0, cache_dir.string(), bad_out, &neg_err),
+          "extract_v4_npu_segment rejects <8 byte payload");
+
+    // Concurrent overlap measurement accuracy
+    double seq_ms = 0.0, overlap_ms = 0.0, speedup = 0.0;
+    const bool ov_ok = exynova::runtime::measure_concurrent_overlap_fn(
+        []() {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            return true;
+        },
+        []() {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            return true;
+        },
+        seq_ms, overlap_ms, speedup, &err, true);
+    check(ov_ok && seq_ms >= 80.0 && overlap_ms < seq_ms * 0.80 &&
+              speedup > 1.25 && std::fabs(speedup - (seq_ms / overlap_ms)) < 1e-6,
+          "measure_concurrent_overlap_fn measures real wall-clock overlap",
+          "seq=" + std::to_string(seq_ms) + "ms ov=" + std::to_string(overlap_ms) +
+              "ms x=" + std::to_string(speedup));
+
+    // No silent CPU fallback when ENN fails on host / missing device
+    exynova::llm::LlmEngine eng;
+    exynova::llm::LlmConfig cfg;
+    cfg.vocab_size = 64; cfg.dim = 32; cfg.hidden_dim = 64; cfg.n_layers = 1;
+    cfg.n_heads = 2; cfg.n_kv_heads = 2; cfg.max_seq_len = 32;
+    eng.init_demo_tiny_lm(cfg, nullptr, &err);
+    exynova::npu::EnnNpuBackend enn;
+    const auto hrep = exynova::runtime::run_heterogeneous_overlap(
+        &enn, &eng, out_path, "hi", 4, "exyllm_v4_npu0", true);
+    check(!hrep.ok && !hrep.npu_executed && !hrep.error_msg.empty(),
+          "run_heterogeneous_overlap fails honestly with no silent CPU fallback", hrep.error_msg);
+
+    std::filesystem::remove(v4_path, ec);
+    std::filesystem::remove_all(cache_dir, ec);
+}
+
 }  // namespace
 
 int main() {
     test_sha256_vectors();
     test_v4_container_roundtrip();
+    test_v4_npu_segment_extraction_and_overlap();
     if (g_failures == 0) {
         printf("\nALL EXYLLM V4 TESTS PASSED\n");
         return 0;
