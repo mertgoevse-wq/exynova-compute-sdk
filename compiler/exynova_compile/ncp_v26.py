@@ -4,9 +4,10 @@
 """Clean-room NCP v26 structural emitter and ENNC FlatBuffer container wrapper.
 
 This module emits a structurally valid Samsung NCP v26 binary header (0xC8
-bytes, ``NCP_MAGIC1=0x0C0FFEE0``, ``NCP_MAGIC2=0xC0DEC0DE``) with deterministic
-vector tables and wraps it inside an ``ENNC`` FlatBuffer ``.nnc`` container that
-is parseable by ``tools/nnc_inspect.py``.
+fixed header + S5E8855-aligned vector tables, ``NCP_MAGIC1=0x0C0FFEE0``,
+``NCP_MAGIC2=0xC0DEC0DE``) and wraps it inside an ``ENNC`` v211 FlatBuffer
+``.nnc`` container with an external 4096-byte page-aligned ``Buffer[1]``
+matching ``tools/nnc_inspect.py``.
 
 Because Samsung's S5E8855 ``cmdq`` microcode ISA is proprietary and undocumented
 outside ``nncontainer-gen`` (BLK-05), emitted binaries are **structural only**:
@@ -20,7 +21,6 @@ from __future__ import annotations
 import hashlib
 import json
 import struct
-import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -36,10 +36,23 @@ from .spec import ModelSpec, build_graph
 NCP_MAGIC1 = 0x0C0FFEE0
 NCP_MAGIC2 = 0xC0DEC0DE
 NCP_HDR_VERSION = 26
-NCP_HDR_SIZE = 0xC8  # 200 bytes
+NCP_HDR_SIZE = 0xC8  # 200-byte fixed header prefix before vector tables
+
+S5E8855_INTRINSIC_VERSION = 0x00000018
+S5E8855_ABI_VERSION = 0x03010100
+
+NCP_ADDR_VEC_STRIDE = 16
+NCP_MEM_VEC_STRIDE = 36
+NCP_GRP_VEC_STRIDE = 68
+NCP_THR_VEC_STRIDE = 28
+NCP_IO_VEC_STRIDE = 16
+NCP_LLC_VEC_STRIDE = 16
 
 ENN_NPU_BUILTIN_CODE = 1013
 ENN_NPU_OPTIONS_TYPE = 127
+ENNC_SCHEMA_VERSION = 211
+ENNC_TARGET_HW_NPU = 4
+NPU_BINARY_PAGE_ALIGN = 4096
 TENSOR_TYPE_UINT8 = 3
 
 ISA_VERIFIED = False
@@ -47,7 +60,11 @@ ISA_STATUS = "structural_only_blk05_closed_microcode"
 
 
 class _NncFlatBufferBuilder(_FlatBufferBuilder):
-    """FlatBuffer builder extended with byte-vector emission for ENNC payloads."""
+    """FlatBuffer builder extended with byte-vector and u64 emission for ENNC payloads."""
+
+    def put_u64(self, v: int) -> int:
+        self.prep(8, 8)
+        return self.put_bytes(struct.pack("<Q", v))
 
     def create_u8_vec(self, data: bytes, align: int = 4) -> int:
         pad = (-len(data)) % align
@@ -231,12 +248,17 @@ def _spec_from_manifest_model(m: dict[str, Any], default_name: str = "exynova_np
 def build_ncp_v26_binary(
     graph_or_spec: Any,
     model_name: str = "exynova_npu",
-    intrinsic_ver: int = 0x26,
-    abi_ver: int = 1,
+    intrinsic_ver: int = S5E8855_INTRINSIC_VERSION,
+    abi_ver: int = S5E8855_ABI_VERSION,
     input_shapes: list[list[int]] | None = None,
     output_shapes: list[list[int]] | None = None,
 ) -> tuple[bytes, dict[str, Any]]:
-    """Emit a clean-room structural NCP v26 binary (0xC8 header + vector tables + body).
+    """Emit a clean-room structural NCP v26 binary (0xC8 fixed header + vector tables + body).
+
+    Follows the S5E8855/A56 ABI measurements (``hdr_size == body_offset``,
+    vector strides ``16/36/68/28/16``, ``intrinsic_ver = 0x00000018``,
+    ``abi_ver = 0x03010100``, ``body_ver = 0``, ``unique_id = 0``,
+    ``rq_vec_sz = 0``).
 
     Note: ``isa_verified`` is always ``False`` because S5E8855 cmdq microcode
     remains undocumented without ``nncontainer-gen`` (BLK-05).
@@ -252,21 +274,20 @@ def build_ncp_v26_binary(
 
     payload = bytearray(NCP_HDR_SIZE)
 
-    # 1. Address vector (one entry per tensor/arena slot)
-    _pad16(payload)
-    addr_vec_off = len(payload)
+    # 1. Address vector at 0xC8 (200): 16 B per entry (4 x uint32)
+    addr_vec_off = len(payload)  # 0xC8
     running_arena_off = 0
     addr_entries = list(summary.tensor_sizes)
     for idx, sz in enumerate(addr_entries):
         mem_id = 0 if idx < len(summary.input_shapes) else (
             1 if idx < len(summary.input_shapes) + len(summary.output_shapes) else 2
         )
-        payload.extend(struct.pack("<IIII", idx, mem_id, running_arena_off, sz))
+        payload.extend(struct.pack("<4I", idx, mem_id, running_arena_off, sz))
         running_arena_off += (sz + 63) & ~63
     addr_vec_cnt = len(addr_entries)
 
-    # 2. Memory vector (inputs=0, outputs=1, weights/activations=2)
-    _pad16(payload)
+    # 2. Memory vector: 36 B per entry (9 x uint32)
+    _align4(payload)
     mem_vec_off = len(payload)
     in_bytes = sum(_shape_elems(s) * 4 for s in summary.input_shapes)
     out_bytes = sum(_shape_elems(s) * 4 for s in summary.output_shapes)
@@ -277,67 +298,56 @@ def build_ncp_v26_binary(
         (2, 3, arena_bytes, 0x4),
     ]
     for mid, rtype, msz, mflags in mem_entries:
-        payload.extend(struct.pack("<IIII", mid, rtype, msz, mflags))
+        payload.extend(struct.pack("<9I", mid, rtype, msz, mflags, 0, 0, 0, 0, 0))
     mem_vec_cnt = len(mem_entries)
 
-    # 3. Power estimation vector
-    _pad16(payload)
+    # 3. Power estimation & interruption vectors (empty in S5E8855 structural header)
     pwrest_vec_off = len(payload)
-    payload.extend(struct.pack("<IIII", 800_000, 750, 1500, max(1, comp_kops // 100)))
-    pwrest_vec_cnt = 1
+    pwrest_vec_cnt = 0
+    intr_vec_off = len(payload)
+    intr_vec_cnt = 0
 
-    # 4. Group vector (one group per layer / stage)
-    _pad16(payload)
+    # 4. Group vector: 68 B per entry (17 x uint32)
+    _align4(payload)
     grp_vec_off = len(payload)
     grp_counts = summary.group_op_counts
     for g_idx, op_cnt in enumerate(grp_counts):
-        payload.extend(struct.pack("<IIII", g_idx, op_cnt, g_idx, 0))
+        payload.extend(struct.pack("<17I", g_idx, op_cnt, g_idx, *([0] * 14)))
     grp_vec_cnt = len(grp_counts)
 
-    # 5. Thread vector (one thread descriptor per group)
-    _pad16(payload)
+    # 5. Thread vector: 28 B per entry (7 x uint32)
+    _align4(payload)
     thr_vec_off = len(payload)
     for g_idx, op_cnt in enumerate(grp_counts):
-        payload.extend(struct.pack("<IIII", g_idx, g_idx, max(1, op_cnt * 100), 0))
+        payload.extend(struct.pack("<7I", g_idx, g_idx, max(1, op_cnt * 100), 0, 0, 0, 0))
     thr_vec_cnt = len(grp_counts)
 
-    # 6. Interruption vector
-    _pad16(payload)
-    intr_vec_off = len(payload)
-    for g_idx in range(grp_vec_cnt):
-        payload.extend(struct.pack("<II", g_idx, 1))
-    intr_vec_cnt = grp_vec_cnt
-
-    # 7. I/O vector (inputs direction=0, outputs direction=1)
-    _pad16(payload)
+    # 6. I/O vector: 16 B per entry (4 x uint32; inputs direction=0, outputs direction=1)
+    _align4(payload)
     io_vec_off = len(payload)
     io_entries: list[tuple[int, int, int, int]] = []
     for i, shape in enumerate(summary.input_shapes):
-        io_entries.append((i, 0, _shape_elems(shape) * 4, min(i, addr_vec_cnt - 1)))
+        io_entries.append((i, 0, _shape_elems(shape) * 4, min(i, max(0, addr_vec_cnt - 1))))
     for j, shape in enumerate(summary.output_shapes):
         idx = len(summary.input_shapes) + j
-        io_entries.append((idx, 1, _shape_elems(shape) * 4, min(idx, addr_vec_cnt - 1)))
+        io_entries.append((idx, 1, _shape_elems(shape) * 4, min(idx, max(0, addr_vec_cnt - 1))))
     for io_idx, direction, nbytes, aidx in io_entries:
-        payload.extend(struct.pack("<IIII", io_idx, direction, nbytes, aidx))
+        payload.extend(struct.pack("<4I", io_idx, direction, nbytes, aidx))
     io_vec_cnt = len(io_entries)
 
-    # 8. LLC hint vector
-    _pad16(payload)
+    # 7. LLC hint vector: 16 B per entry (4 x uint32), 4-byte aligned to body_offset == hdr_size
+    _align4(payload)
     llc_vec_off = len(payload)
     for mid in range(mem_vec_cnt):
-        payload.extend(struct.pack("<II", mid, 1))
+        payload.extend(struct.pack("<4I", mid, 1, 0, 0))
     llc_vec_cnt = mem_vec_cnt
 
-    # 9. Request vector descriptor
-    _pad16(payload)
-    rq_vec_off = len(payload)
-    payload.extend(struct.pack("<IIII", 1, grp_vec_cnt, io_vec_cnt, 0))
-    rq_vec_sz = 16
+    _align4(payload)
+    hdr_size = len(payload)
+    body_ver = 0
+    body_off = hdr_size  # S5E8855 ABI invariant: hdr_size == body_offset
 
-    # 10. Structural body descriptor (non-executable without nncontainer-gen cmdq ISA)
-    _pad16(payload)
-    body_ver = 1
-    body_off = len(payload)
+    # 8. Structural body descriptor (non-executable without nncontainer-gen cmdq ISA)
     body_doc = json.dumps(
         {
             "emitter": "exynova-ncp-v26",
@@ -354,24 +364,15 @@ def build_ncp_v26_binary(
     ).encode("utf-8")
     payload.extend(b"EXYNOVA_NCP_V26_STRUCTURAL\x00")
     payload.extend(body_doc)
-    _pad16(payload)
+    _align4(payload)
     body_sz = len(payload) - body_off
 
-    unique_seed = json.dumps(
-        {
-            "name": decoded_name,
-            "in": summary.input_shapes,
-            "out": summary.output_shapes,
-            "nodes": summary.node_count,
-            "tensors": summary.tensor_count,
-            "intrinsic": int(intrinsic_ver),
-            "abi": int(abi_ver),
-        },
-        sort_keys=True,
-    ).encode("utf-8")
-    unique_id = zlib.crc32(unique_seed) & 0xFFFFFFFF
+    # 9. Request vector descriptor (unused on S5E8855: rq_vec_sz = 0, rq_vec_off at buffer end)
+    rq_vec_off = len(payload)
+    rq_vec_sz = 0
+    unique_id = 0
 
-    # Pack 200-byte (0xC8) header matching tools/nnc_inspect.py::parse_ncp_header
+    # Pack 200-byte (0xC8) fixed header prefix matching tools/nnc_inspect.py::parse_ncp_header
     priority = 1
     flags = 0
     periodicity = 0
@@ -382,7 +383,7 @@ def build_ncp_v26_binary(
         0,
         NCP_MAGIC1,
         NCP_HDR_VERSION,
-        NCP_HDR_SIZE,
+        hdr_size,
         int(intrinsic_ver),
         int(abi_ver),
         name_bytes,
@@ -425,7 +426,8 @@ def build_ncp_v26_binary(
         "magic2": f"0x{NCP_MAGIC2:08x}",
         "magic2_valid": True,
         "hdr_version": NCP_HDR_VERSION,
-        "hdr_size": NCP_HDR_SIZE,
+        "hdr_size": hdr_size,
+        "base_hdr_size": NCP_HDR_SIZE,
         "intrinsic_version": f"0x{int(intrinsic_ver):08x}",
         "abi_version": f"0x{int(abi_ver):08x}",
         "model_name": decoded_name,
@@ -441,16 +443,18 @@ def build_ncp_v26_binary(
         "body_version": body_ver,
         "body_offset": body_off,
         "body_size": body_sz,
+        "rq_vec_offset": rq_vec_off,
+        "rq_vec_size": rq_vec_sz,
         "unique_id": unique_id,
         "vectors": {
-            "address": {"offset": addr_vec_off, "count": addr_vec_cnt},
-            "memory": {"offset": mem_vec_off, "count": mem_vec_cnt},
-            "pwrest": {"offset": pwrest_vec_off, "count": pwrest_vec_cnt},
-            "interruption": {"offset": intr_vec_off, "count": intr_vec_cnt},
-            "group": {"offset": grp_vec_off, "count": grp_vec_cnt},
-            "thread": {"offset": thr_vec_off, "count": thr_vec_cnt},
-            "io": {"offset": io_vec_off, "count": io_vec_cnt},
-            "llc": {"offset": llc_vec_off, "count": llc_vec_cnt},
+            "address": {"offset": addr_vec_off, "count": addr_vec_cnt, "stride": NCP_ADDR_VEC_STRIDE},
+            "memory": {"offset": mem_vec_off, "count": mem_vec_cnt, "stride": NCP_MEM_VEC_STRIDE},
+            "pwrest": {"offset": pwrest_vec_off, "count": pwrest_vec_cnt, "stride": 0},
+            "interruption": {"offset": intr_vec_off, "count": intr_vec_cnt, "stride": 0},
+            "group": {"offset": grp_vec_off, "count": grp_vec_cnt, "stride": NCP_GRP_VEC_STRIDE},
+            "thread": {"offset": thr_vec_off, "count": thr_vec_cnt, "stride": NCP_THR_VEC_STRIDE},
+            "io": {"offset": io_vec_off, "count": io_vec_cnt, "stride": NCP_IO_VEC_STRIDE},
+            "llc": {"offset": llc_vec_off, "count": llc_vec_cnt, "stride": NCP_LLC_VEC_STRIDE},
         },
     }
     return ncp_bytes, meta
@@ -517,24 +521,31 @@ def wrap_ncp_v26_in_ennc(
     output_shapes: list[list[int]] | None = None,
     out_path: str | Path | None = None,
 ) -> bytes:
-    """Wrap raw NCP v26 bytes inside a valid ENNC FlatBuffer ``.nnc`` container."""
+    """Wrap raw NCP v26 bytes inside a valid ENNC v211 FlatBuffer ``.nnc`` container.
+
+    Uses external page-aligned ``Buffer[1]`` (FlatBuffer ``Buffer`` table
+    slots ``1``/``2`` UINT64 offset & size, slot ``0`` data omitted) with the
+    NCP v26 blob placed at a 4096-byte aligned file offset after the ENNC
+    FlatBuffer, matching ``tools/nnc_inspect.py`` and A56 ``.nnc`` artifacts.
+    """
     if len(ncp_bytes) < NCP_HDR_SIZE:
         raise ValueError(f"ncp_bytes too small ({len(ncp_bytes)} < {NCP_HDR_SIZE})")
     clean_name = (model_name or "exynova_npu").strip() or "exynova_npu"
     in_shapes = [list(s) for s in input_shapes] if input_shapes else [[1, 1]]
     out_shapes = [list(s) for s in output_shapes] if output_shapes else [[1, 1]]
-    binary_name = f"NCP_BINARY_{clean_name}"
+    binary_tensor_name = "NPU_BINARY"
+    binary_file_name = f"{clean_name}_ncp.bin"
 
-    fb = _NncFlatBufferBuilder(initial_size=max(16384, len(ncp_bytes) + 4096))
+    fb = _NncFlatBufferBuilder(initial_size=16384)
 
-    # 1. Buffers: [0] empty buffer for activation tensors, [1] embedded NCP v26 binary
+    # 1. Buffers: [0] empty buffer for activation tensors, [1] external 4096-aligned NCP v26 payload
     b0_start = fb.offset()
     b0 = fb.finish_table([], b0_start)
 
-    ncp_vec_off = fb.create_u8_vec(ncp_bytes, align=4)
     b1_start = fb.offset()
-    f_b1_data = fb.put_rel(ncp_vec_off)
-    b1 = fb.finish_table([(0, f_b1_data)], b1_start)
+    f_b1_size = fb.put_u64(len(ncp_bytes))
+    f_b1_offset = fb.put_u64(0)
+    b1 = fb.finish_table([(1, f_b1_offset), (2, f_b1_size)], b1_start)
     bvec = fb.create_off_vec([b0, b1])
 
     # 2. OperatorCode: ENN_NPU (builtin_code = 1013)
@@ -545,14 +556,14 @@ def wrap_ncp_v26_in_ennc(
     oc0 = fb.finish_table([(0, f_dep), (2, f_ver), (3, f_bcode)], oc_start)
     ocvec = fb.create_off_vec([oc0])
 
-    # 3. Tensors: inputs..., outputs..., NCP_BINARY_<model_name>
+    # 3. Tensors: inputs..., outputs..., NPU_BINARY
     tensor_defs: list[tuple[str, list[int], int, int]] = []
     for idx, shape in enumerate(in_shapes):
         tensor_defs.append((f"input_{idx}", [max(1, int(d)) for d in shape], TENSOR_TYPE_FLOAT32, 0))
     for idx, shape in enumerate(out_shapes):
         tensor_defs.append((f"output_{idx}", [max(1, int(d)) for d in shape], TENSOR_TYPE_FLOAT32, 0))
     ncp_tensor_idx = len(tensor_defs)
-    tensor_defs.append((binary_name, [len(ncp_bytes)], TENSOR_TYPE_UINT8, 1))
+    tensor_defs.append((binary_tensor_name, [len(ncp_bytes)], TENSOR_TYPE_UINT8, 1))
 
     t_offs: list[int] = []
     for tname, tshape, ttype, buf_idx in tensor_defs:
@@ -582,13 +593,13 @@ def wrap_ncp_v26_in_ennc(
             "SOC_TYPE": "S5E8855",
             "NCP_VERSION": str(NCP_HDR_VERSION),
             "NPUC_VERSION": "ExyNova-Structural-0.1",
-            "NAME": binary_name,
+            "NAME": clean_name,
             "ISA_VERIFIED": ISA_VERIFIED,
             "ISA_STATUS": ISA_STATUS,
         }
     )
     flex_vec_off = fb.create_u8_vec(flex_bytes, align=4)
-    bin_name_off = fb.create_str(binary_name)
+    bin_name_off = fb.create_str(binary_file_name)
     bopt_start = fb.offset()
     f_bin_name = fb.put_rel(bin_name_off)
     f_flex = fb.put_rel(flex_vec_off)
@@ -596,7 +607,7 @@ def wrap_ncp_v26_in_ennc(
 
     # 5. Operator (slot 9 = ENNC target_hw: 4 = NpuUserDriver)
     op_start = fb.offset()
-    f_op_thw = fb.put_i8(4)
+    f_op_thw = fb.put_i8(ENNC_TARGET_HW_NPU)
     f_bopt = fb.put_rel(bopt_off)
     f_bopt_type = fb.put_u8(ENN_NPU_OPTIONS_TYPE)
     f_op_out = fb.put_rel(op_out_off)
@@ -622,7 +633,7 @@ def wrap_ncp_v26_in_ennc(
     )
     sgvec = fb.create_off_vec([sg0])
 
-    # 7. Root Model
+    # 7. Root Model (schema_version = 211)
     desc_off = fb.create_str(
         f"ExyNova NCP v26 structural ENNC ({clean_name}; isa_verified={ISA_VERIFIED}, {ISA_STATUS})"
     )
@@ -631,13 +642,18 @@ def wrap_ncp_v26_in_ennc(
     f_desc = fb.put_rel(desc_off)
     f_sgs = fb.put_rel(sgvec)
     f_ocs = fb.put_rel(ocvec)
-    f_mver = fb.put_u32(211)
+    f_mver = fb.put_u32(ENNC_SCHEMA_VERSION)
     root_off = fb.finish_table(
         [(0, f_mver), (1, f_ocs), (2, f_sgs), (3, f_desc), (4, f_bufs)],
         root_start,
     )
 
-    ennc_bytes = fb.finish(root_off, b"ENNC")
+    fb_bytes = bytearray(fb.finish(root_off, b"ENNC"))
+    ncp_file_offset = (len(fb_bytes) + NPU_BINARY_PAGE_ALIGN - 1) & ~(NPU_BINARY_PAGE_ALIGN - 1)
+    pad_len = ncp_file_offset - len(fb_bytes)
+    struct.pack_into("<Q", fb_bytes, len(fb_bytes) - f_b1_offset, ncp_file_offset)
+    ennc_bytes = bytes(fb_bytes) + (b"\x00" * pad_len) + ncp_bytes
+
     if out_path is not None:
         out = Path(out_path)
         out.parent.mkdir(parents=True, exist_ok=True)
