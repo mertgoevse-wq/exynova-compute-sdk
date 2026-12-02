@@ -21,6 +21,9 @@ struct BenchModeResult {
     double best_ms = 0.0;
     double median_ms = 0.0;
     double mean_ms = 0.0;
+    // Raw per-iteration times in execution order, so a reader can recompute
+    // best/median/mean from the committed JSON instead of trusting the summary.
+    std::vector<double> samples;
     double ips = 0.0;
     uint32_t nodes_gpu = 0;
     uint32_t nodes_cpu = 0;

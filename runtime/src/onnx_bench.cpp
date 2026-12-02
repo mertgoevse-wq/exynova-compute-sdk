@@ -106,6 +106,7 @@ BenchModeResult bench_single_mode(const Plan& plan, const std::vector<float>& in
         }
     }
     r.ok = true;
+    r.samples = samples;
     r.best_ms = best;
     r.mean_ms = total / std::max(1, iters);
     if (!samples.empty()) {
@@ -194,6 +195,12 @@ std::string bench_report_json(const BenchReport& report) {
             << ",\"error\":\"" << json_escape(r.error) << "\""
             << ",\"best_ms\":" << r.best_ms << ",\"median_ms\":" << r.median_ms
             << ",\"mean_ms\":" << r.mean_ms
+            << ",\"samples\":[";
+        for (size_t k = 0; k < r.samples.size(); ++k) {
+            if (k) oss << ",";
+            oss << r.samples[k];
+        }
+        oss << "]"
             << ",\"ips\":" << r.ips << ",\"nodes_gpu\":" << r.nodes_gpu
             << ",\"nodes_cpu\":" << r.nodes_cpu << ",\"argmax\":" << r.argmax
             << ",\"output_hash\":\"" << hex64(r.output_hash) << "\""

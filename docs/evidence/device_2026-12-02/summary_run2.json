@@ -81,7 +81,10 @@
         "node 99 GlobalAveragePool ran on CPU (mobilenetv20_features_pool0_fwd)",
         "node 101 Reshape ran on CPU (mobilenetv20_output_flatten0_reshape0)"
       ],
-      "note": "measured on the same A56 two minutes before the b8 scalar/CPU runs; the USB link dropped before the repeat, so this value is not from a second run"
+      "note": "measured on the same A56 two minutes before the b8 scalar/CPU runs; the USB link dropped before the repeat, so this value is not from a second run",
+      "plan_sha256": "50e0554dfe974d430b58536f59d9cf375741fa159be2812dd2fcfcf3693fda9e",
+      "iters": 5,
+      "samples_note": "per-iteration samples were printed but not persisted before the USB link dropped; later runs serialize samples in the bench JSON"
     },
     "gpu_speedup_vs_scalar_median": 1.5396667588115571,
     "gpu_speedup_vs_cpu_median": 1.4623394132795338

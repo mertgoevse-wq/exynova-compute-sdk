@@ -52,14 +52,17 @@ Befehl: `exynova_onnx_bench <plan> --iters N --json`, identisch in der App über
 | MobileNetV2 b1 | CPU | 166,63 | 157,0–177,0 | 0,75× |
 | MobileNetV2 b1 | GPU, alter Pfad | 344,09 | 322,4–350,8 | 0,37× |
 | MobileNetV2 b1, Graph ohne Overhead-Fix | GPU | 161,35 best / 182,06 mean | – | 0,72× |
-| **MobileNetV2 b1, 2.12. Lauf 2** | **scalar** | **141,74** (median) | 116,90–… (best 116,90) | 1,00× |
+| **MobileNetV2 b1, 2.12. Lauf 2** | **scalar** | **141,74** (median) | best 116,90 | 1,00× |
 | **MobileNetV2 b1, 2.12. Lauf 2** | **CPU** | **170,25** (median, best 153,32) | – | – |
 | **MobileNetV2 b1, 2.12. Lauf 2** | **GPU** | **103,34** (median, best 96,20) | – | **1,37× vs scalar, 1,65× vs CPU** |
 
 Rohdaten: [`run2_b1_scalar.json`](evidence/device_2026-12-02/run2_final_b1_scalar.json),
 [`run2_b1_cpu.json`](evidence/device_2026-12-02/run2_final_b1_cpu.json),
 [`run2_b1_gpu.json`](evidence/device_2026-12-02/run2_final_b1_gpu.json), je 5
-Iterationen, gekühlt (60 s Pause), Median der 5 sample-Werte. Der GPU-Lauf meldet
+Iterationen, gekühlt (60 s Pause), Median der 5 Iterationszeiten. Diese Dateien
+wurden vor dem `samples`-Feld geschrieben und enthalten best/median/mean; die
+Bench serialisiert die Einzelwerte seit diesem Commit als `samples`, damit jeder
+künftige Median aus den Rohdaten nachrechenbar ist (host-seitig geprüft). Der GPU-Lauf meldet
 `nodes_gpu=100`, `nodes_cpu=2`, Fallbacks nur `GlobalAveragePool` und `Reshape`
 — **kein** Depthwise-Conv — und Hash `0207dc6c3149d3d4` / argmax `881` wie
 scalar und CPU.

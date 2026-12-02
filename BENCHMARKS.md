@@ -121,9 +121,9 @@ Gemessen mit `exynova_onnx_bench` und identisch in der App über `nativeRunOnnxB
 | **MobileNetV2 b1 (2.12., Lauf 2)** | **scalar** | **141,74** | best 116,90 | 1,00× |
 | **MobileNetV2 b1 (2.12., Lauf 2)** | **CPU** | **170,25** | best 153,32 | – |
 | **MobileNetV2 b1 (2.12., Lauf 2)** | **GPU** | **103,34** | best 96,20 | **1,37×** |
-| **MobileNetV2 b1 b8 (2.12., Lauf 2)** | **scalar** | **952,42** | best 909,65 | 1,00× |
-| **MobileNetV2 b1 b8 (2.12., Lauf 2)** | **CPU** | **904,59** | best 899,94 | – |
-| **MobileNetV2 b1 b8 (2.12., Lauf 2)** | **GPU** | **618,59** | best 610,99 | **1,54×** |
+| **MobileNetV2 b8 (2.12., Lauf 2)** | **scalar** | **952,42** | best 909,65 | 1,00× |
+| **MobileNetV2 b8 (2.12., Lauf 2)** | **CPU** | **904,59** | best 899,94 | – |
+| **MobileNetV2 b8 (2.12., Lauf 2)** | **GPU** | **618,59** | best 610,99 | **1,54×** |
 
 Turbo (ONNX-Plan + Samsung-ENN parallel): 105,6 ms sequenziell → 69,1 ms parallel,
 **1,44×** (Median aus 3 Läufen, 1,42–1,53×). Der device-residente Graph und der
