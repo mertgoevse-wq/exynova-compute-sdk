@@ -66,6 +66,17 @@ int main() {
     check(graph_binding_needs_upload(conv_mask, 0), "conv input is uploaded");
     check(graph_binding_needs_upload(conv_mask, 1), "conv weight is uploaded");
     check(graph_binding_needs_upload(conv_mask, 2), "conv bias is uploaded");
+    // A write-only binding must not also be a cached constant: that combination
+    // hides a swapped binding table (the upload that would fill it is skipped).
+    check(!graph_binding_role_error(conv_mask, 3, true).empty(),
+          "write-only output marked constant is rejected");
+    check(graph_binding_role_error(conv_mask, 2, true).empty(),
+          "constant input binding is accepted");
+    check(graph_binding_role_error(conv_mask, 3, false).empty(),
+          "write-only non-constant output is accepted");
+    check(!graph_binding_role_error(conv_mask, 32, false).empty(),
+          "out-of-range binding index is rejected");
+
     // An in/out binding must stay readable in the contract, i.e. it is uploaded.
     const uint32_t inout_mask = 0b100u;
     check(graph_binding_needs_upload(inout_mask, 0), "in/out binding 0 is read and uploaded");

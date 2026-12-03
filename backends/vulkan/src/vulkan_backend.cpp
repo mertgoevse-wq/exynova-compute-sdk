@@ -272,50 +272,47 @@ struct KernelSpec {
     const char*     name;
     const uint32_t* code;
     size_t          code_bytes;
-    uint32_t        num_buffers;
     uint32_t        push_const_bytes;
 };
 
 KernelSpec get_kernel_spec(KernelId id) {
     switch (id) {
         case KernelId::Add:
-            return {"vec_add", spv::kShader_vec_add, sizeof(spv::kShader_vec_add), 3, sizeof(uint32_t)};
+            return {"vec_add", spv::kShader_vec_add, sizeof(spv::kShader_vec_add), sizeof(uint32_t)};
         case KernelId::Mul:
-            return {"vec_mul", spv::kShader_vec_mul, sizeof(spv::kShader_vec_mul), 3, sizeof(uint32_t)};
+            return {"vec_mul", spv::kShader_vec_mul, sizeof(spv::kShader_vec_mul), sizeof(uint32_t)};
         case KernelId::Relu:
-            return {"relu", spv::kShader_relu, sizeof(spv::kShader_relu), 2, sizeof(uint32_t)};
+            return {"relu", spv::kShader_relu, sizeof(spv::kShader_relu), sizeof(uint32_t)};
         case KernelId::Silu:
-            return {"silu", spv::kShader_silu, sizeof(spv::kShader_silu), 2, sizeof(uint32_t)};
+            return {"silu", spv::kShader_silu, sizeof(spv::kShader_silu), sizeof(uint32_t)};
         case KernelId::Softmax:
-            return {"softmax", spv::kShader_softmax, sizeof(spv::kShader_softmax), 2, 2 * sizeof(uint32_t)};
+            return {"softmax", spv::kShader_softmax, sizeof(spv::kShader_softmax), 2 * sizeof(uint32_t)};
         case KernelId::MatMul:
-            return {"matmul_f32", spv::kShader_matmul_f32, sizeof(spv::kShader_matmul_f32), 3, 3 * sizeof(uint32_t)};
+            return {"matmul_f32", spv::kShader_matmul_f32, sizeof(spv::kShader_matmul_f32), 3 * sizeof(uint32_t)};
         case KernelId::RMSNorm:
-            return {"rmsnorm", spv::kShader_rmsnorm, sizeof(spv::kShader_rmsnorm), 3, 2 * sizeof(uint32_t)};
+            return {"rmsnorm", spv::kShader_rmsnorm, sizeof(spv::kShader_rmsnorm), 2 * sizeof(uint32_t)};
         case KernelId::RoPE:
-            return {"rope_f32", spv::kShader_rope_f32, sizeof(spv::kShader_rope_f32), 2, 5 * sizeof(uint32_t)};
+            return {"rope_f32", spv::kShader_rope_f32, sizeof(spv::kShader_rope_f32), 5 * sizeof(uint32_t)};
         case KernelId::MatVecQ8_0:
-            return {"matvec_q8_0", spv::kShader_matvec_q8_0, sizeof(spv::kShader_matvec_q8_0), 4, 2 * sizeof(uint32_t)};
+            return {"matvec_q8_0", spv::kShader_matvec_q8_0, sizeof(spv::kShader_matvec_q8_0), 2 * sizeof(uint32_t)};
         case KernelId::MatVecQ4_0:
-            return {"matvec_q4_0", spv::kShader_matvec_q4_0, sizeof(spv::kShader_matvec_q4_0), 4, 2 * sizeof(uint32_t)};
+            return {"matvec_q4_0", spv::kShader_matvec_q4_0, sizeof(spv::kShader_matvec_q4_0), 2 * sizeof(uint32_t)};
         case KernelId::MatVecQ4_0Tiled4:
-            return {"matvec_q4_0_tiled4", spv::kShader_matvec_q4_0_tiled4, sizeof(spv::kShader_matvec_q4_0_tiled4), 4, 2 * sizeof(uint32_t)};
+            return {"matvec_q4_0_tiled4", spv::kShader_matvec_q4_0_tiled4, sizeof(spv::kShader_matvec_q4_0_tiled4), 2 * sizeof(uint32_t)};
         case KernelId::MatVecQ4_0Tiled4W128:
-            return {"matvec_q4_0_tiled4_w128", spv::kShader_matvec_q4_0_tiled4_w128, sizeof(spv::kShader_matvec_q4_0_tiled4_w128), 4, 2 * sizeof(uint32_t)};
+            return {"matvec_q4_0_tiled4_w128", spv::kShader_matvec_q4_0_tiled4_w128, sizeof(spv::kShader_matvec_q4_0_tiled4_w128), 2 * sizeof(uint32_t)};
         case KernelId::MatMulQ4_0Batched:
-            return {"matmul_q4_0_batched", spv::kShader_matmul_q4_0_batched, sizeof(spv::kShader_matmul_q4_0_batched), 4, 4 * sizeof(uint32_t)};
+            return {"matmul_q4_0_batched", spv::kShader_matmul_q4_0_batched, sizeof(spv::kShader_matmul_q4_0_batched), 4 * sizeof(uint32_t)};
         case KernelId::MatVecF16:
-            return {"matvec_f16", spv::kShader_matvec_f16, sizeof(spv::kShader_matvec_f16), 3, 2 * sizeof(uint32_t)};
+            return {"matvec_f16", spv::kShader_matvec_f16, sizeof(spv::kShader_matvec_f16), 2 * sizeof(uint32_t)};
         case KernelId::Conv2D:
-            return {"conv2d_f32", spv::kShader_conv2d_f32, sizeof(spv::kShader_conv2d_f32), 4, 13 * sizeof(uint32_t)};
+            return {"conv2d_f32", spv::kShader_conv2d_f32, sizeof(spv::kShader_conv2d_f32), 13 * sizeof(uint32_t)};
         case KernelId::Conv2DTiled:
-            return {"conv2d_f32_tiled", spv::kShader_conv2d_f32_tiled, sizeof(spv::kShader_conv2d_f32_tiled), 4,
-                    13 * sizeof(uint32_t)};
+            return {"conv2d_f32_tiled", spv::kShader_conv2d_f32_tiled, sizeof(spv::kShader_conv2d_f32_tiled), 13 * sizeof(uint32_t)};
         case KernelId::Conv2DDepthwise:
-            return {"conv2d_depthwise_f32", spv::kShader_conv2d_depthwise_f32, sizeof(spv::kShader_conv2d_depthwise_f32), 4,
-                    13 * sizeof(uint32_t)};
+            return {"conv2d_depthwise_f32", spv::kShader_conv2d_depthwise_f32, sizeof(spv::kShader_conv2d_depthwise_f32), 13 * sizeof(uint32_t)};
     }
-    return {nullptr, nullptr, 0, 0, 0};
+    return {nullptr, nullptr, 0, 0};
 }
 
 struct KernelPipeline {
@@ -644,23 +641,26 @@ struct VulkanComputeBackend::Impl {
         }
     }
 
+    void upload_host_bytes(GpuBuffer& buf, const void* host, VkDeviceSize bytes) {
+        graph_profile.upload_bytes += bytes;
+        std::memcpy(buf.mapped, host, static_cast<size_t>(bytes));
+        if (!buf.coherent) {
+            VkMappedMemoryRange range{};
+            range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+            range.memory = buf.memory;
+            range.offset = 0;
+            range.size = VK_WHOLE_SIZE;
+            vkFlushMappedMemoryRanges(device, 1, &range);
+        }
+    }
+
     bool graph_ensure(const void* host, VkDeviceSize bytes, bool constant, std::string* err,
                       bool upload = true) {
         auto it = graph_buffers.find(host);
-        if (it != graph_buffers.end() && it->second.bytes >= bytes) {
+        if (it != graph_buffers.end() && it->second.bytes >= bytes &&
+            it->second.constant == constant) {
             GraphEntry& e = it->second;
-            if (!constant && !e.written && upload) {
-                graph_profile.upload_bytes += bytes;
-                std::memcpy(e.buf.mapped, host, static_cast<size_t>(bytes));
-                if (!e.buf.coherent) {
-                    VkMappedMemoryRange range{};
-                    range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
-                    range.memory = e.buf.memory;
-                    range.offset = 0;
-                    range.size = VK_WHOLE_SIZE;
-                    vkFlushMappedMemoryRanges(device, 1, &range);
-                }
-            }
+            if (!constant && !e.written && upload) upload_host_bytes(e.buf, host, bytes);
             return true;
         }
         if (it != graph_buffers.end()) {
@@ -675,29 +675,7 @@ struct VulkanComputeBackend::Impl {
             ++graph_profile.allocs;
             if (!create_buffer(bytes, e.buf, err)) return false;
         }
-        if (constant) {
-            graph_profile.upload_bytes += bytes;
-            std::memcpy(e.buf.mapped, host, static_cast<size_t>(bytes));
-            if (!e.buf.coherent) {
-                VkMappedMemoryRange range{};
-                range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
-                range.memory = e.buf.memory;
-                range.offset = 0;
-                range.size = VK_WHOLE_SIZE;
-                vkFlushMappedMemoryRanges(device, 1, &range);
-            }
-        } else if (upload) {
-            graph_profile.upload_bytes += bytes;
-            std::memcpy(e.buf.mapped, host, static_cast<size_t>(bytes));
-            if (!e.buf.coherent) {
-                VkMappedMemoryRange range{};
-                range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
-                range.memory = e.buf.memory;
-                range.offset = 0;
-                range.size = VK_WHOLE_SIZE;
-                vkFlushMappedMemoryRanges(device, 1, &range);
-            }
-        }
+        if (constant || upload) upload_host_bytes(e.buf, host, bytes);
         graph_buffers.emplace(host, std::move(e));
         return true;
     }
@@ -724,7 +702,16 @@ struct VulkanComputeBackend::Impl {
         }
         for (uint32_t i = 0; i < n; ++i) {
             // Only bindings the shader actually reads are uploaded. Which ones
-            // those are is an explicit per-kernel contract, checked above.
+            // those are is an explicit per-kernel contract, checked above. A
+            // write-only binding that is also flagged constant is a role
+            // contradiction and would hide a swapped binding table.
+            const std::string role_error =
+                graph_binding_role_error(write_only_mask, i, constants && constants[i]);
+            if (!role_error.empty()) {
+                set_error(err, std::string("graph_record(") + (kp->name ? kp->name : "?") +
+                                   "): " + role_error);
+                return false;
+            }
             const bool upload = graph_binding_needs_upload(write_only_mask, i);
             if (!graph_ensure(hosts[i], sizes[i], constants && constants[i], err, upload))
                 return false;
@@ -792,10 +779,16 @@ struct VulkanComputeBackend::Impl {
             set_error(err, "Invalid kernel specification");
             return nullptr;
         }
+        const GraphKernelContract* contract = graph_kernel_contract(spec.name);
+        if (contract == nullptr) {
+            set_error(err, std::string("kernel has no binding contract: ") +
+                               (spec.name ? spec.name : "(null)"));
+            return nullptr;
+        }
 
         KernelPipeline kp;
         kp.name = spec.name;
-        kp.num_buffers = spec.num_buffers;
+        kp.num_buffers = contract->num_buffers;
         kp.push_const_bytes = spec.push_const_bytes;
 
         auto cleanup_partial = [&]() {
@@ -820,8 +813,8 @@ struct VulkanComputeBackend::Impl {
             return nullptr;
         }
 
-        std::vector<VkDescriptorSetLayoutBinding> bindings(spec.num_buffers);
-        for (uint32_t i = 0; i < spec.num_buffers; ++i) {
+        std::vector<VkDescriptorSetLayoutBinding> bindings(kp.num_buffers);
+        for (uint32_t i = 0; i < kp.num_buffers; ++i) {
             bindings[i].binding = i;
             bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             bindings[i].descriptorCount = 1;
@@ -830,7 +823,7 @@ struct VulkanComputeBackend::Impl {
 
         VkDescriptorSetLayoutCreateInfo dsl_info{};
         dsl_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-        dsl_info.bindingCount = spec.num_buffers;
+        dsl_info.bindingCount = kp.num_buffers;
         dsl_info.pBindings = bindings.data();
 
         res = vkCreateDescriptorSetLayout(device, &dsl_info, nullptr, &kp.desc_set_layout);

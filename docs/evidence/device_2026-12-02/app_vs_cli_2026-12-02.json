@@ -4,10 +4,10 @@
   "device": "SM-A566B (Galaxy A56), Android 17, Exynos 1580 / Xclipse 540",
   "apk": {
     "file": "local_artifacts/ExyNovaHardwareLab-debug.apk",
-    "size": 15066004,
-    "sha256": "97a9e5b508a5911bbde1c0caddb3bd09fb84074147eebdde462c71249b1f4f92"
+    "size": 15086484,
+    "sha256": "3d1f7fcfbaefa880936236425fe3296bc77890e2d1e5df986924861748dc112d"
   },
-  "method": "apk installed with adb install -r, plans pushed to /sdcard/Android/data/com.exynova.lab/files/, bench started twice via am start ... --ez run_onnx_bench true, onnx_bench.json pulled after each run; CLI runs with the freshly built aarch64 bench from the same host session. The documented 103.341/618.591 ms values stay untouched; these runs are a separate verification block on the same device.",
+  "method": "apk installed with adb install -r, plans pushed to /sdcard/Android/data/com.exynova.lab/files/, bench started via am start ... --ez run_onnx_bench true, onnx_bench.json pulled after each run; CLI runs with the freshly built aarch64 bench from the same host session. The documented 103.341/618.591 ms values stay untouched; these runs are a separate verification block on the same device.",
   "b1": {
     "model": "MobileNetV2 b1",
     "plan_sha256": "2545d8c54ff240ce6ae18473d4aa4b9d9dbffc757a2512429593911667bc3109",
@@ -26,13 +26,13 @@
       "argmax": 881,
       "nodes_gpu": 100,
       "nodes_cpu": 2,
-      "median_ms": 54.349,
+      "median_ms": 53.951,
       "samples": [
-        100.022,
-        52.663,
-        54.349,
-        54.658,
-        52.268
+        104.66,
+        55.381,
+        53.951,
+        52.93,
+        52.489
       ],
       "fallbacks": [
         "node 99 GlobalAveragePool ran on CPU (mobilenetv20_features_pool0_fwd)",
@@ -63,7 +63,7 @@
       "output_hash": "0207dc6c3149d3d4"
     },
     "app_matches_documented_hash": true,
-    "app_median_ms": 54.349,
+    "app_median_ms": 53.951,
     "documented_median_ms_unchanged": 103.341
   },
   "b8": {
@@ -84,13 +84,13 @@
       "argmax": 7881,
       "nodes_gpu": 100,
       "nodes_cpu": 2,
-      "median_ms": 464.133,
+      "median_ms": 430.121,
       "samples": [
-        785.512,
-        429.453,
-        457.139,
-        464.133,
-        476.83
+        767.894,
+        435.54,
+        427.071,
+        430.121,
+        429.824
       ],
       "fallbacks": [
         "node 99 GlobalAveragePool ran on CPU (mobilenetv20_features_pool0_fwd)",
@@ -121,45 +121,45 @@
       "output_hash": "086db718c181f5d7"
     },
     "app_matches_documented_hash": true,
-    "app_median_ms": 464.133,
+    "app_median_ms": 430.121,
     "documented_median_ms_unchanged": 618.591
   },
   "app_same_session_scalar_cpu_gpu": {
     "b1": {
       "scalar": {
-        "median_ms": 91.443,
+        "median_ms": 89.82,
         "argmax": 881,
         "output_hash": "0207dc6c3149d3d4"
       },
       "cpu": {
-        "median_ms": 91.562,
+        "median_ms": 89.003,
         "argmax": 881,
         "output_hash": "0207dc6c3149d3d4"
       },
       "gpu": {
-        "median_ms": 54.349,
+        "median_ms": 53.951,
         "argmax": 881,
         "output_hash": "0207dc6c3149d3d4"
       }
     },
     "b8": {
       "scalar": {
-        "median_ms": 694.053,
+        "median_ms": 693.325,
         "argmax": 7881,
         "output_hash": "086db718c181f5d7"
       },
       "cpu": {
-        "median_ms": 740.929,
+        "median_ms": 718.922,
         "argmax": 7881,
         "output_hash": "086db718c181f5d7"
       },
       "gpu": {
-        "median_ms": 464.133,
+        "median_ms": 430.121,
         "argmax": 7881,
         "output_hash": "086db718c181f5d7"
       },
       "hybrid": {
-        "median_ms": 419.773,
+        "median_ms": 379.738,
         "argmax": 7881,
         "output_hash": "086db718c181f5d7"
       }

@@ -154,7 +154,7 @@ wärmer war; verglichen wird innerhalb desselben Messblocks.
 
 ### 3.2b App-Reproduktion auf dem A56 (3.12.)
 
-Die frisch gebaute APK (`15.066.004 B`, SHA-256 in der Vergleichsdatei) wurde per
+Die frisch gebaute APK (`15.086.484 B`, SHA-256 in der Vergleichsdatei) wurde per
 `adb install -r` installiert; beide Pläne lagen unter
 `/sdcard/Android/data/com.exynova.lab/files/`. Der Bench lief zweimal über den
 realen App-Pfad (`am start ... --ez run_onnx_bench true`), die App schrieb
@@ -162,13 +162,13 @@ realen App-Pfad (`am start ... --ez run_onnx_bench true`), die App schrieb
 
 | Modell | Modus | Median ms | Hash | argmax | nodes_gpu / nodes_cpu |
 |---|---|---:|---|---:|---:|
-| b1 | scalar | 91,44 | `0207dc6c3149d3d4` | 881 | 0 / 102 |
-| b1 | CPU | 91,56 | `0207dc6c3149d3d4` | 881 | 0 / 102 |
-| b1 | **GPU** | **54,35** | `0207dc6c3149d3d4` | 881 | **100 / 2** |
-| b8 | scalar | 694,05 | `086db718c181f5d7` | 7881 | 0 / 102 |
-| b8 | CPU | 740,93 | `086db718c181f5d7` | 7881 | 0 / 102 |
-| b8 | **GPU** | **464,13** | `086db718c181f5d7` | 7881 | **100 / 2** |
-| b8 | Hybrid | 419,77 | `086db718c181f5d7` | 7881 | 100 / 104 |
+| b1 | scalar | 89,82 | `0207dc6c3149d3d4` | 881 | 0 / 102 |
+| b1 | CPU | 89,00 | `0207dc6c3149d3d4` | 881 | 0 / 102 |
+| b1 | **GPU** | **53,95** | `0207dc6c3149d3d4` | 881 | **100 / 2** |
+| b8 | scalar | 693,33 | `086db718c181f5d7` | 7881 | 0 / 102 |
+| b8 | CPU | 718,92 | `086db718c181f5d7` | 7881 | 0 / 102 |
+| b8 | **GPU** | **430,12** | `086db718c181f5d7` | 7881 | **100 / 2** |
+| b8 | Hybrid | 379,74 | `086db718c181f5d7` | 7881 | 100 / 104 |
 
 Rohdaten: [`app_b1_bench.json`](evidence/device_2026-12-02/app_b1_bench.json),
 [`app_b8_bench.json`](evidence/device_2026-12-02/app_b8_bench.json), frischer
@@ -179,9 +179,10 @@ maschinell geprüfte Gegenüberstellung
 [`app_vs_cli_2026-12-02.json`](evidence/device_2026-12-02/app_vs_cli_2026-12-02.json).
 Für b1 und b8 sind `output_hash`, `argmax`, `nodes_gpu`, `nodes_cpu` und die
 `fallbacks`-Liste zwischen App und CLI **identisch**, und in keinem Fallback
-steht ein Depthwise-Conv. Die App lief wärmer als der CLI-Lauf davor, deshalb
-sind die ms-Zahlen dieses Blocks nicht mit §3 gleichzusetzen; §3 behält die
-dokumentierten 103,34 / 618,59 ms.
+steht ein Depthwise-Conv. App- und CLI-Lauf sind verschiedene Zeitpunkte mit
+eigenem Warmup; die ms-Zahlen dieses Verifikationsblocks werden deshalb nicht
+gegen §3 oder gegeneinander als Speedup gerechnet. §3 behält die dokumentierten
+103,34 / 618,59 ms.
 
 ### 3.2 Vulkan-Kernel: Depthwise und Tiling
 
@@ -238,9 +239,12 @@ jeder `graph_*`-Aufruf übergibt seine Maske explizit an `graph_record`, das sie
 gegen diesen Vertrag prüft. `tests/test_graph_contract.cpp` (ctest) akzeptiert
 die echten Masken und lehnt fehlende (`0`), umsortierte (Ausgabe auf Binding 0),
 aus dem Kernel herausragende und zu einem anderen Kernel gehörende Masken ab.
-Dieselbe Testdatei belegt den Readback-Filter: eine Aktivierung, die nur ein
-weiterer GPU-Knoten liest, wird **nicht** zurückgelesen; eine von einer CPU-Node
-oder als Plan-Ausgabe gelesene **schon**. Asymmetrische Pads (`pads=[t,l,b,r]` mit
+Die Binding-Anzahl kommt jetzt aus derselben Tabelle (kein zweites Zahlenpaar in
+`get_kernel_spec`), und ein Write-only-Binding, das zugleich als Konstante
+markiert ist, wird als Rollenwiderspruch abgelehnt. Dieselbe Testdatei belegt den
+Readback-Filter: eine Aktivierung, die nur ein weiterer GPU-Knoten liest, wird
+**nicht** zurückgelesen; eine von einer CPU-Node oder als Plan-Ausgabe gelesene
+**schon**. Asymmetrische Pads (`pads=[t,l,b,r]` mit
 `t != b` oder `l != r`) bleiben bewusst auf der CPU: beide Shader nehmen einen
 Pad-Wert pro Achse, ein anderer Output-Rahmen würde sonst über den Puffer
 schreiben.
@@ -286,7 +290,7 @@ dieser Lauf einzeln auf dem Gerät gemessen und entfernt hat:
 1. **~100 Buffer-Allokationen pro Inferenz.** `graph_end` zerstörte jeden
    Aktivierungs-Buffer, `graph_begin` legte ihn neu an — inklusive
    `vkAllocateMemory`. Ein Spare-Pool nach Größe (best fit) hält die Buffer
-   zwischen Inferenzen: 161,35 → ~110 ms best (b1).
+   zwischen Inferenzen: b1-GPU fiel von 161,35 auf 103,34 ms Median (§3).
 2. **Readback aller ~100 Zwischentensoren.** `graph_end` bekommt jetzt die Liste
    der Tensoren, die eine CPU-Node oder der Aufrufer wirklich liest; nur die
    werden kopiert. Die archivierte Trace-Datei zeigt `read 0,01–0,38 ms` und

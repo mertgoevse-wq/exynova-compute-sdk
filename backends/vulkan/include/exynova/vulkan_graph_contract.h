@@ -26,9 +26,11 @@ struct GraphKernelContract {
     uint32_t write_only_mask;
 };
 
-// Keep in sync with get_kernel_spec() in vulkan_backend.cpp; the backend calls
-// graph_write_only_contract_error() on every graph_record, so a divergence
-// turns into a visible runtime error instead of a silent upload decision.
+// Kernel names are shared with get_kernel_spec() in vulkan_backend.cpp, which
+// also takes num_buffers from this table (there is no second binding count). The
+// backend calls graph_write_only_contract_error() on every graph_record, so a
+// divergence turns into a visible runtime error instead of a silent upload
+// decision.
 inline constexpr GraphKernelContract kGraphKernelContracts[] = {
     {"vec_add", 3, 0b100u},
     {"vec_mul", 3, 0b100u},
@@ -84,6 +86,18 @@ inline bool graph_binding_written_only(uint32_t write_only_mask, uint32_t bindin
 // Only bindings the shader reads need their host bytes copied to the device.
 inline bool graph_binding_needs_upload(uint32_t write_only_mask, uint32_t binding) {
     return !graph_binding_written_only(write_only_mask, binding);
+}
+
+// A binding cannot be both write-only and a cached constant: the upload that
+// would fill it is skipped, and a call site that swaps its binding table would
+// otherwise read uninitialised or stale device bytes. Empty means consistent.
+inline std::string graph_binding_role_error(uint32_t write_only_mask, uint32_t binding,
+                                            bool is_constant) {
+    if (binding >= 32) return "binding index out of range";
+    if (is_constant && graph_binding_written_only(write_only_mask, binding)) {
+        return "write-only binding " + std::to_string(binding) + " is marked constant";
+    }
+    return {};
 }
 
 // graph_end copies a written tensor back to the host only when it is in the
